@@ -423,6 +423,29 @@ void main() {
     expect(tester.widget<SwitchListTile>(find.byType(SwitchListTile)).value, isTrue);
   });
 
+  testWidgets('a failed folder-status read renders the page instead of spinning forever',
+      (tester) async {
+    // backupStatus is io-wrapped natively (MainActivity.kt), so a picked folder the
+    // provider can no longer read (deleted, unmounted) arrives as backup_io.
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      const MethodChannel('dev.susiee.dosekeeper/alarms'),
+      (call) async {
+        if (call.method == 'backupStatus') {
+          throw PlatformException(code: 'backup_io', message: 'folder gone');
+        }
+        if (call.method == 'googleBackupEnabled') return false;
+        return null;
+      },
+    );
+    await tester.pumpWidget(MaterialApp(home: BackupPage(scheduler: DoseScheduler())));
+    await tester.pump();
+
+    expect(find.byType(CircularProgressIndicator), findsNothing,
+        reason: 'one failed status read must not leave the page on a spinner');
+    expect(find.text('Backups are off'), findsOneWidget,
+        reason: 'the page must render so the buttons stay reachable');
+  });
+
   testWidgets('medication notes are available when editing', (tester) async {
     const med = Medication(
       id: 7,
