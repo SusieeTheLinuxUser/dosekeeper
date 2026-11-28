@@ -212,6 +212,26 @@ void main() {
       );
     });
 
+    test('rejects minutes that are not two digits, e.g. "7:5"', () {
+      expect(
+        () => Backup.decode(
+            tampered((j) => (j['medications'] as List).first['times'] = ['7:5'])),
+        throwsFormatException,
+        reason: 'a hand-repaired file must not sneak a one-digit minute through',
+      );
+    });
+
+    test('accepts a medication with no dose records yet', () {
+      final json = jsonDecode(sample().encode()) as Map<String, dynamic>;
+      json['doses'] = <dynamic>[];
+
+      final restored = Backup.decode(jsonEncode(json));
+
+      expect(restored.medications, hasLength(2),
+          reason: 'a fresh medication has no doses -- that is valid, not damaged');
+      expect(restored.doses, isEmpty);
+    });
+
     test('rejects a missing required field instead of restoring half a backup', () {
       expect(
         () => Backup.decode(tampered((j) => (j['medications'] as List).first.remove('name'))),

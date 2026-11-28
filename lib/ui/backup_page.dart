@@ -30,7 +30,17 @@ class _BackupPageState extends State<BackupPage> {
   }
 
   Future<void> _load() async {
-    final status = await BackupBridge.status();
+    var status = const BackupFolderStatus();
+    try {
+      status = await BackupBridge.status();
+    } on PlatformException catch (e) {
+      // status() is io-wrapped natively, so a picked folder the provider can no
+      // longer read (deleted, unmounted) throws backup_io. Leaving _status null
+      // would spin forever -- exactly when the user needs this page to fix
+      // backups. Render as "off": every button stays reachable and reports its
+      // own failure through _run.
+      debugPrint('backupStatus failed: ${e.message ?? e.code}');
+    }
     final googleBackup = await BackupBridge.googleBackupEnabled();
     if (mounted) {
       setState(() {

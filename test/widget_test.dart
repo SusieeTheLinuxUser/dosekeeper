@@ -92,6 +92,24 @@ void main() {
       expect(dose.effectiveStatus(justAfter), DoseStatus.pending);
     });
 
+    test('a dose exactly at the current minute is still upcoming', () {
+      final dose = Dose(medicationId: 1, scheduledAt: scheduled);
+
+      expect(dose.effectiveStatus(scheduled), DoseStatus.pending,
+          reason: 'due this instant is not missed -- the alarm is ringing now');
+    });
+
+    test('the 2h grace includes its exact end; missed only after it', () {
+      final dose = Dose(medicationId: 1, scheduledAt: scheduled);
+      final atGraceEnd = scheduled.add(Dose.missedAfter);
+
+      expect(dose.effectiveStatus(atGraceEnd), DoseStatus.pending);
+      expect(
+        dose.effectiveStatus(atGraceEnd.add(const Duration(milliseconds: 1))),
+        DoseStatus.missed,
+      );
+    });
+
     test('counts as missed once the grace period lapses', () {
       final dose = Dose(medicationId: 1, scheduledAt: scheduled);
       final wellAfter = scheduled.add(const Duration(hours: 3));
@@ -423,6 +441,29 @@ void main() {
     expect(tester.widget<SwitchListTile>(find.byType(SwitchListTile)).value, isTrue);
   });
 
+  testWidgets('a failed folder-status read renders the page instead of spinning forever',
+      (tester) async {
+    // backupStatus is io-wrapped natively (MainActivity.kt), so a picked folder the
+    // provider can no longer read (deleted, unmounted) arrives as backup_io.
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      const MethodChannel('dev.susiee.dosekeeper/alarms'),
+      (call) async {
+        if (call.method == 'backupStatus') {
+          throw PlatformException(code: 'backup_io', message: 'folder gone');
+        }
+        if (call.method == 'googleBackupEnabled') return false;
+        return null;
+      },
+    );
+    await tester.pumpWidget(MaterialApp(home: BackupPage(scheduler: DoseScheduler())));
+    await tester.pump();
+
+    expect(find.byType(CircularProgressIndicator), findsNothing,
+        reason: 'one failed status read must not leave the page on a spinner');
+    expect(find.text('Backups are off'), findsOneWidget,
+        reason: 'the page must render so the buttons stay reachable');
+  });
+
   testWidgets('medication notes are available when editing', (tester) async {
     const med = Medication(
       id: 7,
@@ -440,5 +481,66 @@ void main() {
     );
     expect(find.text('Notes (optional)'), findsOneWidget);
     expect(notesField.controller?.text, 'Take with food');
+  });
+
+  group('medication editor validation', () {
+    // Adds a time through the real picker; the default initial time is 09:00.
+    Future<void> addNineOClock(WidgetTester tester) async {
+      await tester.tap(find.text('Add time'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('OK'));
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> deselectEveryDay(WidgetTester tester) async {
+      // Tapping .first repeatedly would just toggle Monday; deselect by position.
+      for (var i = 0; i < 7; i++) {
+        await tester.tap(find.byType(ChoiceChip).at(i));
+        await tester.pump();
+      }
+    }
+
+    testWidgets('refuses to save without a name', (tester) async {
+      await tester.pumpWidget(const MaterialApp(home: MedicationEditPage()));
+      await tester.pump();
+      await tester.tap(find.byIcon(Icons.check));
+      await tester.pump();
+
+      expect(find.text('Give it a name'), findsOneWidget);
+    });
+
+    testWidgets('refuses to save without a time of day', (tester) async {
+      await tester.pumpWidget(const MaterialApp(home: MedicationEditPage()));
+      await tester.pump();
+      await tester.enterText(find.byType(TextFormField).first, 'Sertraline');
+      await tester.tap(find.byIcon(Icons.check));
+      await tester.pump();
+
+      expect(find.text('Add at least one time of day'), findsOneWidget);
+    });
+
+    testWidgets('refuses to save with every day deselected', (tester) async {
+      await tester.pumpWidget(const MaterialApp(home: MedicationEditPage()));
+      await tester.pump();
+      await tester.enterText(find.byType(TextFormField).first, 'Sertraline');
+      await addNineOClock(tester);
+      await deselectEveryDay(tester);
+      await tester.tap(find.byIcon(Icons.check));
+      await tester.pump();
+
+      expect(find.text('Pick at least one day'), findsOneWidget);
+    });
+
+    testWidgets('a time already added is not added twice', (tester) async {
+      await tester.pumpWidget(const MaterialApp(home: MedicationEditPage()));
+      await tester.pump();
+      await addNineOClock(tester);
+      expect(find.byType(InputChip), findsOneWidget);
+
+      await addNineOClock(tester);
+
+      expect(find.byType(InputChip), findsOneWidget,
+          reason: 'a duplicate pick is ignored, never saved as two chips');
+    });
   });
 }

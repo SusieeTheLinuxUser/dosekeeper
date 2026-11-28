@@ -430,6 +430,34 @@ void main() {
         reason: 'the backup dose history is kept');
   });
 
+  test('a backup with a medication but no dose records restores and arms it', () async {
+    // What a restore of a brand-new schedule looks like: nothing to replace, no
+    // history to keep, and one medication that must start alarming right away.
+    final backup = Backup(
+      exportedAt: DateTime(2026, 11, 9, 8, 0),
+      medications: const [
+        Medication(id: 1, name: 'Fresh', timesOfDay: [600], daysOfWeek: Medication.everyDay),
+      ],
+      doses: const [],
+    );
+    await scheduler.restore(backup, now: DateTime(2026, 11, 9, 8, 30));
+
+    expect((await db.medications()).single.name, 'Fresh');
+    expect(
+      (await db.allDoses()).map((d) => d.scheduledAt),
+      [
+        DateTime(2026, 11, 9, 10, 0),
+        DateTime(2026, 11, 10, 10, 0),
+        DateTime(2026, 11, 11, 10, 0),
+        DateTime(2026, 11, 12, 10, 0),
+      ],
+      reason: 'the schedule is materialised fresh from the restored medication -- '
+          'nothing half-restored, nothing left of the old data',
+    );
+    expect(armed.containsValue(ms(DateTime(2026, 11, 10, 10, 0))), isTrue,
+        reason: 'the restored schedule is armed even with no dose history');
+  });
+
   test('time-window queries are half-open: from inclusive, to exclusive', () async {
     final medId = await addMed();
     final id = await db.ensureDose(medId, DateTime(2026, 11, 9, 9, 0));
