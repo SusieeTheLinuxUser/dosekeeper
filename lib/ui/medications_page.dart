@@ -53,9 +53,7 @@ class MedicationsPageState extends State<MedicationsPage> {
       MaterialPageRoute(builder: (_) => MedicationEditPage(existing: existing)),
     );
     if (saved == true) {
-      await widget.scheduler.sync();
-      await refresh();
-      widget.onChanged?.call();
+      await _refreshAfterChange();
     }
   }
 
@@ -86,9 +84,29 @@ class MedicationsPageState extends State<MedicationsPage> {
     // Reconcile right away: the deleted med now looks missing to the orphan pass,
     // which cancels and deletes its still-pending future doses. Past doses keep
     // their row -- the soft delete keeps the history the dialog promises.
-    await widget.scheduler.sync();
+    await _refreshAfterChange();
+  }
+
+  /// sync + refresh after every saved change. By the time sync runs the change
+  /// itself is already saved, so one throw there (e.g. sqflite: disk full) must
+  /// not skip the list refresh -- and it must not be silent either: the user
+  /// has to hear that the alarms side didn't happen, with a Retry that runs
+  /// this same guarded sequence again.
+  Future<void> _refreshAfterChange() async {
+    var alarmsUpdated = true;
+    try {
+      await widget.scheduler.sync();
+    } catch (e, st) {
+      debugPrint('Sync after a saved change failed: $e\n$st');
+      alarmsUpdated = false;
+    }
     await refresh();
     widget.onChanged?.call();
+    if (!mounted || alarmsUpdated) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: const Text("Change saved, but alarms couldn't be updated."),
+      action: SnackBarAction(label: 'Retry', onPressed: _refreshAfterChange),
+    ));
   }
 
   @override

@@ -103,11 +103,34 @@ class TodayPageState extends State<TodayPage> {
 
   Future<void> _setStatus(Dose dose, DoseStatus status) async {
     if (dose.id == null) return;
-    status == DoseStatus.taken
-        ? await widget.scheduler.markTaken(dose.id!)
-        : await widget.scheduler.markSkipped(dose.id!);
-    await AlarmBridge.cancelDose(dose.id!);
-    await refresh();
+    final taking = status == DoseStatus.taken;
+    String? message;
+    try {
+      taking
+          ? await widget.scheduler.markTaken(dose.id!)
+          : await widget.scheduler.markSkipped(dose.id!);
+      // The order decides what the user must be told: if only this fails, the
+      // mark above has landed, so the dose IS taken/skipped -- only its alarm
+      // is in doubt.
+      try {
+        await AlarmBridge.cancelDose(dose.id!);
+      } catch (e, st) {
+        debugPrint('Cancelling the dose alarm failed: $e\n$st');
+        message = taking
+            ? 'Marked as taken, but its alarm may still ring.'
+            : 'Marked as skipped, but its alarm may still ring.';
+      }
+    } catch (e, st) {
+      // The mark didn't happen. Say so plainly: a tap that silently does
+      // nothing reads as a marked dose, and this is a medication reminder.
+      debugPrint('Marking the dose failed: $e\n$st');
+      message = "Couldn't mark the dose. Try again.";
+    }
+    if (mounted && message != null) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(message)));
+    }
+    await refresh(); // the tile shows the state that is actually stored
   }
 
   Future<void> _openBackups() async {
