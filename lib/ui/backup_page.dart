@@ -70,6 +70,13 @@ class _BackupPageState extends State<BackupPage> {
       _toast('Failed: ${e.message ?? e.code}');
     } on FormatException catch (e) {
       _toast(e.message);
+    } catch (e, st) {
+      // A failure that is neither of the above -- a sqflite error during a
+      // restore's write, say -- used to escape unhandled: no toast, and the
+      // page sat there as if the tap had been lost. debugPrint keeps the
+      // cause findable; the specific branches keep their native messages.
+      debugPrint('Backup action failed: $e\n$st');
+      _toast('Failed. Try again.');
     } finally {
       await _load();
       if (mounted) setState(() => _busy = false);
@@ -271,7 +278,17 @@ class _BackupPageState extends State<BackupPage> {
                   ),
                   value: _googleBackup!,
                   onChanged: (on) async {
-                    await BackupBridge.setGoogleBackupEnabled(on);
+                    try {
+                      await BackupBridge.setGoogleBackupEnabled(on);
+                    } catch (e, st) {
+                      // The switch keeps its stored value: a save that
+                      // failed must not read as saved (debugPrint keeps the
+                      // cause findable).
+                      debugPrint(
+                          'Saving the Google-backup switch failed: $e\n$st');
+                      _toast('Failed. Try again.');
+                      return;
+                    }
                     if (mounted) setState(() => _googleBackup = on);
                   },
                 ),

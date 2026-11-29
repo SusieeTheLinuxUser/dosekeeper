@@ -92,18 +92,37 @@ class Medication {
 
   static Medication fromRow(Map<String, Object?> row) => Medication(
         id: row['id'] as int?,
-        name: row['name'] as String,
+        // The name is NOT NULL in the schema, but a hand-edited row can hold
+        // null: one throw here used to kill every load, backup and sync.
+        // dosage and notes below read the same way.
+        name: (row['name'] as String?) ?? '',
         dosage: (row['dosage'] as String?) ?? '',
         timesOfDay: _parseInts(row['times_of_day'] as String?).toList()..sort(),
-        daysOfWeek: _parseInts(row['days_of_week'] as String?).toSet(),
+        // Days outside 1..7 are dropped, not kept: the list page maps each
+        // day through names[d - 1], so a kept 0 or 9 crashes its build, and
+        // a never-matching day would leave the med ringing nothing.
+        daysOfWeek: _parseInts(row['days_of_week'] as String?)
+            .where((d) => d >= 1 && d <= 7)
+            .toSet(),
         active: (row['active'] as int? ?? 1) == 1,
         notes: (row['notes'] as String?) ?? '',
         // `?? 0` so rows from before the column existed read as not deleted.
         deleted: (row['deleted'] as int? ?? 0) == 1,
       );
 
-  static Iterable<int> _parseInts(String? raw) =>
-      (raw ?? '').split(',').where((s) => s.trim().isNotEmpty).map(int.parse);
+  /// Times are minutes past midnight, days are ISO weekdays; both arrive as
+  /// comma-separated text. Rows are written only by the editor and restores,
+  /// but a hand-edited row can hold anything: one unparseable token ("7:5")
+  /// used to throw out of every query. Unreadable tokens are skipped, the way
+  /// the blank-token filter already tolerated empty ones -- the med stays
+  /// visible (its editor shows what survived) instead of the app refusing to
+  /// load.
+  static Iterable<int> _parseInts(String? raw) => (raw ?? '')
+      .split(',')
+      .map((s) => s.trim())
+      .where((s) => s.isNotEmpty)
+      .map(int.tryParse)
+      .whereType<int>();
 }
 
 enum DoseStatus { pending, taken, skipped, missed }

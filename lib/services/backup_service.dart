@@ -57,8 +57,21 @@ class BackupService {
     final snap = await snapshot(now: at);
     if (snap.isEmpty) return status;
 
+    // A written backup must restore. A hand-edited row can read back with no
+    // usable times or days (Medication.fromRow skips what it can't parse), and
+    // restore rejects that file whole -- so check before overwriting today's
+    // file, and say what's wrong instead.
+    final encoded = snap.encode();
     try {
-      await BackupBridge.write(Backup.fileNameFor(at), snap.encode());
+      Backup.decode(encoded);
+    } on FormatException catch (e) {
+      lastError = "a medication can't be restored from a backup (${e.message}). "
+          'Open it, fix its times and days, and save it.';
+      throw FormatException(lastError!);
+    }
+
+    try {
+      await BackupBridge.write(Backup.fileNameFor(at), encoded);
       lastError = null;
     } on PlatformException catch (e) {
       lastError = e.message ?? e.code;
@@ -85,6 +98,8 @@ class BackupService {
     } on PlatformException catch (e) {
       lastError = e.message ?? e.code;
       return null;
+    } on FormatException {
+      return null; // lastError already says what is wrong
     }
   }
 }
