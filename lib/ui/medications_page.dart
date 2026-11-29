@@ -94,14 +94,27 @@ class MedicationsPageState extends State<MedicationsPage> {
     // Reconcile right away: the deleted med now looks missing to the orphan pass,
     // which cancels and deletes its still-pending future doses. Past doses keep
     // their row -- the soft delete keeps the history the dialog promises.
-    final alarmsUpdated = await _refreshAfterChange(quiet: failed);
-    if (!mounted || !failed) return;
-    ScaffoldMessenger.of(context).showSnackBar(alarmsUpdated
-        ? const SnackBar(content: Text("Couldn't delete. Nothing was changed. Try again."))
-        : SnackBar(
-            content: const Text("Couldn't delete, and its alarms may be off."),
-            action: SnackBarAction(label: 'Retry', onPressed: _refreshAfterChange),
-          ));
+    if (failed) {
+      await _reconcileAfterFailedDelete();
+    } else {
+      await _refreshAfterChange();
+    }
+  }
+
+  /// After a failed delete: re-sync quietly, then say what is true. Its Retry
+  /// runs this same step, so a second failure keeps the failed-delete wording
+  /// ("Change saved" would be false: nothing was deleted).
+  Future<void> _reconcileAfterFailedDelete() async {
+    final alarmsUpdated = await _refreshAfterChange(quiet: true);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(alarmsUpdated
+          ? const SnackBar(content: Text("Couldn't delete. Nothing was changed. Try again."))
+          : SnackBar(
+              content: const Text("Couldn't delete, and its alarms may be off."),
+              action: SnackBarAction(label: 'Retry', onPressed: _reconcileAfterFailedDelete),
+            ));
   }
 
   /// sync + refresh after every saved change. By the time sync runs the change

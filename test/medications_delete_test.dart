@@ -176,5 +176,14 @@ void main() {
         reason: 'nothing was deleted, so the medication stays listed');
     final meds = await tester.runAsync(() => DoseDatabase.instance.medications());
     expect(meds, hasLength(1), reason: 'the medication row must survive');
+
+    // Retry while sync is still broken keeps the failed-delete wording:
+    // "Change saved" would be false, nothing was deleted.
+    await tester.tap(find.text('Retry'));
+    // let the old snackbar leave first, so the wait below sees the new one
+    await tester.pumpAndSettle();
+    await waitUntil(tester, find.textContaining("Couldn't delete, and its alarms may be off"));
+    expect(find.textContaining("Couldn't delete, and its alarms may be off"), findsOneWidget);
+    expect(find.textContaining('Change saved'), findsNothing);
   });
 }
