@@ -39,7 +39,7 @@ void main() {
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
       const MethodChannel('dev.susiee.dosekeeper/alarms'),
       (call) async => switch (call.method) {
-            'scheduleDose' => true,
+          'scheduleDose' => true,
             'readPendingActions' => <Object?>[],
             'readFiredEvents' => <Object?>[],
             'outstandingDismissedThrough' => 0,
@@ -68,9 +68,10 @@ void main() {
   }
 
   testWidgets(
-      'a delete whose alarm cancel succeeds but whose write fails says both things',
+      'a delete whose write fails after the cancel says nothing changed once sync re-arms',
       (tester) async {
     final cancelled = <Object?>[];
+    final armed = <Object?>[];
     mockAlarms(tester);
     await tester.runAsync(() async {
       final medId = await DoseDatabase.instance.upsertMedication(const Medication(
@@ -90,6 +91,10 @@ void main() {
       (call) async {
         if (call.method == 'cancelDose') {
           cancelled.add((call.arguments as Map)['doseId']);
+          return true;
+        }
+        if (call.method == 'scheduleDose') {
+          armed.add((call.arguments as Map)['doseId']);
           return true;
         }
         return switch (call.method) {
@@ -123,13 +128,15 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Delete'));
     await waitUntil(
-        tester, find.textContaining("Couldn't delete, and its alarms were turned off"));
+        tester, find.textContaining("Couldn't delete. Nothing was changed"));
 
-    expect(find.textContaining("Couldn't delete, and its alarms were turned off"),
+    expect(find.textContaining("Couldn't delete. Nothing was changed"),
         findsOneWidget,
-        reason: 'a failed delete after a successful cancel must say both things');
+        reason: 'the sync after the failed delete re-armed the cancelled alarm, so nothing changed');
     expect(cancelled, hasLength(1),
         reason: 'precondition made real: the cancel turned the dose alarm off');
+    expect(armed, contains(cancelled.single),
+        reason: 'the sync after the failed delete armed the cancelled dose again');
     expect(find.textContaining('Sertraline'), findsOneWidget,
         reason: 'the delete failed, so the medication stays listed');
     final meds = await tester.runAsync(() => DoseDatabase.instance.medications());
@@ -138,7 +145,7 @@ void main() {
   });
 
   testWidgets(
-      'a delete whose alarm cancel fails first says nothing was deleted',
+      'a delete that fails while sync is broken too says its alarms may be off',
       (tester) async {
     mockAlarms(tester);
     await resetTables(tester);
@@ -160,11 +167,11 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Delete'));
     await waitUntil(
-        tester, find.textContaining("Couldn't delete. Nothing was deleted"));
+        tester, find.textContaining("Couldn't delete, and its alarms may be off"));
 
-    expect(find.textContaining("Couldn't delete. Nothing was deleted"),
+    expect(find.textContaining("Couldn't delete, and its alarms may be off"),
         findsOneWidget,
-        reason: 'a failed cancel before the delete must not read as deleted');
+        reason: 'the sync after it failed too, so the alarms may really be off');
     expect(find.textContaining('Sertraline'), findsOneWidget,
         reason: 'nothing was deleted, so the medication stays listed');
     final meds = await tester.runAsync(() => DoseDatabase.instance.medications());

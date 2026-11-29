@@ -79,39 +79,29 @@ class MedicationsPageState extends State<MedicationsPage> {
     );
     if (confirmed != true || med.id == null) return;
 
-    // The two awaits fail in two orders, and each leaves a different truth.
-    // If only the delete fails, the alarms above were cancelled -- the dose
-    // rows are untouched (still pending), so the next sync re-arms them. If
-    // the cancel itself throws, nothing was deleted and the alarm state is
-    // unknown (some may be off); the same next sync restores every one of
-    // them, because no dose row was touched.
-    String? message;
+    // Either await can fail, and the cancel may already have turned some of
+    // its alarms off. Dose rows are only touched by a delete that went
+    // through, so the sync inside _refreshAfterChange re-arms them all: what
+    // the user is told depends on whether that sync worked.
+    var failed = false;
     try {
       await widget.scheduler.cancelFutureAlarmsFor(med.id!);
-      try {
-        await DoseDatabase.instance.deleteMedication(med.id!);
-      } catch (e, st) {
-        debugPrint('Deleting the medication failed: $e\n$st');
-        message = "Couldn't delete, and its alarms were turned off. "
-            'Open Today to turn them back on.';
-      }
+      await DoseDatabase.instance.deleteMedication(med.id!);
     } catch (e, st) {
-      debugPrint("Cancelling the medication's alarms failed: $e\n$st");
-      message = "Couldn't delete. Nothing was deleted, but its alarms may be "
-          'off. Open Today to turn them back on.';
+      debugPrint('Deleting the medication failed: $e\n$st');
+      failed = true;
     }
     // Reconcile right away: the deleted med now looks missing to the orphan pass,
     // which cancels and deletes its still-pending future doses. Past doses keep
     // their row -- the soft delete keeps the history the dialog promises.
-    await _refreshAfterChange();
-    // Shown after the refresh: if the sync inside it also failed, its
-    // "Change saved" snackbar is up -- replace it. After a delete that
-    // failed, "Change saved" reads wrong, and this is the message that must
-    // stay visible.
-    if (!mounted || message == null) return;
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(SnackBar(content: Text(message)));
+    final alarmsUpdated = await _refreshAfterChange(quiet: failed);
+    if (!mounted || !failed) return;
+    ScaffoldMessenger.of(context).showSnackBar(alarmsUpdated
+        ? const SnackBar(content: Text("Couldn't delete. Nothing was changed. Try again."))
+        : SnackBar(
+            content: const Text("Couldn't delete, and its alarms may be off."),
+            action: SnackBarAction(label: 'Retry', onPressed: _refreshAfterChange),
+          ));
   }
 
   /// sync + refresh after every saved change. By the time sync runs the change
@@ -119,7 +109,8 @@ class MedicationsPageState extends State<MedicationsPage> {
   /// not skip the list refresh -- and it must not be silent either: the user
   /// has to hear that the alarms side didn't happen, with a Retry that runs
   /// this same guarded sequence again.
-  Future<void> _refreshAfterChange() async {
+  /// [quiet] skips the "Change saved" snackbar for a caller that says its own thing.
+  Future<bool> _refreshAfterChange({bool quiet = false}) async {
     var alarmsUpdated = true;
     try {
       await widget.scheduler.sync();
@@ -129,11 +120,12 @@ class MedicationsPageState extends State<MedicationsPage> {
     }
     await refresh();
     widget.onChanged?.call();
-    if (!mounted || alarmsUpdated) return;
+    if (!mounted || alarmsUpdated || quiet) return alarmsUpdated;
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(
       content: const Text("Change saved, but alarms couldn't be updated."),
       action: SnackBarAction(label: 'Retry', onPressed: _refreshAfterChange),
     ));
+    return false;
   }
 
   @override
