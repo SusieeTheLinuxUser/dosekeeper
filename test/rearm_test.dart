@@ -258,6 +258,31 @@ void main() {
         reason: 'a back-filled past dose is never armed');
   });
 
+  test('doses are materialised and armed across a year end', () async {
+    await addMed(); // 09:00 daily
+    // Days 0..3 from Dec 30 are Dec 30, 31, Jan 1, Jan 2: the day+offset
+    // arithmetic rolls over both the month and the year.
+    await scheduler.sync(now: DateTime(2026, 12, 30, 10, 0));
+
+    expect(
+      await pendingTimes(DateTime(2026, 12, 30), DateTime(2027, 1, 3)),
+      [DateTime(2026, 12, 30, 9, 0), DateTime(2026, 12, 31, 9, 0),
+          DateTime(2027, 1, 1, 9, 0), DateTime(2027, 1, 2, 9, 0)],
+    );
+    // Dec 30 09:00 was back-filled one hour into the past, so the three
+    // future days get the alarms.
+    for (final day in [
+      DateTime(2026, 12, 31),
+      DateTime(2027, 1, 1),
+      DateTime(2027, 1, 2),
+    ]) {
+      expect(armed.containsValue(ms(day.add(const Duration(hours: 9)))), isTrue,
+          reason: '${day.toIso8601String()} 09:00 must be armed');
+    }
+    expect(armed.containsValue(ms(DateTime(2026, 12, 30, 9, 0))), isFalse,
+        reason: 'a back-filled past dose is never armed');
+  });
+
   test('the leap day itself is materialised', () async {
     await addMed();
     // Days 0..3 from Feb 27 2028 (a leap year) are Feb 27, 28, 29, Mar 1.
