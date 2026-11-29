@@ -20,7 +20,8 @@ class BackupPage extends StatefulWidget {
 class _BackupPageState extends State<BackupPage> {
   final _service = BackupService.instance;
   BackupFolderStatus? _status;
-  bool _googleBackup = false;
+  // null = the last read failed: unknown must not look like "off".
+  bool? _googleBackup;
   bool _busy = false;
 
   @override
@@ -41,7 +42,16 @@ class _BackupPageState extends State<BackupPage> {
       // own failure through _run.
       debugPrint('backupStatus failed: ${e.message ?? e.code}');
     }
-    final googleBackup = await BackupBridge.googleBackupEnabled();
+    bool? googleBackup;
+    try {
+      googleBackup = await BackupBridge.googleBackupEnabled();
+    } on PlatformException catch (e) {
+      // The second unguarded await would leave _status null and the page on a
+      // spinner forever -- and leave _busy stuck after any _run, whose finally
+      // awaits _load. Stay unknown (null), not off: an "off" switch would tell
+      // the user Android stopped copying their data when it may not have.
+      debugPrint('googleBackupEnabled failed: ${e.message ?? e.code}');
+    }
     if (mounted) {
       setState(() {
         _status = status;
@@ -237,6 +247,17 @@ class _BackupPageState extends State<BackupPage> {
                   label: const Text('Restore from a backup file'),
                 ),
                 const SizedBox(height: 16),
+                if (_googleBackup == null)
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Android\'s Google backup'),
+                    subtitle: const Text('Couldn\'t read this setting.'),
+                    trailing: TextButton(
+                      onPressed: _busy ? null : _load,
+                      child: const Text('Retry'),
+                    ),
+                  )
+                else
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
                   title: const Text('Android\'s Google backup'),
@@ -248,7 +269,7 @@ class _BackupPageState extends State<BackupPage> {
                     'also Android\'s phone-to-phone transfer; it can\'t delete a copy '
                     'Google already has.',
                   ),
-                  value: _googleBackup,
+                  value: _googleBackup!,
                   onChanged: (on) async {
                     await BackupBridge.setGoogleBackupEnabled(on);
                     if (mounted) setState(() => _googleBackup = on);
