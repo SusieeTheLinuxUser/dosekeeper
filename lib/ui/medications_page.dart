@@ -36,14 +36,14 @@ class MedicationsPageState extends State<MedicationsPage> {
         _loadError = null;
       });
     } catch (e, st) {
-      // The alarms are armed natively and keep ringing regardless of this
-      // screen, so say so and let the user retry. debugPrint keeps the cause
-      // findable -- the error is otherwise swallowed here.
+      // Say it failed and let the user retry; make no claim about the alarms
+      // (a failed load may also mean refused alarms went unreported). debugPrint
+      // keeps the cause findable -- the error is otherwise swallowed here.
       debugPrint('Medications refresh failed: $e\n$st');
       if (!mounted) return;
       setState(() {
         _loadError =
-            "Couldn't load your medications. Your reminders are still set.";
+            "Couldn't load your medications. Tap Retry to try again.";
       });
     }
   }

@@ -58,7 +58,7 @@ void main() {
       // Real sqflite failure: the doses table is gone (corruption, a botched
       // migration -- the same shape as a full disk). sync() dies materialising
       // tomorrow's dose, which is inside the 3-day horizon whatever time of day
-      // this runs at. The alarm layer is native; the reminders are still set.
+      // this runs at.
       final db = await DoseDatabase.instance.database;
       await db.execute('DROP TABLE doses');
     });
@@ -80,6 +80,8 @@ void main() {
     expect(find.textContaining("Couldn't load today's doses"), findsOneWidget);
     expect(find.text('Retry'), findsOneWidget);
 
+    expect(find.textContaining('still set'), findsNothing,
+        reason: 'a failed load cannot know whether every alarm was armed');
     // Put the table back and add a dose inside today's window (taken, so the
     // tile shows whatever time this runs at): the retry must recover.
     await tester.runAsync(() async {

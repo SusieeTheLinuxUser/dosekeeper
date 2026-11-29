@@ -470,12 +470,14 @@ void main() {
     // unexpected native error arrives as a PlatformException, and leaving
     // _status null would spin forever -- and leave _busy stuck after any
     // button's _run, whose finally awaits _load.
+    var fail = true;
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
       const MethodChannel('dev.susiee.dosekeeper/alarms'),
       (call) async {
         if (call.method == 'backupStatus') return <String, Object?>{};
         if (call.method == 'googleBackupEnabled') {
-          throw PlatformException(code: 'error', message: 'boom');
+          if (fail) throw PlatformException(code: 'error', message: 'boom');
+          return true;
         }
         return null;
       },
@@ -487,7 +489,15 @@ void main() {
         reason: 'one failed read must not leave the page on a spinner');
     expect(find.text('Backups are off'), findsOneWidget,
         reason: 'the page must render so the buttons stay reachable');
-    expect(find.byType(SwitchListTile), findsOneWidget);
+    expect(find.byType(SwitchListTile), findsNothing,
+        reason: 'an unknown setting must not look like "off"');
+    expect(find.text("Couldn't read this setting."), findsOneWidget);
+
+    fail = false;
+    await tester.tap(find.widgetWithText(TextButton, 'Retry'));
+    await tester.pump();
+    final tile = tester.widget<SwitchListTile>(find.byType(SwitchListTile));
+    expect(tile.value, isTrue, reason: 'Retry reads the real setting');
   });
 
   testWidgets('medication notes are available when editing', (tester) async {

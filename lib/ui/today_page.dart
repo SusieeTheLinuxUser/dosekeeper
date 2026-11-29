@@ -45,14 +45,14 @@ class TodayPageState extends State<TodayPage> {
     try {
       await _load();
     } catch (e, st) {
-      // The alarms are armed natively and keep ringing regardless of this
-      // screen, so a failed load says so instead of either spinning forever
-      // (no previous data) or failing silently (previous data kept). debugPrint
-      // keeps the cause findable -- the error is otherwise swallowed here.
+      // A failed load says so instead of spinning forever (no previous data) or
+      // failing silently (previous data kept). It makes no claim that reminders
+      // are set: the refused-alarm count may be unknown. debugPrint keeps the
+      // cause findable -- the error is otherwise swallowed here.
       debugPrint('Today refresh failed: $e\n$st');
       if (!mounted) return;
       setState(() {
-        _loadError = "Couldn't load today's doses. Your reminders are still set.";
+        _loadError = "Couldn't load today's doses. Tap Retry to try again.";
         _loading = false;
       });
     }
