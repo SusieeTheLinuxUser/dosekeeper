@@ -79,12 +79,39 @@ class MedicationsPageState extends State<MedicationsPage> {
     );
     if (confirmed != true || med.id == null) return;
 
-    await widget.scheduler.cancelFutureAlarmsFor(med.id!);
-    await DoseDatabase.instance.deleteMedication(med.id!);
+    // The two awaits fail in two orders, and each leaves a different truth.
+    // If only the delete fails, the alarms above were cancelled -- the dose
+    // rows are untouched (still pending), so the next sync re-arms them. If
+    // the cancel itself throws, nothing was deleted and the alarm state is
+    // unknown (some may be off); the same next sync restores every one of
+    // them, because no dose row was touched.
+    String? message;
+    try {
+      await widget.scheduler.cancelFutureAlarmsFor(med.id!);
+      try {
+        await DoseDatabase.instance.deleteMedication(med.id!);
+      } catch (e, st) {
+        debugPrint('Deleting the medication failed: $e\n$st');
+        message = "Couldn't delete, and its alarms were turned off. "
+            'Open Today to turn them back on.';
+      }
+    } catch (e, st) {
+      debugPrint("Cancelling the medication's alarms failed: $e\n$st");
+      message = "Couldn't delete. Nothing was deleted, but its alarms may be "
+          'off. Open Today to turn them back on.';
+    }
     // Reconcile right away: the deleted med now looks missing to the orphan pass,
     // which cancels and deletes its still-pending future doses. Past doses keep
     // their row -- the soft delete keeps the history the dialog promises.
     await _refreshAfterChange();
+    // Shown after the refresh: if the sync inside it also failed, its
+    // "Change saved" snackbar is up -- replace it. After a delete that
+    // failed, "Change saved" reads wrong, and this is the message that must
+    // stay visible.
+    if (!mounted || message == null) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
   }
 
   /// sync + refresh after every saved change. By the time sync runs the change
