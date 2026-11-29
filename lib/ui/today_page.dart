@@ -21,6 +21,9 @@ class TodayPageState extends State<TodayPage> {
   final _db = DoseDatabase.instance;
   List<({Dose dose, Medication med})> _items = [];
   bool _loading = true;
+  // Why the last refresh failed, or null if it worked (or hasn't run). A failed
+  // load must not spin forever, and must not claim the doses are gone.
+  String? _loadError;
   bool _exactOk = true;
   int _unarmed = 0;
   bool _batteryOk = true;
@@ -39,6 +42,23 @@ class TodayPageState extends State<TodayPage> {
   }
 
   Future<void> refresh() async {
+    try {
+      await _load();
+    } catch (e, st) {
+      // The alarms are armed natively and keep ringing regardless of this
+      // screen, so a failed load says so instead of either spinning forever
+      // (no previous data) or failing silently (previous data kept). debugPrint
+      // keeps the cause findable -- the error is otherwise swallowed here.
+      debugPrint('Today refresh failed: $e\n$st');
+      if (!mounted) return;
+      setState(() {
+        _loadError = "Couldn't load today's doses. Your reminders are still set.";
+        _loading = false;
+      });
+    }
+  }
+
+  Future<void> _load() async {
     await widget.scheduler.sync(); // applies alarm-screen/notification answers first
 
     final now = DateTime.now();
@@ -76,6 +96,7 @@ class TodayPageState extends State<TodayPage> {
       _backupsOn = backup?.enabled ?? true;
       _backupError = BackupService.instance.lastError;
       _adherence = adherence;
+      _loadError = null;
       _loading = false;
     });
   }
@@ -102,6 +123,15 @@ class TodayPageState extends State<TodayPage> {
 
     final now = DateTime.now();
     final warnings = <Widget>[
+      // A refresh failed after doses were already loaded: keep them (the data is
+      // still in state) and put the failure above them. With nothing loaded yet
+      // the error is the body instead, further down.
+      if (_loadError != null && _items.isNotEmpty)
+        _Warning(
+          text: _loadError!,
+          actionLabel: 'Retry',
+          onAction: refresh,
+        ),
       if (!_notificationsOk)
         _Warning(
           text: 'Notifications are off. The alarm will ring but won\'t take '
@@ -195,7 +225,21 @@ class TodayPageState extends State<TodayPage> {
           const SizedBox(height: 16),
           AdherenceGrid(data: _adherence, today: DateTime(now.year, now.month, now.day)),
           const SizedBox(height: 20),
-          if (_items.isEmpty)
+          if (_items.isEmpty && _loadError != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 60),
+              child: Column(
+                children: [
+                  Text(
+                    _loadError!,
+                    textAlign: TextAlign.center,
+                  ),
+                  const SizedBox(height: 12),
+                  FilledButton(onPressed: refresh, child: const Text('Retry')),
+                ],
+              ),
+            )
+          else if (_items.isEmpty)
             const Padding(
               padding: EdgeInsets.only(top: 60),
               child: Center(
