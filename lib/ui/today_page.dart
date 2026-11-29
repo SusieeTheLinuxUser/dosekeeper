@@ -140,6 +140,21 @@ class TodayPageState extends State<TodayPage> {
     await refresh();
   }
 
+  /// Runs a warning card's Fix action, then refreshes either way. A failed fix
+  /// attempt (an OEM build without the settings screen, a native error) must
+  /// not skip the refresh or escape unhandled: the card stays, honestly
+  /// showing the state is still wrong, and the refresh re-reads it in case
+  /// the fix worked.
+  Future<void> _fixThenRefresh(Future<void> Function() fix) async {
+    try {
+      await fix();
+    } catch (e, st) {
+      debugPrint('Fix action failed: $e\n$st');
+    }
+    await Future<void>.delayed(const Duration(seconds: 1));
+    await refresh();
+  }
+
   @override
   Widget build(BuildContext context) {
     if (_loading) return const Center(child: CircularProgressIndicator());
@@ -160,22 +175,16 @@ class TodayPageState extends State<TodayPage> {
           text: 'Notifications are off. The alarm will ring but won\'t take '
               'over the lockscreen.',
           actionLabel: 'Fix',
-          onAction: () async {
-            await AlarmBridge.requestNotificationPermission();
-            await Future<void>.delayed(const Duration(seconds: 1));
-            await refresh();
-          },
+          onAction: () =>
+              _fixThenRefresh(AlarmBridge.requestNotificationPermission),
         ),
       if (_notificationsOk && !_fullScreenOk)
         _Warning(
           text: 'Full-screen alarms are off. The alarm will ring but won\'t take '
               'over the lockscreen.',
           actionLabel: 'Fix',
-          onAction: () async {
-            await AlarmBridge.openFullScreenIntentSettings();
-            await Future<void>.delayed(const Duration(seconds: 1));
-            await refresh();
-          },
+          onAction: () =>
+              _fixThenRefresh(AlarmBridge.openFullScreenIntentSettings),
         ),
       // A refused alarm never rings, and nothing else would say so until the dose is
       // already missed.
@@ -191,21 +200,14 @@ class TodayPageState extends State<TodayPage> {
         _Warning(
           text: 'Exact alarms are blocked. Alarms may not ring on time.',
           actionLabel: 'Fix',
-          onAction: () async {
-            await AlarmBridge.openExactAlarmSettings();
-            await Future<void>.delayed(const Duration(seconds: 1));
-            await refresh();
-          },
+          onAction: () => _fixThenRefresh(AlarmBridge.openExactAlarmSettings),
         ),
       if (!_batteryOk)
         _Warning(
           text: 'Battery optimisation is on. Android may kill alarms.',
           actionLabel: 'Fix',
-          onAction: () async {
-            await AlarmBridge.requestIgnoreBatteryOptimizations();
-            await Future<void>.delayed(const Duration(seconds: 1));
-            await refresh();
-          },
+          onAction: () =>
+              _fixThenRefresh(AlarmBridge.requestIgnoreBatteryOptimizations),
         ),
       // Losing all data to one uninstall is how backups came to exist -- treat
       // "no backups" as a real risk, same as the alarm-path warnings above.
@@ -226,11 +228,7 @@ class TodayPageState extends State<TodayPage> {
         _Warning(
           text: 'Battery is low. Plug in your phone so alarms can keep ringing.',
           actionLabel: 'Settings',
-          onAction: () async {
-            await AlarmBridge.openBatterySettings();
-            await Future<void>.delayed(const Duration(seconds: 1));
-            await refresh();
-          },
+          onAction: () => _fixThenRefresh(AlarmBridge.openBatterySettings),
         ),
     ];
 
