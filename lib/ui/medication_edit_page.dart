@@ -36,6 +36,7 @@ class _MedicationEditPageState extends State<MedicationEditPage> {
   }
 
   Future<void> _addTime() async {
+    if (_saving) return;
     final picked = await showTimePicker(
       context: context,
       initialTime: const TimeOfDay(hour: 9, minute: 0),
@@ -108,7 +109,9 @@ class _MedicationEditPageState extends State<MedicationEditPage> {
           ),
         ],
       ),
-      body: Form(
+      // No edits (or an open time picker) while a save is in flight: a successful save pops
+      // the top route, which must be this editor.
+      body: AbsorbPointer(absorbing: _saving, child: Form(
         key: _formKey,
         child: ListView(
           padding: const EdgeInsets.all(20),
@@ -191,7 +194,7 @@ class _MedicationEditPageState extends State<MedicationEditPage> {
             ),
           ],
         ),
-      ),
+      )),
     );
   }
 }
