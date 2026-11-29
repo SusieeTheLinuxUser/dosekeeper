@@ -104,7 +104,7 @@ class MedicationsPageState extends State<MedicationsPage> {
     widget.onChanged?.call();
     if (!mounted || alarmsUpdated) return;
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-      content: const Text("Saved, but alarms couldn't be updated."),
+      content: const Text("Change saved, but alarms couldn't be updated."),
       action: SnackBarAction(label: 'Retry', onPressed: _refreshAfterChange),
     ));
   }

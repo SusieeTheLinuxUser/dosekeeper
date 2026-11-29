@@ -83,9 +83,9 @@ void main() {
     await tester.tap(find.ancestor(
         of: find.byIcon(Icons.check), matching: find.byType(IconButton)));
     await waitUntil(
-        tester, find.textContaining("Saved, but alarms couldn't be updated"));
+        tester, find.textContaining("Change saved, but alarms couldn't be updated"));
 
-    expect(find.textContaining("Saved, but alarms couldn't be updated"),
+    expect(find.textContaining("Change saved, but alarms couldn't be updated"),
         findsOneWidget,
         reason: 'a failed alarm sync must be visible, not silent');
     expect(find.textContaining('Sertraline'), findsOneWidget,
@@ -118,9 +118,9 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Delete'));
     await waitUntil(
-        tester, find.textContaining("Saved, but alarms couldn't be updated"));
+        tester, find.textContaining("Change saved, but alarms couldn't be updated"));
 
-    expect(find.textContaining("Saved, but alarms couldn't be updated"),
+    expect(find.textContaining("Change saved, but alarms couldn't be updated"),
         findsOneWidget,
         reason: 'a failed alarm sync must be visible, not silent');
     expect(find.text('No medications yet'), findsOneWidget,
