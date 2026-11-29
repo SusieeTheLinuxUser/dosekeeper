@@ -16,6 +16,10 @@ class MedicationsPage extends StatefulWidget {
 
 class MedicationsPageState extends State<MedicationsPage> {
   List<Medication> _meds = [];
+  // Why the last refresh failed, or null if it worked (or hasn't run). A failed
+  // load must not show "No medications yet" -- that reads as the data being
+  // gone when it is only unread.
+  String? _loadError;
 
   @override
   void initState() {
@@ -24,9 +28,24 @@ class MedicationsPageState extends State<MedicationsPage> {
   }
 
   Future<void> refresh() async {
-    final meds = await DoseDatabase.instance.medications();
-    if (!mounted) return;
-    setState(() => _meds = meds);
+    try {
+      final meds = await DoseDatabase.instance.medications();
+      if (!mounted) return;
+      setState(() {
+        _meds = meds;
+        _loadError = null;
+      });
+    } catch (e, st) {
+      // The alarms are armed natively and keep ringing regardless of this
+      // screen, so say so and let the user retry. debugPrint keeps the cause
+      // findable -- the error is otherwise swallowed here.
+      debugPrint('Medications refresh failed: $e\n$st');
+      if (!mounted) return;
+      setState(() {
+        _loadError =
+            "Couldn't load your medications. Your reminders are still set.";
+      });
+    }
   }
 
   Future<void> _openEditor([Medication? existing]) async {
@@ -75,9 +94,20 @@ class MedicationsPageState extends State<MedicationsPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      body: _meds.isEmpty
-          ? const Center(child: Text('No medications yet'))
-          : ListView.builder(
+      body: _loadError != null
+          ? Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(_loadError!, textAlign: TextAlign.center),
+                  const SizedBox(height: 12),
+                  FilledButton(onPressed: refresh, child: const Text('Retry')),
+                ],
+              ),
+            )
+          : _meds.isEmpty
+              ? const Center(child: Text('No medications yet'))
+              : ListView.builder(
               padding: const EdgeInsets.all(12),
               itemCount: _meds.length,
               itemBuilder: (_, i) {
