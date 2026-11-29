@@ -41,7 +41,16 @@ class _BackupPageState extends State<BackupPage> {
       // own failure through _run.
       debugPrint('backupStatus failed: ${e.message ?? e.code}');
     }
-    final googleBackup = await BackupBridge.googleBackupEnabled();
+    var googleBackup = false;
+    try {
+      googleBackup = await BackupBridge.googleBackupEnabled();
+    } on PlatformException catch (e) {
+      // The second unguarded await would leave _status null and the page on a
+      // spinner forever -- and leave _busy stuck after any _run, whose finally
+      // awaits _load. Render as off: the switch can be turned on again, and
+      // setGoogleBackupEnabled reports its own failure through _run.
+      debugPrint('googleBackupEnabled failed: ${e.message ?? e.code}');
+    }
     if (mounted) {
       setState(() {
         _status = status;
