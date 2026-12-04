@@ -117,7 +117,13 @@ object AlarmScheduler {
             .put("triggerAt", triggerAt)
             .put("medName", medName)
             .put("dosage", dosage)
-        registry(context).edit().putString(doseId.toString(), entry.toString()).apply()
+        // commit, not apply: apply writes about 100 ms later. Snooze commits its SNOOZE
+        // record right after this, and Dart never re-arms a snooze, so a power cut in
+        // between lost the snooze for good after the reboot. An unchanged entry (every sync
+        // re-arms every dose) doesn't touch the disk.
+        if (!registry(context).edit().putString(doseId.toString(), entry.toString()).commit()) {
+            Log.e("DoseKeeper/Scheduler", "couldn't save the alarm for dose $doseId for a reboot")
+        }
     }
 
     /** The alarm is no longer armed: it fired, or was cancelled. */

@@ -2,6 +2,8 @@ package dev.susiee.dosekeeper
 
 import android.app.AlarmManager
 import android.content.Context
+import android.content.ContextWrapper
+import android.content.SharedPreferences
 import android.os.UserManager
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -65,6 +67,39 @@ class AlarmRegistryTest {
         assertEquals(setOf("triggerAt", "medName", "dosage"), entry(11).keys().asSequence().toSet())
         assertFalse(context.getSharedPreferences(registryName, 0).contains("11"))
         assertEquals(listOf(at), armed())
+    }
+
+    @Test fun anArmedAlarmIsOnDiskBeforeScheduleReturns() {
+        // Snooze saves its SNOOZE record right after this. If the alarm reached the disk
+        // only later, a power cut in between kept the record but lost the snooze alarm.
+        // Robolectric writes apply() at once, so count apply() calls instead: on a phone
+        // it writes about 100 ms later.
+        val device = context.createDeviceProtectedStorageContext()
+        val real = device.getSharedPreferences(registryName, 0)
+        var applied = 0
+        val counting = object : SharedPreferences by real {
+            override fun edit(): SharedPreferences.Editor {
+                val editor = real.edit()
+                return object : SharedPreferences.Editor by editor {
+                    override fun putString(key: String?, value: String?): SharedPreferences.Editor {
+                        editor.putString(key, value)
+                        return this
+                    }
+                    override fun apply() { applied++; editor.apply() }
+                }
+            }
+        }
+        val app = object : ContextWrapper(context) {
+            override fun createDeviceProtectedStorageContext() = object : ContextWrapper(device) {
+                override fun getSharedPreferences(name: String, mode: Int) =
+                    if (name == registryName) counting else super.getSharedPreferences(name, mode)
+            }
+        }
+
+        AlarmScheduler.schedule(app, 14, System.currentTimeMillis() + 600_000, "Snoozed", "")
+
+        assertTrue(real.contains("14"))
+        assertEquals(0, applied)
     }
 
     @Test fun registryFollowsRescheduleCancelAndFire() {
