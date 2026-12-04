@@ -1,0 +1,122 @@
+package dev.susiee.dosekeeper
+
+import android.content.Context
+import android.util.Log
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** Durable set of doses whose alarm service is still ringing. */
+internal class RingingDoseStore(context: Context) {
+    private val context = context.applicationContext
+
+    /**
+     * Loads the set. Drops doses answered since their ring began, and doses past the
+     * missed-dose grace: a ring cut off by a force-stop or reboot leaves its entry behind,
+     * and the next dose's alarm screen must not list (and let Taken/Snooze) a dose from
+     * days ago. Past the grace it's missed, and the missed-dose notification has it.
+     */
+    fun restore(now: Long = System.currentTimeMillis()): List<AlarmService.Due> = synchronized(lock) {
+        val saved = read()
+        val active = saved.filterNot { wasAnsweredForThisRing(it) || isMissed(it, now) }
+        if (active != saved) write(active)
+        active
+    }
+
+    /**
+     * A ring Android redelivered after killing the process (START_REDELIVER_INTENT). It
+     * rings even if the set lost it (a failed write, an unreadable file): silence is the
+     * worst outcome. Only a dose answered since its ring began, or already missed, stays off.
+     */
+    fun readd(dose: AlarmService.Due, now: Long = System.currentTimeMillis()): List<AlarmService.Due> =
+        synchronized(lock) {
+            val active = restore(now)
+            if (active.any { it.id == dose.id } || wasAnsweredForThisRing(dose) || isMissed(dose, now)) {
+                active
+            } else {
+                add(dose)
+            }
+        }
+
+    /** Unknown ring time (0) never counts as missed or answered: it rings. */
+    private fun isMissed(dose: AlarmService.Due, now: Long) =
+        dose.triggerAt in 1 until now - AlarmScheduler.LATE_RING_WINDOW_MS
+
+    fun add(dose: AlarmService.Due): List<AlarmService.Due> = synchronized(lock) {
+        val active = restore().associateByTo(linkedMapOf()) { it.id }
+        active[dose.id] = dose
+        active.values.toList().also(::write)
+    }
+
+    fun remove(ids: LongArray): List<AlarmService.Due> = synchronized(lock) {
+        val active = restore().filterNot { it.id in ids }
+        write(active)
+        active
+    }
+
+    fun clear() = synchronized(lock) { write(emptyList()) }
+
+    private fun read(): List<AlarmService.Due> {
+        val raw = prefs.getString(KEY_ACTIVE, null) ?: return emptyList()
+        return try {
+            val array = JSONArray(raw)
+            (0 until array.length()).mapNotNull { index ->
+                val item = array.optJSONObject(index) ?: return@mapNotNull null
+                val id = item.optLong("id", Long.MIN_VALUE)
+                if (id == Long.MIN_VALUE) return@mapNotNull null
+                AlarmService.Due(
+                    id = id,
+                    name = item.optString("name", "Medication"),
+                    dosage = item.optString("dosage", ""),
+                    triggerAt = item.optLong("triggerAt", 0L),
+                )
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "couldn't read active ringing doses", e)
+            emptyList()
+        }
+    }
+
+    private fun write(doses: List<AlarmService.Due>) {
+        val array = JSONArray()
+        doses.forEach { dose ->
+            array.put(
+                JSONObject()
+                    .put("id", dose.id)
+                    .put("name", dose.name)
+                    .put("dosage", dose.dosage)
+                    .put("triggerAt", dose.triggerAt),
+            )
+        }
+        if (!prefs.edit().putString(KEY_ACTIVE, array.toString()).commit()) {
+            // Persistence failure must never delay or prevent the alarm from ringing.
+            Log.e(TAG, "couldn't persist active ringing doses")
+        }
+    }
+
+    private fun wasAnsweredForThisRing(dose: AlarmService.Due): Boolean {
+        if (dose.triggerAt <= 0) return false // unknown: any old answer would hide it
+        val actionKey = "pending_action_${dose.id}"
+        val actionAtKey = "pending_action_at_${dose.id}"
+        val actions = mutableListOf(DeviceStorage.prefs(context, BootReceiver.PREFS))
+        if (DeviceStorage.isUnlocked(context)) {
+            actions += context.getSharedPreferences(BootReceiver.PREFS, Context.MODE_PRIVATE)
+        }
+        val latestActionAt = actions.maxOfOrNull { it.getLong(actionAtKey, Long.MIN_VALUE) }
+            ?: Long.MIN_VALUE
+        if (actions.any { it.contains(actionKey) } && latestActionAt >= dose.triggerAt) return true
+
+        val answeredAt = DeviceStorage.prefs(context, ANSWERED_PREFS)
+            .getLong(dose.id.toString(), Long.MIN_VALUE)
+        return answeredAt >= dose.triggerAt
+    }
+
+    private val prefs get() = DeviceStorage.prefs(context, PREFS)
+
+    private companion object {
+        const val TAG = "DoseKeeper/Ringing"
+        const val PREFS = "dosekeeper_ringing_doses"
+        const val KEY_ACTIVE = "active"
+        const val ANSWERED_PREFS = "dosekeeper_answered_doses"
+        val lock = Any()
+    }
+}

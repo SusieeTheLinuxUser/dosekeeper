@@ -18,7 +18,7 @@ import org.json.JSONObject
  */
 object AlarmScheduler {
     private const val REGISTRY = "dosekeeper_armed_alarms"
-    private const val LATE_RING_WINDOW_MS = 2 * 60 * 60 * 1000L // = Dose.missedAfter
+    internal const val LATE_RING_WINDOW_MS = 2 * 60 * 60 * 1000L // = Dose.missedAfter
     private const val BOOT_RING_DELAY_MS = 10 * 1000L
 
     const val EXTRA_DOSE_ID = "doseId"

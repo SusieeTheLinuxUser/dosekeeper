@@ -61,6 +61,8 @@ class AlarmActivity : Activity() {
                             putExtra(AlarmScheduler.EXTRA_DOSE_ID, dose.id)
                             putExtra(AlarmScheduler.EXTRA_MED_NAME, dose.name)
                             putExtra(AlarmScheduler.EXTRA_DOSAGE, dose.dosage)
+                            // Ring start, fixed here so a redelivered intent keeps it.
+                            putExtra(AlarmScheduler.EXTRA_TRIGGER_AT, openedAt)
                         },
                     )
                 }
@@ -170,7 +172,13 @@ class AlarmActivity : Activity() {
             prefs.putString("pending_action_${dose.id}", action.name)
                 .putLong("pending_action_at_${dose.id}", now)
         }
-        prefs.apply()
+        if (!prefs.commit()) {
+            if (action == PendingAction.SNOOZE) {
+                doses.forEach { AlarmScheduler.disarm(this, it.id) }
+            }
+            Toast.makeText(this, "Couldn't save that action. The alarm will keep ringing.", Toast.LENGTH_LONG).show()
+            return
+        }
 
         AlarmService.stop(this, doses.map { it.id }.toLongArray())
         finish()
@@ -205,7 +213,9 @@ class AlarmActivity : Activity() {
                 if ((v as? Long ?: 0L) < now - ANSWERED_KEEP_MS) edit.remove(k)
             }
             doseIds.forEach { edit.putLong(it.toString(), now) }
-            edit.apply()
+            if (!edit.commit()) {
+                android.util.Log.e("DoseKeeper/Activity", "couldn't persist answered doses")
+            }
             shown?.drop(doseIds)
         }
 
@@ -214,6 +224,7 @@ class AlarmActivity : Activity() {
          * restore, a ring Android restarted): it's due, so no screen may hide it.
          */
         fun dueAgain(context: Context, doseId: Long) {
+            // apply, not commit: AlarmReceiver calls this before it starts the ring.
             answered(context).edit().remove(doseId.toString()).apply()
         }
 
