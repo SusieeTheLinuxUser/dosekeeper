@@ -33,13 +33,18 @@ object AlarmScheduler {
         return PendingIntent.getBroadcast(context, doseId.toInt(), intent, flags)
     }
 
-    /** False if Android refused the alarm: it is not armed, and not recorded as armed. */
+    /**
+     * False if Android refused the alarm: it is not armed, and not recorded as armed.
+     * [ringStart]: when the dose became due, if earlier (a re-arm after a reboot). The 2 h
+     * missed grace counts from it, so a reboot can't restart that clock.
+     */
     fun schedule(
         context: Context,
         doseId: Long,
         triggerAtMillis: Long,
         medName: String,
         dosage: String,
+        ringStart: Long = triggerAtMillis,
     ): Boolean {
         val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
 
@@ -48,7 +53,7 @@ object AlarmScheduler {
             putExtra(EXTRA_DOSE_ID, doseId)
             putExtra(EXTRA_MED_NAME, medName)
             putExtra(EXTRA_DOSAGE, dosage)
-            putExtra(EXTRA_TRIGGER_AT, triggerAtMillis)
+            putExtra(EXTRA_TRIGGER_AT, ringStart)
         }
         val operation = PendingIntent.getBroadcast(
             context,
@@ -82,7 +87,7 @@ object AlarmScheduler {
             Log.e("DoseKeeper/Scheduler", "couldn't arm the alarm for dose $doseId", e)
             return false
         }
-        remember(context, doseId, triggerAtMillis, medName, dosage)
+        remember(context, doseId, ringStart, medName, dosage) // rearmAll re-arms from it
         return true
     }
 
@@ -117,7 +122,21 @@ object AlarmScheduler {
             .put("triggerAt", triggerAt)
             .put("medName", medName)
             .put("dosage", dosage)
-        registry(context).edit().putString(doseId.toString(), entry.toString()).apply()
+        // commit, not apply: apply writes about 100 ms later. Snooze commits its SNOOZE
+        // record right after this, and Dart never re-arms a snooze, so a power cut in
+        // between lost the snooze for good after the reboot. Every sync re-arms every dose,
+        // so an unchanged entry skips the write (commits block the calling thread).
+        val prefs = registry(context)
+        val key = doseId.toString()
+        val json = entry.toString()
+        val before = prefs.getString(key, null)
+        if (before == json) return
+        if (!prefs.edit().putString(key, json).commit()) {
+            // commit() changes the in-memory copy even when the disk write fails. Put it
+            // back, or the check above would skip every retry and a reboot would lose it.
+            prefs.edit().apply { if (before == null) remove(key) else putString(key, before) }.apply()
+            Log.e("DoseKeeper/Scheduler", "couldn't save the alarm for dose $doseId for a reboot")
+        }
     }
 
     /** The alarm is no longer armed: it fired, or was cancelled. */
@@ -133,6 +152,7 @@ object AlarmScheduler {
      */
     fun rearmAll(context: Context, now: Long = System.currentTimeMillis()) {
         val stale = mutableListOf<String>()
+        val rearmed = mutableSetOf<Long>()
         for ((key, value) in registry(context).all) {
             val doseId = key.toLongOrNull()
             val entry = (value as? String)?.let { runCatching { JSONObject(it) }.getOrNull() }
@@ -141,18 +161,30 @@ object AlarmScheduler {
                 stale.add(key)
                 continue
             }
+            rearmed += doseId
             schedule(
                 context,
                 doseId,
                 maxOf(triggerAt, now + BOOT_RING_DELAY_MS),
                 entry.optString("medName", "Medication"),
                 entry.optString("dosage", ""),
+                ringStart = triggerAt,
             )
         }
         if (stale.isNotEmpty()) {
             val editor = registry(context).edit()
             stale.forEach { editor.remove(it) }
             editor.apply()
+        }
+        // Doses still ringing (unanswered) when the phone went off or the app was updated.
+        // Their alarm fired, so the registry forgot them, and Android doesn't restart the
+        // ringing service after either. Without this they never rang again. Same delay as
+        // a late dose above; restore() leaves out answered and missed ones. Not one this
+        // process still rings: BOOT_COMPLETED follows LOCKED_BOOT_COMPLETED, and re-arming
+        // that would restart its sound.
+        for (dose in RingingDoseStore(context).restore(now)) {
+            if (dose.id in rearmed || AlarmService.isRinging(dose.id)) continue
+            schedule(context, dose.id, now + BOOT_RING_DELAY_MS, dose.name, dose.dosage, ringStart = dose.triggerAt)
         }
     }
 

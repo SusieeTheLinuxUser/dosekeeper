@@ -19,6 +19,28 @@ feature. Do not trade it away for elegance or convenience.
 
 ## Current state (2026-11-04)
 
+2026-12-04 (later, from a Grok review of PR #71's state, each claim checked in the code):
+**a dose ringing at a reboot or app update rings again.** A fired dose leaves the reboot
+registry, and Android never restarts the service after a reboot or update, and Dart only
+arms future doses, so it was silent for good. `AlarmScheduler.rearmAll` now also re-arms
+whatever `RingingDoseStore.restore()` lists, 10 s after boot (skipping one this process
+still rings, for BOOT_COMPLETED after LOCKED_BOOT_COMPLETED). A re-arm after a reboot keeps
+the dose's own ring start (`schedule(ringStart = …)`, in the alarm extra and the registry),
+so a reboot can't restart the 2 h missed grace (Macroscope, PR #72); before, a late dose
+re-armed at boot got the boot time as its ring start. The Android 12 fallback
+notification (`notifyInstead`) now writes its dose to the store too, since a reboot clears
+the notification. Also: the registry `commit()`s (it used `apply()`, written ~100 ms later,
+so a power cut right after Snooze kept SNOOZE but lost its alarm; Dart never re-arms a
+snooze), and Taken on the alarm screen disarms its doses (a screen Android rebuilt after
+Snooze offered Taken, and the snooze still rang). Checked and left: a refused alarm returns
+false by design (Today banner, snooze toast); a lost `apply()` of a missed-dose
+notification Taken/Skip fails safe (the dose stays missed and the notification returns).
+Unit tests now include app resources (`isIncludeAndroidResources`, for `AlarmActivityTest`),
+which makes `packageDebugUnitTestForUnitTest` depend on `copyFlutterAssetsDebug`.
+`android/gradlew` is generated: run `flutter build apk --debug` once in a fresh worktree.
+Robolectric writes `apply()` at once, so a test can't see its delay (see
+`anArmedAlarmIsOnDiskBeforeScheduleReturns`). JVM-tested only.
+
 2026-12-04: **all doses keep ringing if Android restarts the alarm service.** The service
 uses `START_REDELIVER_INTENT`, which redelivers only its last start intent, so a second
 dose ringing at the same time was lost. `RingingDoseStore.kt` now keeps the whole ringing

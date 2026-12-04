@@ -5,7 +5,7 @@ import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** Durable set of doses whose alarm service is still ringing. */
+/** Durable set of doses still ringing: in AlarmService, or on its fallback notification. */
 internal class RingingDoseStore(context: Context) {
     private val context = context.applicationContext
 

@@ -57,6 +57,9 @@ android {
             signingConfig = signingConfigs.getByName(if (hasReleaseSigning) "release" else "debug")
         }
     }
+
+    // Robolectric tests that open the alarm screen need its layout.
+    testOptions.unitTests.isIncludeAndroidResources = true
 }
 
 kotlin {
@@ -67,6 +70,12 @@ kotlin {
 
 flutter {
     source = "../.."
+}
+
+// With resources in unit tests, their packaging reads the assets Flutter copies in. Gradle
+// refuses to run it without this order.
+tasks.matching { it.name == "packageDebugUnitTestForUnitTest" }.configureEach {
+    dependsOn("copyFlutterAssetsDebug")
 }
 
 

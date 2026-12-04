@@ -1,5 +1,6 @@
 package dev.susiee.dosekeeper
 
+import android.app.AlarmManager
 import android.app.NotificationManager
 import android.app.Service
 import android.content.Context
@@ -106,6 +107,68 @@ class AlarmServiceRestartTest {
         store.add(AlarmService.Due(202, "New", "", t))
 
         assertEquals(listOf(202L), store.restore(now = t).map { it.id })
+    }
+
+    @Test fun aRebootMidRingRingsTheUnansweredDoseAgain() {
+        // Both fired (so the reboot registry forgot them) and were ringing at the reboot.
+        val ringingProcess = Robolectric.buildService(AlarmService::class.java).create()
+        ringingProcess.get().onStartCommand(ringIntent(101, "Unanswered"), 0, 1)
+        ringingProcess.get().onStartCommand(ringIntent(202, "Taken"), 0, 2)
+        DeviceStorage.prefs(context, BootReceiver.PREFS).edit()
+            .putString("pending_action_202", "TAKEN")
+            .putLong("pending_action_at_202", System.currentTimeMillis() + 1)
+            .commit()
+        ringingProcess.destroy() // the reboot: no service, no alarms
+        val manager = context.getSystemService(AlarmManager::class.java)
+        val alarms = shadowOf(manager)
+        alarms.scheduledAlarms.forEach { manager.cancel(it.operation!!) }
+
+        val now = System.currentTimeMillis() + 2
+        AlarmScheduler.rearmAll(context, now)
+
+        val armed = alarms.scheduledAlarms
+        assertEquals(listOf(now + 10_000), armed.map { it.triggerAtTime })
+        assertEquals(101L, shadowOf(armed.single().operation).savedIntent
+            .getLongExtra(AlarmScheduler.EXTRA_DOSE_ID, -1))
+    }
+
+    @Test fun aRebootRingsADoseLeftOnTheFallbackNotificationAgain() {
+        // Android 12 wouldn't start the service, so the dose only rang on the notification,
+        // which the reboot clears. Its alarm fired, so the registry has nothing for it.
+        AlarmService.notifyInstead(context, 303, "Fallback", "", t)
+        AlarmService.notifyInstead(context, 404, "Answered", "", t)
+        AlarmService.cancelFallback(context, 404) // e.g. marked taken on Today
+        val alarms = shadowOf(context.getSystemService(AlarmManager::class.java))
+        assertEquals(0, alarms.scheduledAlarms.size)
+
+        val now = t + 1_000
+        AlarmScheduler.rearmAll(context, now)
+
+        val armed = alarms.scheduledAlarms
+        assertEquals(listOf(now + 10_000), armed.map { it.triggerAtTime })
+        assertEquals(303L, shadowOf(armed.single().operation).savedIntent
+            .getLongExtra(AlarmScheduler.EXTRA_DOSE_ID, -1))
+    }
+
+    @Test fun aRebootDoesNotRestartTheMissedGrace() {
+        AlarmService.notifyInstead(context, 505, "Med", "", t) // rang at t, never answered
+        val manager = context.getSystemService(AlarmManager::class.java)
+        val alarms = shadowOf(manager)
+        AlarmScheduler.rearmAll(context, t + 1_000) // first reboot
+        val fired = shadowOf(alarms.scheduledAlarms.single().operation).savedIntent
+        assertEquals(t, fired.getLongExtra(AlarmScheduler.EXTRA_TRIGGER_AT, -1))
+
+        // It rings again (AlarmReceiver hands its extras to the service), then another
+        // reboot comes past 2 h after the first ring: it's missed now, not rung again.
+        val service = Robolectric.buildService(AlarmService::class.java).create()
+        service.get().onStartCommand(
+            Intent(context, AlarmService::class.java).setAction(AlarmService.ACTION_RING).putExtras(fired), 0, 1,
+        )
+        service.destroy()
+        alarms.scheduledAlarms.forEach { manager.cancel(it.operation!!) }
+        AlarmScheduler.rearmAll(context, t + AlarmScheduler.LATE_RING_WINDOW_MS + 1)
+
+        assertEquals(0, alarms.scheduledAlarms.size)
     }
 
     private fun ringIntent(id: Long, name: String) =
