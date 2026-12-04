@@ -4,7 +4,7 @@ DoseKeeper is a medication reminder for Android that actually rings — no accou
 
 ## Build and test
 
-Requires the Android SDK and Flutter 3.x. From the repo root:
+Requires the Android SDK and a Flutter release whose Dart SDK is 3.13.3 or newer (`sdk: ^3.13.3` in `pubspec.yaml`; CI uses Flutter 3.47.4). From the repo root:
 
 ```bash
 flutter pub get
@@ -20,6 +20,8 @@ To install a debug build on a phone, keeping its data:
 ```bash
 adb install -r build/app/outputs/flutter-apk/app-debug.apk
 ```
+
+`adb install -r` only replaces the app if both builds are signed with the same key. A debug build uses the debug key, so it can't replace a release-signed install (signature mismatch). The only way around that is uninstalling first, which deletes all medications and history, so never do that on a phone you rely on.
 
 Do not use `flutter install` or `flutter run` — both can uninstall the existing app first, which deletes all medications and dose history and cancels every alarm.
 
