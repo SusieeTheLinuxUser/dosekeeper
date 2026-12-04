@@ -27,7 +27,7 @@ CI (on every push and PR to `dev` and `master`) runs `flutter analyze`, `flutter
 
 ## Branches
 
-`dev` is the default branch. Branch from `dev` and open PRs into `dev`. `master` is prod: releases are a PR from `dev` into `master`. Do not open PRs into `master`.
+`dev` is the default branch. Branch from `dev` and open PRs into `dev`. `master` is prod: releases are a PR from `dev` into `master`. Do not open other PRs into `master`.
 
 ## Commits
 
