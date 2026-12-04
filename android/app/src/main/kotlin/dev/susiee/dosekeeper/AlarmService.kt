@@ -377,11 +377,16 @@ class AlarmService : Service() {
             // Two doses due together each land here. Keep the ones already listed: posting
             // just this one replaced them, and an earlier dose (its alarm already fired and
             // forgotten) then never showed or rang.
+            val due = Due(doseId, medName, dosage, triggerAt)
             val doses = fallbackDoses(nm).apply {
                 removeAll { it.id == doseId }
-                add(Due(doseId, medName, dosage, triggerAt))
+                add(due)
             }
             postFallback(context, doses.toList())
+            // A reboot clears the notification, and its alarm already fired, so only this
+            // record brings the dose back (AlarmScheduler.rearmAll). Every answer path
+            // already takes it off (stop, cancelFallback).
+            RingingDoseStore(context).add(due)
         }
 
         private fun postFallback(context: Context, doses: List<Due>) {

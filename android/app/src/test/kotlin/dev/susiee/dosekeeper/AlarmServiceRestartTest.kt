@@ -132,6 +132,24 @@ class AlarmServiceRestartTest {
             .getLongExtra(AlarmScheduler.EXTRA_DOSE_ID, -1))
     }
 
+    @Test fun aRebootRingsADoseLeftOnTheFallbackNotificationAgain() {
+        // Android 12 wouldn't start the service, so the dose only rang on the notification,
+        // which the reboot clears. Its alarm fired, so the registry has nothing for it.
+        AlarmService.notifyInstead(context, 303, "Fallback", "", t)
+        AlarmService.notifyInstead(context, 404, "Answered", "", t)
+        AlarmService.cancelFallback(context, 404) // e.g. marked taken on Today
+        val alarms = shadowOf(context.getSystemService(AlarmManager::class.java))
+        assertEquals(0, alarms.scheduledAlarms.size)
+
+        val now = t + 1_000
+        AlarmScheduler.rearmAll(context, now)
+
+        val armed = alarms.scheduledAlarms
+        assertEquals(listOf(now + 10_000), armed.map { it.triggerAtTime })
+        assertEquals(303L, shadowOf(armed.single().operation).savedIntent
+            .getLongExtra(AlarmScheduler.EXTRA_DOSE_ID, -1))
+    }
+
     private fun ringIntent(id: Long, name: String) =
         Intent(context, AlarmService::class.java).apply {
             action = AlarmService.ACTION_RING
