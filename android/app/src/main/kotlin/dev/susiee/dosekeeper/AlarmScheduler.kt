@@ -119,9 +119,17 @@ object AlarmScheduler {
             .put("dosage", dosage)
         // commit, not apply: apply writes about 100 ms later. Snooze commits its SNOOZE
         // record right after this, and Dart never re-arms a snooze, so a power cut in
-        // between lost the snooze for good after the reboot. An unchanged entry (every sync
-        // re-arms every dose) doesn't touch the disk.
-        if (!registry(context).edit().putString(doseId.toString(), entry.toString()).commit()) {
+        // between lost the snooze for good after the reboot. Every sync re-arms every dose,
+        // so an unchanged entry skips the write (commits block the calling thread).
+        val prefs = registry(context)
+        val key = doseId.toString()
+        val json = entry.toString()
+        val before = prefs.getString(key, null)
+        if (before == json) return
+        if (!prefs.edit().putString(key, json).commit()) {
+            // commit() changes the in-memory copy even when the disk write fails. Put it
+            // back, or the check above would skip every retry and a reboot would lose it.
+            prefs.edit().apply { if (before == null) remove(key) else putString(key, before) }.apply()
             Log.e("DoseKeeper/Scheduler", "couldn't save the alarm for dose $doseId for a reboot")
         }
     }

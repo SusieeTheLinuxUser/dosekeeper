@@ -74,10 +74,36 @@ class AlarmRegistryTest {
         // only later, a power cut in between kept the record but lost the snooze alarm.
         // Robolectric writes apply() at once, so count apply() calls instead: on a phone
         // it writes about 100 ms later.
-        val device = context.createDeviceProtectedStorageContext()
-        val real = device.getSharedPreferences(registryName, 0)
+        val registry = CountingRegistry()
+
+        AlarmScheduler.schedule(registry.context, 14, System.currentTimeMillis() + 600_000, "Snoozed", "")
+
+        assertTrue(registry.real.contains("14"))
+        assertEquals(0, registry.applied)
+    }
+
+    @Test fun aFailedRegistryWriteIsRetriedAndAnUnchangedOneIsSkipped() {
+        val registry = CountingRegistry()
+        val at = System.currentTimeMillis() + 600_000
+        registry.failCommits = true // e.g. disk full
+        AlarmScheduler.schedule(registry.context, 15, at, "M", "")
+        registry.failCommits = false
+
+        AlarmScheduler.schedule(registry.context, 15, at, "M", "") // the next sync
+        AlarmScheduler.schedule(registry.context, 15, at, "M", "") // and the one after
+
+        assertEquals(2, registry.commits)
+        assertEquals(at, entry(15).getLong("triggerAt"))
+    }
+
+    /** The registry file, counting apply() and commit() calls; commit() can be made to fail. */
+    private inner class CountingRegistry {
+        private val device = this@AlarmRegistryTest.context.createDeviceProtectedStorageContext()
+        val real: SharedPreferences = device.getSharedPreferences(registryName, 0)
         var applied = 0
-        val counting = object : SharedPreferences by real {
+        var commits = 0
+        var failCommits = false
+        private val counting = object : SharedPreferences by real {
             override fun edit(): SharedPreferences.Editor {
                 val editor = real.edit()
                 return object : SharedPreferences.Editor by editor {
@@ -85,21 +111,26 @@ class AlarmRegistryTest {
                         editor.putString(key, value)
                         return this
                     }
+                    override fun remove(key: String?): SharedPreferences.Editor {
+                        editor.remove(key)
+                        return this
+                    }
                     override fun apply() { applied++; editor.apply() }
+                    override fun commit(): Boolean {
+                        commits++
+                        // Like a failed disk write: the in-memory copy changes anyway.
+                        if (failCommits) { editor.apply(); return false }
+                        return editor.commit()
+                    }
                 }
             }
         }
-        val app = object : ContextWrapper(context) {
+        val context = object : ContextWrapper(this@AlarmRegistryTest.context) {
             override fun createDeviceProtectedStorageContext() = object : ContextWrapper(device) {
                 override fun getSharedPreferences(name: String, mode: Int) =
                     if (name == registryName) counting else super.getSharedPreferences(name, mode)
             }
         }
-
-        AlarmScheduler.schedule(app, 14, System.currentTimeMillis() + 600_000, "Snoozed", "")
-
-        assertTrue(real.contains("14"))
-        assertEquals(0, applied)
     }
 
     @Test fun registryFollowsRescheduleCancelAndFire() {
