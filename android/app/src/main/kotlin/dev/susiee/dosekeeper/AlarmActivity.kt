@@ -61,8 +61,9 @@ class AlarmActivity : Activity() {
                             putExtra(AlarmScheduler.EXTRA_DOSE_ID, dose.id)
                             putExtra(AlarmScheduler.EXTRA_MED_NAME, dose.name)
                             putExtra(AlarmScheduler.EXTRA_DOSAGE, dose.dosage)
-                            // Ring start, fixed here so a redelivered intent keeps it.
-                            putExtra(AlarmScheduler.EXTRA_TRIGGER_AT, openedAt)
+                            // When its alarm fired (0: unknown, never hidden), not when this
+                            // screen opened: opening late must not stretch the missed grace.
+                            putExtra(AlarmScheduler.EXTRA_TRIGGER_AT, dose.triggerAt)
                         },
                     )
                 }
@@ -167,12 +168,27 @@ class AlarmActivity : Activity() {
             }
         }
 
-        val prefs = DeviceStorage.prefs(this@AlarmActivity, BootReceiver.PREFS).edit()
+        val actions = DeviceStorage.prefs(this@AlarmActivity, BootReceiver.PREFS)
+        val before = actions.all
+        val prefs = actions.edit()
         for (dose in doses) {
             prefs.putString("pending_action_${dose.id}", action.name)
                 .putLong("pending_action_at_${dose.id}", now)
         }
         if (!prefs.commit()) {
+            // commit() updates the in-memory prefs even when the disk write fails. Undo that,
+            // or RingingDoseStore reads this unsaved action as an answer and drops the dose.
+            actions.edit().apply {
+                for (dose in doses) {
+                    for (key in listOf("pending_action_${dose.id}", "pending_action_at_${dose.id}")) {
+                        when (val old = before[key]) {
+                            is String -> putString(key, old)
+                            is Long -> putLong(key, old)
+                            else -> remove(key)
+                        }
+                    }
+                }
+            }.apply()
             if (action == PendingAction.SNOOZE) {
                 doses.forEach { AlarmScheduler.disarm(this, it.id) }
             }
