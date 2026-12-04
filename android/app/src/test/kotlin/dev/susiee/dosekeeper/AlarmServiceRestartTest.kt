@@ -150,6 +150,27 @@ class AlarmServiceRestartTest {
             .getLongExtra(AlarmScheduler.EXTRA_DOSE_ID, -1))
     }
 
+    @Test fun aRebootDoesNotRestartTheMissedGrace() {
+        AlarmService.notifyInstead(context, 505, "Med", "", t) // rang at t, never answered
+        val manager = context.getSystemService(AlarmManager::class.java)
+        val alarms = shadowOf(manager)
+        AlarmScheduler.rearmAll(context, t + 1_000) // first reboot
+        val fired = shadowOf(alarms.scheduledAlarms.single().operation).savedIntent
+        assertEquals(t, fired.getLongExtra(AlarmScheduler.EXTRA_TRIGGER_AT, -1))
+
+        // It rings again (AlarmReceiver hands its extras to the service), then another
+        // reboot comes past 2 h after the first ring: it's missed now, not rung again.
+        val service = Robolectric.buildService(AlarmService::class.java).create()
+        service.get().onStartCommand(
+            Intent(context, AlarmService::class.java).setAction(AlarmService.ACTION_RING).putExtras(fired), 0, 1,
+        )
+        service.destroy()
+        alarms.scheduledAlarms.forEach { manager.cancel(it.operation!!) }
+        AlarmScheduler.rearmAll(context, t + AlarmScheduler.LATE_RING_WINDOW_MS + 1)
+
+        assertEquals(0, alarms.scheduledAlarms.size)
+    }
+
     private fun ringIntent(id: Long, name: String) =
         Intent(context, AlarmService::class.java).apply {
             action = AlarmService.ACTION_RING

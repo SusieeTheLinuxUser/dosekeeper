@@ -24,7 +24,10 @@ feature. Do not trade it away for elegance or convenience.
 registry, and Android never restarts the service after a reboot or update, and Dart only
 arms future doses, so it was silent for good. `AlarmScheduler.rearmAll` now also re-arms
 whatever `RingingDoseStore.restore()` lists, 10 s after boot (skipping one this process
-still rings, for BOOT_COMPLETED after LOCKED_BOOT_COMPLETED). The Android 12 fallback
+still rings, for BOOT_COMPLETED after LOCKED_BOOT_COMPLETED). A re-arm after a reboot keeps
+the dose's own ring start (`schedule(ringStart = …)`, in the alarm extra and the registry),
+so a reboot can't restart the 2 h missed grace (Macroscope, PR #72); before, a late dose
+re-armed at boot got the boot time as its ring start. The Android 12 fallback
 notification (`notifyInstead`) now writes its dose to the store too, since a reboot clears
 the notification. Also: the registry `commit()`s (it used `apply()`, written ~100 ms later,
 so a power cut right after Snooze kept SNOOZE but lost its alarm; Dart never re-arms a

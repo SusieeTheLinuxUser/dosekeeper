@@ -33,13 +33,18 @@ object AlarmScheduler {
         return PendingIntent.getBroadcast(context, doseId.toInt(), intent, flags)
     }
 
-    /** False if Android refused the alarm: it is not armed, and not recorded as armed. */
+    /**
+     * False if Android refused the alarm: it is not armed, and not recorded as armed.
+     * [ringStart]: when the dose became due, if earlier (a re-arm after a reboot). The 2 h
+     * missed grace counts from it, so a reboot can't restart that clock.
+     */
     fun schedule(
         context: Context,
         doseId: Long,
         triggerAtMillis: Long,
         medName: String,
         dosage: String,
+        ringStart: Long = triggerAtMillis,
     ): Boolean {
         val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
 
@@ -48,7 +53,7 @@ object AlarmScheduler {
             putExtra(EXTRA_DOSE_ID, doseId)
             putExtra(EXTRA_MED_NAME, medName)
             putExtra(EXTRA_DOSAGE, dosage)
-            putExtra(EXTRA_TRIGGER_AT, triggerAtMillis)
+            putExtra(EXTRA_TRIGGER_AT, ringStart)
         }
         val operation = PendingIntent.getBroadcast(
             context,
@@ -82,7 +87,7 @@ object AlarmScheduler {
             Log.e("DoseKeeper/Scheduler", "couldn't arm the alarm for dose $doseId", e)
             return false
         }
-        remember(context, doseId, triggerAtMillis, medName, dosage)
+        remember(context, doseId, ringStart, medName, dosage) // rearmAll re-arms from it
         return true
     }
 
@@ -163,6 +168,7 @@ object AlarmScheduler {
                 maxOf(triggerAt, now + BOOT_RING_DELAY_MS),
                 entry.optString("medName", "Medication"),
                 entry.optString("dosage", ""),
+                ringStart = triggerAt,
             )
         }
         if (stale.isNotEmpty()) {
@@ -178,7 +184,7 @@ object AlarmScheduler {
         // that would restart its sound.
         for (dose in RingingDoseStore(context).restore(now)) {
             if (dose.id in rearmed || AlarmService.isRinging(dose.id)) continue
-            schedule(context, dose.id, now + BOOT_RING_DELAY_MS, dose.name, dose.dosage)
+            schedule(context, dose.id, now + BOOT_RING_DELAY_MS, dose.name, dose.dosage, ringStart = dose.triggerAt)
         }
     }
 

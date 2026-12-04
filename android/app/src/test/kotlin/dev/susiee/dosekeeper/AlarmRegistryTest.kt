@@ -200,7 +200,8 @@ class AlarmRegistryTest {
         AlarmScheduler.rearmAll(context, now)
 
         assertEquals(listOf(now + 10_000, now + 60_000), armed())
-        assertEquals(now + 10_000, entry(2).getLong("triggerAt"))
+        // Its ring start stays the dose time, so the 2 h missed grace still counts from it.
+        assertEquals(now - 60_000, entry(2).getLong("triggerAt"))
         assertFalse(deviceRegistry().contains("3"))
     }
 
