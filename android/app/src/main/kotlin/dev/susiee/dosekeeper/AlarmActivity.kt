@@ -196,6 +196,9 @@ class AlarmActivity : Activity() {
             return
         }
 
+        // A snooze already armed would ring the taken dose again: Snooze saved, then the
+        // app died before this screen closed, and Android rebuilt it from its first intent.
+        if (action == PendingAction.TAKEN) doses.forEach { AlarmScheduler.disarm(this, it.id) }
         AlarmService.stop(this, doses.map { it.id }.toLongArray())
         finish()
     }
