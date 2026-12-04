@@ -19,6 +19,24 @@ feature. Do not trade it away for elegance or convenience.
 
 ## Current state (2026-11-04)
 
+2026-12-04: **all doses keep ringing if Android restarts the alarm service.** The service
+uses `START_REDELIVER_INTENT`, which redelivers only its last start intent, so a second
+dose ringing at the same time was lost. `RingingDoseStore.kt` now keeps the whole ringing
+list (prefs file `dosekeeper_ringing_doses`, device-protected: dose id, medication name,
+dosage, ring start) and the service reloads it on every start. Rules, each toward ringing:
+- A redelivered ring rings even if the store lost it (failed write, unreadable file).
+- A dose leaves the list when answered (alarm screen, Today, missed-dose notification), or
+  when a stored Taken/Snooze/Skip or "answered" time is at or after its ring start. A later
+  snooze ring has a later start, so an earlier answer can't hide it. Unknown start (0) is
+  never hidden.
+- Entries past the 2 h missed grace (`LATE_RING_WINDOW_MS`) are dropped: a force-stop or
+  reboot mid-ring leaves one behind, and the next dose's screen must not list it.
+- `cancelFallback` only starts the service to stop it when this process has it ringing: a
+  leftover store entry doesn't mean it runs, and a background start throws.
+The alarm screen commits its action before stopping the ring and keeps ringing if that
+write fails. Covered by `AlarmServiceRestartTest` (5 tests). JVM-tested only; no emulator
+or phone run yet.
+
 2026-11-26: **alarm-fired evidence is acknowledged only after SQLite stores it.** The
 background/foreground sync reads native `fired_at_<dose id>` records, stores them in
 `doses.fired_at`, then acknowledges the same timestamp. If a sync dies or SQLite fails
@@ -51,7 +69,8 @@ The fix:
   medication name, dosage: the alarm label, for the next 3 days), `dosekeeper_native` (dose
   ids with fired / Taken / Snooze / Skip times, and when the missed-dose notification was
   swiped), `dosekeeper_answered_doses` (dose ids), `dosekeeper_settings` (snooze length,
-  louder-alarm switch). Not there: notes, schedules, history, the database, the backup folder.
+  louder-alarm switch), `dosekeeper_ringing_doses` (the doses ringing now, with their labels,
+  since 2026-12-04). Not there: notes, schedules, history, the database, the backup folder.
 - Taken and Snooze **work while locked**: they're the same prefs records as before, and the
   sync at unlock puts them in the database. `BackgroundSync.request` skips while locked (the
   database and Flutter's files are in normal storage).

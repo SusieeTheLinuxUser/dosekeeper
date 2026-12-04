@@ -47,6 +47,7 @@ class AlarmReceiver : BroadcastReceiver() {
                 doseId,
                 intent.getStringExtra(AlarmScheduler.EXTRA_MED_NAME) ?: "Medication",
                 intent.getStringExtra(AlarmScheduler.EXTRA_DOSAGE) ?: "",
+                intent.getLongExtra(AlarmScheduler.EXTRA_TRIGGER_AT, System.currentTimeMillis()),
             )
         }
 

@@ -37,45 +37,90 @@ class AlarmService : Service() {
     private var vibrator: Vibrator? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var rampHandler: Handler? = null
+    private val ringingStore by lazy { RingingDoseStore(this) }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        restoreRinging()
         when (intent?.action) {
-            ACTION_RING -> startRinging(intent)
+            ACTION_RING -> {
+                if (flags and START_FLAG_REDELIVERY != 0) {
+                    // The durable set has every dose from before process death; the
+                    // redelivered intent is only the last one Android received.
+                    ringing.clear()
+                    ringingStore.readd(dueFrom(intent)).forEach { ringing[it.id] = it }
+                    if (ringing.isEmpty()) {
+                        stopSelf(startId)
+                        return START_NOT_STICKY
+                    }
+                    resumeRinging()
+                } else {
+                    startRinging(intent)
+                }
+            }
             ACTION_STOP -> {
                 val handled = intent.getLongArrayExtra(EXTRA_DOSE_IDS)
-                if (handled == null) ringing.clear() else handled.forEach { ringing.remove(it) }
+                val remaining = if (handled == null) {
+                    ringingStore.clear()
+                    emptyList()
+                } else {
+                    ringingStore.remove(handled)
+                }
+                ringing.clear()
+                remaining.forEach { ringing[it.id] = it }
                 if (ringing.isEmpty()) { stopSelf(); return START_NOT_STICKY }
                 // Another dose came due while the alarm screen was open: keep ringing for it.
-                startForeground(NOTIFICATION_ID, buildNotification(this, ringing.values.toList()))
+                resumeRinging()
             }
+            else -> if (ringing.isNotEmpty()) resumeRinging()
         }
         // START_REDELIVER_INTENT: if the process is killed mid-ring, come back ringing.
         return START_REDELIVER_INTENT
     }
 
-    private fun startRinging(intent: Intent) {
-        val doseId = intent.getLongExtra(AlarmScheduler.EXTRA_DOSE_ID, -1L)
-        val medName = intent.getStringExtra(AlarmScheduler.EXTRA_MED_NAME) ?: "Medication"
-        val dosage = intent.getStringExtra(AlarmScheduler.EXTRA_DOSAGE) ?: ""
+    private fun dueFrom(intent: Intent) = Due(
+        intent.getLongExtra(AlarmScheduler.EXTRA_DOSE_ID, -1L),
+        intent.getStringExtra(AlarmScheduler.EXTRA_MED_NAME) ?: "Medication",
+        intent.getStringExtra(AlarmScheduler.EXTRA_DOSAGE) ?: "",
+        intent.getLongExtra(AlarmScheduler.EXTRA_TRIGGER_AT, System.currentTimeMillis()),
+    )
 
-        Log.i(TAG, "ringing dose=$doseId med=$medName")
+    private fun startRinging(intent: Intent) {
+        val due = dueFrom(intent)
+        Log.i(TAG, "ringing dose=${due.id} med=${due.name}")
 
         // Two doses due at the same instant each call this once. Both stay listed, so the
         // alarm screen shows both: it used to show only the latest, and the other dose
         // never got a screen of its own. Without releasing the previous ring's
         // player/vibrator/wakelock first, the old MediaPlayer would keep looping, orphaned.
+        val active = ringingStore.add(due)
+        ringing.clear()
+        active.forEach { ringing[it.id] = it }
+        refreshRinging(restartSound = true)
+    }
+
+    private fun restoreRinging() {
+        ringing.clear()
+        ringingStore.restore().forEach { ringing[it.id] = it }
+    }
+
+    /** Rebuilds the foreground notification after a service/process restart. */
+    private fun resumeRinging() = refreshRinging(restartSound = player == null)
+
+    private fun refreshRinging(restartSound: Boolean) {
+        if (ringing.isEmpty()) return
         // Ringing means due, whatever was answered before (e.g. a ring Android brings back
         // after killing the app): a screen that hid it would leave this ring unstoppable.
-        AlarmActivity.dueAgain(this, doseId)
-        ringing[doseId] = Due(doseId, medName, dosage)
-        releaseRingingResources()
-        acquireWakeLock()
+        ringing.keys.forEach { AlarmActivity.dueAgain(this, it) }
+        if (restartSound) releaseRingingResources()
         createChannel(this)
         startForeground(NOTIFICATION_ID, buildNotification(this, ringing.values.toList()))
-        playAlarmSound()
-        startVibrating()
+        if (restartSound) {
+            acquireWakeLock()
+            playAlarmSound()
+            startVibrating()
+        }
     }
 
     private fun acquireWakeLock() {
@@ -208,17 +253,23 @@ class AlarmService : Service() {
         wakeLock?.takeIf { it.isHeld }?.release()
     }
 
-    data class Due(val id: Long, val name: String, val dosage: String) {
+    data class Due(
+        val id: Long,
+        val name: String,
+        val dosage: String,
+        val triggerAt: Long = 0L,
+    ) {
         val label get() = if (dosage.isBlank()) name else "$name - $dosage"
     }
 
     companion object {
-        // ponytail: in memory. If Android kills the process mid-ring, START_REDELIVER_INTENT
-        // brings back only the latest dose; persist this if that ever matters.
+        // The shared map is only a process cache. RingingDoseStore is the durable set used
+        // when Android restarts this service with only its last delivered intent.
         private val ringing = LinkedHashMap<Long, Due>()
         const val EXTRA_DOSE_IDS = "dose_ids"
         const val EXTRA_MED_NAMES = "med_names"
         const val EXTRA_DOSAGES = "dosages"
+        const val EXTRA_TRIGGER_ATS = "trigger_ats"
         private const val TAG = "DoseKeeper/Service"
         const val ACTION_RING = "dev.susiee.dosekeeper.RING"
         const val ACTION_STOP = "dev.susiee.dosekeeper.STOP"
@@ -291,14 +342,21 @@ class AlarmService : Service() {
             putLongArray(EXTRA_DOSE_IDS, doses.map { it.id }.toLongArray())
             putStringArray(EXTRA_MED_NAMES, doses.map { it.name }.toTypedArray())
             putStringArray(EXTRA_DOSAGES, doses.map { it.dosage }.toTypedArray())
+            putLongArray(EXTRA_TRIGGER_ATS, doses.map { it.triggerAt }.toLongArray())
         }
 
         fun dosesFrom(extras: Bundle?): List<Due> {
             val ids = extras?.getLongArray(EXTRA_DOSE_IDS) ?: return emptyList()
             val names = extras.getStringArray(EXTRA_MED_NAMES)
             val dosages = extras.getStringArray(EXTRA_DOSAGES)
+            val triggerAts = extras.getLongArray(EXTRA_TRIGGER_ATS)
             return ids.mapIndexed { i, id ->
-                Due(id, names?.getOrNull(i) ?: "Medication", dosages?.getOrNull(i) ?: "")
+                Due(
+                    id,
+                    names?.getOrNull(i) ?: "Medication",
+                    dosages?.getOrNull(i) ?: "",
+                    triggerAts?.getOrNull(i) ?: 0L,
+                )
             }
         }
 
@@ -308,14 +366,20 @@ class AlarmService : Service() {
          * Shows the alarm screen instead, which starts the ringing once it's open (allowed then).
          * Until then (unlocked phone: only a heads-up), the notification itself rings, on repeat.
          */
-        fun notifyInstead(context: Context, doseId: Long, medName: String, dosage: String) {
+        fun notifyInstead(
+            context: Context,
+            doseId: Long,
+            medName: String,
+            dosage: String,
+            triggerAt: Long,
+        ) {
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             // Two doses due together each land here. Keep the ones already listed: posting
             // just this one replaced them, and an earlier dose (its alarm already fired and
             // forgotten) then never showed or rang.
             val doses = fallbackDoses(nm).apply {
                 removeAll { it.id == doseId }
-                add(Due(doseId, medName, dosage))
+                add(Due(doseId, medName, dosage, triggerAt))
             }
             postFallback(context, doses.toList())
         }
@@ -364,7 +428,11 @@ class AlarmService : Service() {
         /** The dose was dealt with elsewhere (Today, missed-dose notification): stop it ringing everywhere. */
         fun cancelFallback(context: Context, doseId: Long) {
             // Marked taken on Today while the service rings for it: without this it kept ringing.
-            if (doseId in ringing) {
+            // The in-memory list, not the store: a store entry left by a killed ring doesn't
+            // mean the service runs, and starting it from a background sync throws.
+            val wasRinging = doseId in ringing
+            RingingDoseStore(context).remove(longArrayOf(doseId))
+            if (wasRinging) {
                 context.startService(Intent(context, AlarmService::class.java).apply {
                     action = ACTION_STOP
                     putExtra(EXTRA_DOSE_IDS, longArrayOf(doseId))
@@ -390,6 +458,7 @@ class AlarmService : Service() {
         fun stop(context: Context, doseIds: LongArray) {
             // Posted by notifyInstead when the service never started, so stopping it won't clear it.
             dropFallback(context, doseIds)
+            RingingDoseStore(context).remove(doseIds) // the service reloads it on STOP
             context.startService(Intent(context, AlarmService::class.java).apply {
                 action = ACTION_STOP
                 putExtra(EXTRA_DOSE_IDS, doseIds)

@@ -16,6 +16,7 @@ import android.util.Log
  *   and when the missed-dose notification was last swiped
  * - dosekeeper_answered_doses: dose id -> when it was answered elsewhere
  * - dosekeeper_settings: snooze length, gradually-louder switch
+ * - dosekeeper_ringing_doses: the doses ringing now (RingingDoseStore), with their labels
  * Notes, schedules, history and the database stay in ordinary storage, as does
  * dosekeeper_backup (the backup folder), which only runs unlocked.
  */
