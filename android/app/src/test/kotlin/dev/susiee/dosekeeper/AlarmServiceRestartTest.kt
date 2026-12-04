@@ -1,5 +1,6 @@
 package dev.susiee.dosekeeper
 
+import android.app.AlarmManager
 import android.app.NotificationManager
 import android.app.Service
 import android.content.Context
@@ -106,6 +107,29 @@ class AlarmServiceRestartTest {
         store.add(AlarmService.Due(202, "New", "", t))
 
         assertEquals(listOf(202L), store.restore(now = t).map { it.id })
+    }
+
+    @Test fun aRebootMidRingRingsTheUnansweredDoseAgain() {
+        // Both fired (so the reboot registry forgot them) and were ringing at the reboot.
+        val ringingProcess = Robolectric.buildService(AlarmService::class.java).create()
+        ringingProcess.get().onStartCommand(ringIntent(101, "Unanswered"), 0, 1)
+        ringingProcess.get().onStartCommand(ringIntent(202, "Taken"), 0, 2)
+        DeviceStorage.prefs(context, BootReceiver.PREFS).edit()
+            .putString("pending_action_202", "TAKEN")
+            .putLong("pending_action_at_202", System.currentTimeMillis() + 1)
+            .commit()
+        ringingProcess.destroy() // the reboot: no service, no alarms
+        val manager = context.getSystemService(AlarmManager::class.java)
+        val alarms = shadowOf(manager)
+        alarms.scheduledAlarms.forEach { manager.cancel(it.operation!!) }
+
+        val now = System.currentTimeMillis() + 2
+        AlarmScheduler.rearmAll(context, now)
+
+        val armed = alarms.scheduledAlarms
+        assertEquals(listOf(now + 10_000), armed.map { it.triggerAtTime })
+        assertEquals(101L, shadowOf(armed.single().operation).savedIntent
+            .getLongExtra(AlarmScheduler.EXTRA_DOSE_ID, -1))
     }
 
     private fun ringIntent(id: Long, name: String) =

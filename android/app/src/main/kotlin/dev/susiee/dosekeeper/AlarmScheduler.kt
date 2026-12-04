@@ -133,6 +133,7 @@ object AlarmScheduler {
      */
     fun rearmAll(context: Context, now: Long = System.currentTimeMillis()) {
         val stale = mutableListOf<String>()
+        val rearmed = mutableSetOf<Long>()
         for ((key, value) in registry(context).all) {
             val doseId = key.toLongOrNull()
             val entry = (value as? String)?.let { runCatching { JSONObject(it) }.getOrNull() }
@@ -141,6 +142,7 @@ object AlarmScheduler {
                 stale.add(key)
                 continue
             }
+            rearmed += doseId
             schedule(
                 context,
                 doseId,
@@ -153,6 +155,16 @@ object AlarmScheduler {
             val editor = registry(context).edit()
             stale.forEach { editor.remove(it) }
             editor.apply()
+        }
+        // Doses still ringing (unanswered) when the phone went off or the app was updated.
+        // Their alarm fired, so the registry forgot them, and Android doesn't restart the
+        // ringing service after either. Without this they never rang again. Same delay as
+        // a late dose above; restore() leaves out answered and missed ones. Not one this
+        // process still rings: BOOT_COMPLETED follows LOCKED_BOOT_COMPLETED, and re-arming
+        // that would restart its sound.
+        for (dose in RingingDoseStore(context).restore(now)) {
+            if (dose.id in rearmed || AlarmService.isRinging(dose.id)) continue
+            schedule(context, dose.id, now + BOOT_RING_DELAY_MS, dose.name, dose.dosage)
         }
     }
 

@@ -425,6 +425,9 @@ class AlarmService : Service() {
                 ?.let { dosesFrom(it.notification.extras) }.orEmpty().toMutableList()
                 .also { fallback = it }
 
+        /** True while this process's service rings for [doseId]. */
+        internal fun isRinging(doseId: Long) = doseId in ringing
+
         /** The dose was dealt with elsewhere (Today, missed-dose notification): stop it ringing everywhere. */
         fun cancelFallback(context: Context, doseId: Long) {
             // Marked taken on Today while the service rings for it: without this it kept ringing.
