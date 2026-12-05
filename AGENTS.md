@@ -19,6 +19,14 @@ feature. Do not trade it away for elegance or convenience.
 
 ## Current state (2026-11-04)
 
+2026-12-05 (bug sweep, Mistral Vibe hunts, each finding checked in the code): the reboot
+registry's `forget` now `commit()`s like `remember`. With `apply()` a power cut within
+~100 ms of Taken on Today kept the entry, and the next boot re-armed and rang a taken dose
+(`aCancelledAlarmIsOffDiskBeforeDisarmReturns`). Checked and left: a snooze still rings
+after its time is removed from the med (the dose is still listed on Today, so still owed);
+restore not cancelling a non-pending dose's alarm (needs an earlier failed cancel, and
+AUTOINCREMENT ids can't collide).
+
 2026-12-04 (later, from a Grok review of PR #71's state, each claim checked in the code):
 **a dose ringing at a reboot or app update rings again.** A fired dose leaves the reboot
 registry, and Android never restarts the service after a reboot or update, and Dart only
