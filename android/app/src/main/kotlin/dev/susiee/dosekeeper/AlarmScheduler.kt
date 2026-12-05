@@ -139,9 +139,14 @@ object AlarmScheduler {
         }
     }
 
-    /** The alarm is no longer armed: it fired, or was cancelled. */
+    /**
+     * The alarm is no longer armed: it fired, or was cancelled. Commits, not applies, so a
+     * reboot right after can't re-arm a cancelled dose.
+     */
     fun forget(context: Context, doseId: Long) {
-        registry(context).edit().remove(doseId.toString()).apply()
+        if (!registry(context).edit().remove(doseId.toString()).commit()) {
+            Log.e("DoseKeeper/Scheduler", "couldn't remove the alarm for dose $doseId from the reboot registry")
+        }
     }
 
     /**

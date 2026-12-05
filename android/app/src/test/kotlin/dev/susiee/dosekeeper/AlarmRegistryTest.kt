@@ -82,6 +82,19 @@ class AlarmRegistryTest {
         assertEquals(0, registry.applied)
     }
 
+    @Test fun aCancelledAlarmIsOffDiskBeforeDisarmReturns() {
+        // Taken on Today disarms the dose. If the removal reached the disk only later, a
+        // power cut in between kept the entry, and the reboot re-armed a taken dose.
+        // Robolectric writes apply() at once, so count apply() calls instead.
+        val registry = CountingRegistry()
+        AlarmScheduler.schedule(registry.context, 16, System.currentTimeMillis() + 600_000, "Taken", "")
+
+        AlarmScheduler.disarm(registry.context, 16)
+
+        assertFalse(registry.real.contains("16"))
+        assertEquals(0, registry.applied)
+    }
+
     @Test fun aFailedRegistryWriteIsRetriedAndAnUnchangedOneIsSkipped() {
         val registry = CountingRegistry()
         val at = System.currentTimeMillis() + 600_000
