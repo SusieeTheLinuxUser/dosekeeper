@@ -569,4 +569,29 @@ void main() {
     expect(orphans, isNotEmpty,
         reason: 'a dose whose cancel failed keeps its row for the next sync');
   });
+
+  test('an edited-out dose whose cancel fails is reported and never re-armed', () async {
+    final medId = await addMed(timesOfDay: [540, 600]);
+    await scheduler.sync(now: DateTime(2026, 11, 9, 8, 0));
+    await db.upsertMedication(Medication(
+        id: medId, name: 'Test med', timesOfDay: [540], daysOfWeek: Medication.everyDay));
+    failCancel = true;
+    armed = {}; // record only what this sync arms
+
+    await scheduler.sync(now: DateTime(2026, 11, 9, 8, 30));
+
+    final tens = (await db.upcomingPendingDoses(
+            DateTime(2026, 11, 9, 8, 30), DateTime(2026, 11, 12, 8, 30)))
+        .where((d) => d.scheduledAt.hour == 10);
+    expect(tens, isNotEmpty, reason: 'rows kept for the next sync to retry');
+    for (final d in tens) {
+      expect(armed.containsKey(d.id), isFalse, reason: 'off the schedule, not re-armed');
+    }
+    expect(armed.containsValue(ms(DateTime(2026, 11, 10, 9, 0))), isTrue);
+    expect(scheduler.uncancelledOrphans, tens.length);
+
+    failCancel = false;
+    await scheduler.sync(now: DateTime(2026, 11, 9, 8, 31));
+    expect(scheduler.uncancelledOrphans, 0);
+  });
 }

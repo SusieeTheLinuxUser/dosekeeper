@@ -205,11 +205,15 @@ void main() {
         MaterialApp(home: MedicationsPage(scheduler: DoseScheduler())));
     await waitUntil(tester, find.textContaining('Sertraline'));
 
-    // Android refuses every cancel.
+    // Android refuses the first cancel (the delete's own); the sync after it
+    // cancels the orphan fine.
+    var cancels = 0;
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
       const MethodChannel('dev.susiee.dosekeeper/alarms'),
       (call) async => switch (call.method) {
-        'cancelDose' => throw PlatformException(code: 'cancel_failed'),
+        'cancelDose' when cancels++ == 0 =>
+          throw PlatformException(code: 'cancel_failed'),
+        'cancelDose' => true,
         'scheduleDose' => true,
         'readPendingActions' => <Object?>[],
         'readFiredEvents' => <Object?>[],

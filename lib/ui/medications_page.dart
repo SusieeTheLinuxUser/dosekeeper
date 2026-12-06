@@ -145,7 +145,8 @@ class MedicationsPageState extends State<MedicationsPage> {
       await widget.scheduler.sync();
       // A refused alarm (Android said no, e.g. its per-app limit) never rings:
       // the update is incomplete even though sync returned.
-      alarmsUpdated = widget.scheduler.unarmedAlarms == 0;
+      alarmsUpdated = widget.scheduler.unarmedAlarms == 0 &&
+          widget.scheduler.uncancelledOrphans == 0;
     } catch (e, st) {
       debugPrint('Sync after a saved change failed: $e\n$st');
       alarmsUpdated = false;
