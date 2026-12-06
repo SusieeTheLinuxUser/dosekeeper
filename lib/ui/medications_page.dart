@@ -79,14 +79,18 @@ class MedicationsPageState extends State<MedicationsPage> {
     );
     if (confirmed != true || med.id == null) return;
 
-    // Either await can fail, and the cancel may already have turned some of
-    // its alarms off. Dose rows are only touched by a delete that went
-    // through, so the sync inside _refreshAfterChange re-arms them all: what
-    // the user is told depends on whether that sync worked.
+    // The delete is written before any alarm is cancelled. The cancel also
+    // turns off snoozes of doses already past their time, which sync never
+    // re-arms, so cancelling first and then failing the write would silently
+    // drop a snooze for a medication that is still listed. This way a failed
+    // write has touched no alarm, and a failed cancel leaves alarms ringing
+    // (the safe side) for a medication that is gone.
+    var deleted = false;
     var failed = false;
     try {
-      await widget.scheduler.cancelFutureAlarmsFor(med.id!);
       await DoseDatabase.instance.deleteMedication(med.id!);
+      deleted = true;
+      await widget.scheduler.cancelFutureAlarmsFor(med.id!);
     } catch (e, st) {
       debugPrint('Deleting the medication failed: $e\n$st');
       failed = true;
@@ -94,10 +98,17 @@ class MedicationsPageState extends State<MedicationsPage> {
     // Reconcile right away: the deleted med now looks missing to the orphan pass,
     // which cancels and deletes its still-pending future doses. Past doses keep
     // their row -- the soft delete keeps the history the dialog promises.
-    if (failed) {
+    if (!failed) {
+      await _refreshAfterChange();
+    } else if (!deleted) {
       await _reconcileAfterFailedDelete();
     } else {
-      await _refreshAfterChange();
+      await _refreshAfterChange(quiet: true);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(const SnackBar(
+            content: Text('Deleted, but one of its alarms may still ring.')));
     }
   }
 

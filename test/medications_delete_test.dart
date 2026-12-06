@@ -10,13 +10,14 @@ import 'package:dosekeeper/models/medication.dart';
 import 'package:dosekeeper/services/scheduler.dart';
 import 'package:dosekeeper/ui/medications_page.dart';
 
-/// A delete that fails halfway must not look like a successful one. The two
-/// awaits in _delete fail in two orders, and each leaves a different truth:
-/// - the delete fails after the alarm cancel: the alarms WERE turned off and
-///   the medication stays listed. Its dose rows are untouched (still pending),
-///   so the next sync re-arms them.
-/// - the alarm cancel fails first: nothing was deleted, and the alarm state is
-///   unknown (some may be off) -- the same next sync restores all of them.
+/// A delete that fails halfway must not look like a successful one. _delete
+/// writes the delete first, then cancels the alarms, and each failure leaves a
+/// different truth:
+/// - the write fails: no alarm was touched (not even a snooze of a dose past
+///   its time, which sync never re-arms) and the medication stays listed.
+/// - the write lands but the cancel fails: the medication is gone and one of
+///   its alarms may still ring.
+/// - the sync after a failed write fails too: the alarms may be off.
 /// Before the fix either throw escaped unhandled: no message at all.
 ///
 /// Own file (like medications_change_test.dart): MedicationsPage never touches
@@ -68,22 +69,21 @@ void main() {
   }
 
   testWidgets(
-      'a delete whose write fails after the cancel says nothing changed once sync re-arms',
+      'a delete whose write fails touches no alarm, not even a past dose\'s snooze',
       (tester) async {
     final cancelled = <Object?>[];
-    final armed = <Object?>[];
     mockAlarms(tester);
     await tester.runAsync(() async {
-      final medId = await DoseDatabase.instance.upsertMedication(const Medication(
+      // A dose an hour past its time, still pending: the one a snooze can be
+      // ringing for. sync only arms future doses, so a cancel of this one
+      // would never come back.
+      final past = DateTime.now().subtract(const Duration(hours: 1));
+      final medId = await DoseDatabase.instance.upsertMedication(Medication(
           name: 'Sertraline',
-          timesOfDay: [540],
+          timesOfDay: [past.hour * 60 + past.minute],
           daysOfWeek: Medication.everyDay));
-      // A future dose the cancel can turn off, the way every armed alarm of a
-      // real medication is turned off before its row is deleted. On the med's
-      // own 09:00 schedule, so the orphan pass sees it as a real dose.
-      final now = DateTime.now();
-      await DoseDatabase.instance
-          .ensureDose(medId, DateTime(now.year, now.month, now.day + 2, 9));
+      await DoseDatabase.instance.ensureDose(medId,
+          DateTime(past.year, past.month, past.day, past.hour, past.minute));
     });
     // The alarms channel records what the cancel turned off.
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
@@ -91,10 +91,6 @@ void main() {
       (call) async {
         if (call.method == 'cancelDose') {
           cancelled.add((call.arguments as Map)['doseId']);
-          return true;
-        }
-        if (call.method == 'scheduleDose') {
-          armed.add((call.arguments as Map)['doseId']);
           return true;
         }
         return switch (call.method) {
@@ -111,8 +107,7 @@ void main() {
     await waitUntil(tester, find.textContaining('Sertraline'));
 
     // The delete write dies: any UPDATE flagging a medication deleted aborts,
-    // the way a full disk kills one statement. The cancel before it went
-    // through and turned its alarm off.
+    // the way a full disk kills one statement.
     await tester.runAsync(() async {
       final conn = await DoseDatabase.instance.database;
       await conn.execute('''
@@ -132,16 +127,58 @@ void main() {
 
     expect(find.textContaining("Couldn't delete. Nothing was changed"),
         findsOneWidget,
-        reason: 'the sync after the failed delete re-armed the cancelled alarm, so nothing changed');
-    expect(cancelled, hasLength(1),
-        reason: 'precondition made real: the cancel turned the dose alarm off');
-    expect(armed, contains(cancelled.single),
-        reason: 'the sync after the failed delete armed the cancelled dose again');
+        reason: 'the write failed before any alarm was touched');
+    expect(cancelled, isEmpty,
+        reason: 'a cancelled snooze of a past dose would never be re-armed');
     expect(find.textContaining('Sertraline'), findsOneWidget,
         reason: 'the delete failed, so the medication stays listed');
     final meds = await tester.runAsync(() => DoseDatabase.instance.medications());
     expect(meds, hasLength(1));
     expect(meds!.single.deleted, isFalse, reason: 'the flag write must not have landed');
+  });
+
+  testWidgets(
+      'a delete whose alarm cancel fails after the write says an alarm may still ring',
+      (tester) async {
+    mockAlarms(tester);
+    await resetTables(tester);
+    await tester.runAsync(() async {
+      final medId = await DoseDatabase.instance.upsertMedication(const Medication(
+          name: 'Sertraline',
+          timesOfDay: [540],
+          daysOfWeek: Medication.everyDay));
+      final now = DateTime.now();
+      await DoseDatabase.instance
+          .ensureDose(medId, DateTime(now.year, now.month, now.day + 2, 9));
+    });
+    await tester.pumpWidget(
+        MaterialApp(home: MedicationsPage(scheduler: DoseScheduler())));
+    await waitUntil(tester, find.textContaining('Sertraline'));
+
+    // Android refuses every cancel.
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      const MethodChannel('dev.susiee.dosekeeper/alarms'),
+      (call) async => switch (call.method) {
+        'cancelDose' => throw PlatformException(code: 'cancel_failed'),
+        'scheduleDose' => true,
+        'readPendingActions' => <Object?>[],
+        'readFiredEvents' => <Object?>[],
+        'outstandingDismissedThrough' => 0,
+        _ => null,
+      },
+    );
+
+    await tester.tap(find.byIcon(Icons.delete_outline));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Delete'));
+    await waitUntil(tester, find.textContaining('Deleted, but one of its alarms may still ring'));
+
+    expect(find.textContaining('Deleted, but one of its alarms may still ring'),
+        findsOneWidget);
+    expect(find.textContaining("Couldn't delete"), findsNothing,
+        reason: 'the delete itself was saved');
+    final meds = await tester.runAsync(() => DoseDatabase.instance.medications(includeDeleted: true));
+    expect(meds!.single.deleted, isTrue);
   });
 
   testWidgets(
@@ -158,10 +195,19 @@ void main() {
         MaterialApp(home: MedicationsPage(scheduler: DoseScheduler())));
     await waitUntil(tester, find.textContaining('Sertraline'));
 
-    // The cancel's own database read dies before anything was cancelled or
-    // deleted -- the way a full disk kills one statement.
-    await tester.runAsync(
-        () async => (await DoseDatabase.instance.database).execute('DROP TABLE doses'));
+    // The delete write dies, and so does every sync after it (no doses table)
+    // -- the way a full disk kills statements.
+    await tester.runAsync(() async {
+      final conn = await DoseDatabase.instance.database;
+      await conn.execute('''
+        CREATE TRIGGER med_delete_aborts BEFORE UPDATE ON medications
+        WHEN NEW.deleted = 1
+        BEGIN
+          SELECT RAISE(ABORT, 'simulated disk error');
+        END
+      ''');
+      await conn.execute('DROP TABLE doses');
+    });
 
     await tester.tap(find.byIcon(Icons.delete_outline));
     await tester.pumpAndSettle();
