@@ -60,9 +60,11 @@ class BackupService {
     // A written backup must restore. A hand-edited row can read back with no
     // usable times or days (Medication.fromRow skips what it can't parse), and
     // restore rejects that file whole -- so check before overwriting today's
-    // file, and say what's wrong instead.
-    final encoded = snap.encode();
+    // file, and say what's wrong instead. encode() is inside the check too: a
+    // time outside 00:00..23:59 can't be written faithfully and throws there.
+    final String encoded;
     try {
+      encoded = snap.encode();
       Backup.decode(encoded);
     } on FormatException catch (e) {
       lastError = "a medication can't be restored from a backup (${e.message}). "

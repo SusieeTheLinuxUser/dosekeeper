@@ -212,6 +212,25 @@ void main() {
       );
     });
 
+    test('encode refuses a time outside 00:00..23:59 instead of normalising it', () {
+      // A hand-edited database row can hold such a value: fromRow drops bad days
+      // but keeps any parsed time. formatTime would silently write 1500 as
+      // "01:00", and a restore would then arm a different schedule, so encode
+      // must throw and let BackupService report it instead of writing the file.
+      for (final bad in [-5, 1440, 1500]) {
+        final backup = Backup(
+          exportedAt: DateTime(2026, 9, 24, 22, 10),
+          medications: [
+            Medication(
+                id: 1, name: 'M', timesOfDay: [bad], daysOfWeek: Medication.everyDay),
+          ],
+          doses: const [],
+        );
+        expect(() => backup.encode(), throwsFormatException,
+            reason: 'time $bad cannot be written as HH:mm faithfully');
+      }
+    });
+
     test('rejects minutes that are not two digits, e.g. "7:5"', () {
       expect(
         () => Backup.decode(
