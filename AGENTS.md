@@ -19,6 +19,23 @@ feature. Do not trade it away for elegance or convenience.
 
 ## Current state (2026-11-04)
 
+2026-12-06 (bug hunt for 1.2.1, each finding checked in the code and probed under
+TZ=America/New_York and Europe/Warsaw): **a written backup could restore to a different
+schedule.** A hand-edited row can hold a time outside 00:00-23:59 (`Medication.fromRow`
+drops bad days but kept any parsed time), and `Backup.encode` wrote it through
+`formatTime`, which silently normalised it (1500 -> "01:00") -- so the automatic backup's
+"a written backup must restore" check passed and the file was written, and a restore then
+materialised and armed daily 01:00 alarms instead of the on-device schedule. `Backup.encode`
+now refuses such a time (FormatException), and `BackupService._backUp` runs encode inside
+the same validated try, so the row is reported ("a medication can't be restored from a
+backup (...)") and no file is written, like any other unrestorable row. Checked and left:
+DST gap/repeated-hour doses keep their wall-clock slots and are never orphaned; midnight,
+month/year and leap rollover all go through the DateTime constructor; same-minute doses get
+one PendingIntent per dose id and share one alarm screen; snooze/taken races are closed by
+the answered markers and commit-before-stop ordering (only the known sub-second re-arm
+window remains); every reboot-critical prefs write commits, SQLite writes are single
+statements or the restore transaction, and backup files are temp+rename crash-safe.
+
 2026-12-05 (bug sweep, Mistral Vibe hunts, each finding checked in the code): the reboot
 registry's `forget` now `commit()`s like `remember`. With `apply()` a power cut within
 ~100 ms of Taken on Today kept the entry, and the next boot re-armed and rang a taken dose
@@ -231,7 +248,10 @@ user may release it later. `1.1.7-debug` is on the phone, with the Google backup
 `dev-1.1.8` (1.1.8+10, debug-signed, same key) was released on 2026-11-08 with everything up
 to PR #39. `dev-1.1.9` (1.1.9+11, same debug key) was released on 2026-11-09 with everything up
 to PR #43, including the background alarm top-up from PR #42. Neither is installed on the phone
-yet. Still no stable `v1.1.x` release.
+yet. Still no stable `v1.1.x` release. `dev-1.2.0` (1.2.0+12, debug-signed, same key) was
+released on 2026-12-06 from `dev` at 331b19b with everything up to PR #78. No `v1.2.0` tag:
+the user chose the debug pre-release (`release.yml` only matches `v*.*.*`, so a `dev-*` tag is
+never published as a stable release).
 
 Google backup on a stock Android 16 emulator (2026-11-04), with a signed-in spare account:
 switch on, `bmgr backupnow` succeeds, about 36 KB. **Switch off, it reports "Transport

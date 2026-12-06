@@ -44,7 +44,7 @@ class Backup {
               'id': m.id,
               'name': m.name,
               'dosage': m.dosage,
-              'times': m.timesOfDay.map(Medication.formatTime).toList(),
+              'times': m.timesOfDay.map(_encodeTime).toList(),
               'days': m.daysOfWeek.toList()..sort(),
               'active': m.active,
               'notes': m.notes,
@@ -118,6 +118,21 @@ class Backup {
     } on TypeError {
       throw const FormatException('This backup file is damaged: unexpected structure.');
     }
+  }
+
+  /// Times are minutes past midnight and the format writes "HH:mm", so a value
+  /// outside 00:00..23:59 cannot be written faithfully: formatTime would silently
+  /// normalise it (1500 -> "01:00"), and a restore would come back with a different
+  /// schedule -- armed at the wrong times. A hand-edited database row can hold such
+  /// a value (fromRow drops bad days but keeps any parsed time), so refuse to encode
+  /// it: the automatic backup's "a written backup must restore" check turns this into
+  /// a warning instead of writing a backup that restores to something else.
+  static String _encodeTime(int minutes) {
+    if (minutes < 0 || minutes >= 24 * 60) {
+      throw FormatException(
+          'a medication has an invalid time ($minutes minutes past midnight)');
+    }
+    return Medication.formatTime(minutes);
   }
 
   static Medication _decodeMedication(Map<String, dynamic> m) {
