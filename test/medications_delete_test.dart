@@ -232,6 +232,52 @@ void main() {
   });
 
   testWidgets(
+      'a delete whose cancel fails and whose sync has an alarm refused offers Retry',
+      (tester) async {
+    mockAlarms(tester);
+    await resetTables(tester);
+    await tester.runAsync(() async {
+      final medId = await DoseDatabase.instance.upsertMedication(const Medication(
+          name: 'Sertraline',
+          timesOfDay: [540],
+          daysOfWeek: Medication.everyDay));
+      final now = DateTime.now();
+      await DoseDatabase.instance
+          .ensureDose(medId, DateTime(now.year, now.month, now.day + 2, 9));
+      // Another medication the sync after the delete must arm.
+      await DoseDatabase.instance.upsertMedication(const Medication(
+          name: 'Vitamin D',
+          timesOfDay: [600],
+          daysOfWeek: Medication.everyDay));
+    });
+    await tester.pumpWidget(
+        MaterialApp(home: MedicationsPage(scheduler: DoseScheduler())));
+    await waitUntil(tester, find.textContaining('Sertraline'));
+
+    // Android refuses every cancel and every new alarm.
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      const MethodChannel('dev.susiee.dosekeeper/alarms'),
+      (call) async => switch (call.method) {
+        'cancelDose' => throw PlatformException(code: 'cancel_failed'),
+        'scheduleDose' => false,
+        'readPendingActions' => <Object?>[],
+        'readFiredEvents' => <Object?>[],
+        'outstandingDismissedThrough' => 0,
+        _ => null,
+      },
+    );
+
+    await tester.tap(find.byIcon(Icons.delete_outline).first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Delete'));
+    await waitUntil(tester, find.textContaining("Deleted, but alarms couldn't all be updated"));
+
+    expect(find.textContaining("Deleted, but alarms couldn't all be updated"),
+        findsOneWidget);
+    expect(find.text('Retry'), findsOneWidget);
+  });
+
+  testWidgets(
       'a delete that fails while sync is broken too says its alarms may be off',
       (tester) async {
     mockAlarms(tester);

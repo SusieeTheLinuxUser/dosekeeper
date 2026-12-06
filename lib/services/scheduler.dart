@@ -1,3 +1,6 @@
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+
 import '../data/database.dart';
 import '../models/medication.dart';
 import 'alarm_bridge.dart';
@@ -61,7 +64,16 @@ class DoseScheduler {
       final med = allMeds[dose.medicationId];
       if (dose.id == null) continue;
       if (med == null || !med.coversSlot(dose.scheduledAt)) {
-        await AlarmBridge.cancelDose(dose.id!);
+        // One orphan whose cancel fails must not stop the rest of sync: every
+        // later sync would hit it again before _armAlarms, and no other
+        // medication would get an alarm. Its row stays, so the next sync
+        // retries; until then it may ring (the safe side).
+        try {
+          await AlarmBridge.cancelDose(dose.id!);
+        } on PlatformException catch (e) {
+          debugPrint('Cancelling orphaned dose ${dose.id} failed: $e');
+          continue;
+        }
         await _db.deleteDose(dose.id!);
       }
     }

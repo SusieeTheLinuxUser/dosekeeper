@@ -22,6 +22,7 @@ void main() {
   var statusAtAck = <int, DoseStatus?>{}; // what the database held when acked
   var firedEvents = <Map<String, dynamic>>[];
   var firedAtWhenAck = <int, DateTime?>{};
+  var failCancel = false; // every cancelDose throws, as a refused platform call
 
   setUpAll(() async {
     sqfliteFfiInit();
@@ -42,6 +43,7 @@ void main() {
             armed[args['doseId'] as int] = (args['triggerAt'] as num).toInt();
             return true;
           case 'cancelDose':
+            if (failCancel) throw PlatformException(code: 'cancel_failed');
             final id = args['doseId'] as int;
             armed.remove(id);
             cancelled.add(id);
@@ -83,6 +85,7 @@ void main() {
     statusAtAck = {};
     firedEvents = [];
     firedAtWhenAck = {};
+    failCancel = false;
     // DoseDatabase is a singleton; isolate tests by clearing its rows instead
     // of re-opening at a new path.
     final conn = await DoseDatabase.instance.database;
@@ -540,5 +543,30 @@ void main() {
     // not show up there either.
     expect(counts, {DateTime(now.year, now.month, now.day): (taken: 1, total: 1)},
         reason: 'a dose that has not come due yet must not be counted');
+  });
+
+  test('an orphan whose cancel fails keeps its row and never blocks other alarms',
+      () async {
+    final deletedId = await addMed();
+    await scheduler.sync(now: DateTime(2026, 11, 9, 8, 0));
+    await db.deleteMedication(deletedId);
+    final otherId = await addMed(timesOfDay: [1200]); // 20:00
+    failCancel = true;
+
+    await scheduler.sync(now: DateTime(2026, 11, 9, 8, 30));
+
+    final other = (await db.upcomingPendingDoses(
+            DateTime(2026, 11, 9, 8, 30), DateTime(2026, 11, 12, 8, 30)))
+        .where((d) => d.medicationId == otherId);
+    expect(other, isNotEmpty);
+    for (final d in other) {
+      expect(armed.containsKey(d.id), isTrue,
+          reason: 'the other medication must still be armed');
+    }
+    final orphans = (await db.upcomingPendingDoses(
+            DateTime(2026, 11, 9, 8, 30), DateTime(2026, 11, 12, 8, 30)))
+        .where((d) => d.medicationId == deletedId);
+    expect(orphans, isNotEmpty,
+        reason: 'a dose whose cancel failed keeps its row for the next sync');
   });
 }

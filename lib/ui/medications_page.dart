@@ -103,12 +103,17 @@ class MedicationsPageState extends State<MedicationsPage> {
     } else if (!deleted) {
       await _reconcileAfterFailedDelete();
     } else {
-      await _refreshAfterChange(quiet: true);
+      final alarmsUpdated = await _refreshAfterChange(quiet: true);
       if (!mounted) return;
       ScaffoldMessenger.of(context)
         ..hideCurrentSnackBar()
-        ..showSnackBar(const SnackBar(
-            content: Text('Deleted, but one of its alarms may still ring.')));
+        ..showSnackBar(SnackBar(
+            content: Text(alarmsUpdated
+                ? 'Deleted, but one of its alarms may still ring.'
+                : "Deleted, but alarms couldn't all be updated."),
+            action: alarmsUpdated
+                ? null
+                : SnackBarAction(label: 'Retry', onPressed: _refreshAfterChange)));
     }
   }
 
