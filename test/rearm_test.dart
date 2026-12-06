@@ -23,6 +23,7 @@ void main() {
   var firedEvents = <Map<String, dynamic>>[];
   var firedAtWhenAck = <int, DateTime?>{};
   var failCancel = false; // every cancelDose throws, as a refused platform call
+  var failCancelOnce = 0; // 1 = only the next cancelDose throws
 
   setUpAll(() async {
     sqfliteFfiInit();
@@ -43,7 +44,9 @@ void main() {
             armed[args['doseId'] as int] = (args['triggerAt'] as num).toInt();
             return true;
           case 'cancelDose':
-            if (failCancel) throw PlatformException(code: 'cancel_failed');
+            if (failCancel || failCancelOnce-- == 1) {
+              throw PlatformException(code: 'cancel_failed');
+            }
             final id = args['doseId'] as int;
             armed.remove(id);
             cancelled.add(id);
@@ -78,6 +81,7 @@ void main() {
   });
 
   setUp(() async {
+    failCancelOnce = 0;
     armed = {};
     cancelled = [];
     scheduleCalls = 0;
@@ -593,5 +597,21 @@ void main() {
     failCancel = false;
     await scheduler.sync(now: DateTime(2026, 11, 9, 8, 31));
     expect(scheduler.uncancelledOrphans, 0);
+  });
+
+  test('cancelling a medication\'s alarms tries every dose, then reports the failure', () async {
+    final medId = await addMed();
+    final now = DateTime(2026, 11, 9, 12, 0);
+    // Two snoozed doses past their time and one ahead: all must be cancelled.
+    final ids = [
+      for (final at in [DateTime(2026, 11, 9, 9), DateTime(2026, 11, 8, 13), DateTime(2026, 11, 10, 9)])
+        (await db.ensureDose(medId, at))!,
+    ];
+    failCancelOnce = 1;
+
+    await expectLater(scheduler.cancelFutureAlarmsFor(medId, now: now),
+        throwsA(isA<PlatformException>()));
+    expect(cancelled, hasLength(ids.length - 1),
+        reason: 'one refused cancel must not stop the rest');
   });
 }

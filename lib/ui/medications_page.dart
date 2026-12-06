@@ -109,7 +109,7 @@ class MedicationsPageState extends State<MedicationsPage> {
         ..hideCurrentSnackBar()
         ..showSnackBar(SnackBar(
             content: Text(alarmsUpdated
-                ? 'Deleted, but one of its alarms may still ring.'
+                ? 'Deleted, but some of its alarms may still ring.'
                 : "Deleted, but alarms couldn't all be updated."),
             action: alarmsUpdated
                 ? null
