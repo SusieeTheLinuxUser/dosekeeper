@@ -138,6 +138,56 @@ void main() {
   });
 
   testWidgets(
+      'a failed delete whose sync had an alarm refused says its alarms may be off',
+      (tester) async {
+    mockAlarms(tester);
+    await resetTables(tester);
+    await tester.runAsync(() => DoseDatabase.instance.upsertMedication(
+        const Medication(
+            name: 'Sertraline',
+            timesOfDay: [540],
+            daysOfWeek: Medication.everyDay)));
+    await tester.pumpWidget(
+        MaterialApp(home: MedicationsPage(scheduler: DoseScheduler())));
+    await waitUntil(tester, find.textContaining('Sertraline'));
+
+    // Android refuses every alarm from now on (e.g. its per-app limit), and
+    // the delete write dies.
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      const MethodChannel('dev.susiee.dosekeeper/alarms'),
+      (call) async => switch (call.method) {
+        'scheduleDose' => false,
+        'readPendingActions' => <Object?>[],
+        'readFiredEvents' => <Object?>[],
+        'outstandingDismissedThrough' => 0,
+        'cancelDose' => true,
+        _ => null,
+      },
+    );
+    await tester.runAsync(() async {
+      final conn = await DoseDatabase.instance.database;
+      await conn.execute('''
+        CREATE TRIGGER med_delete_aborts BEFORE UPDATE ON medications
+        WHEN NEW.deleted = 1
+        BEGIN
+          SELECT RAISE(ABORT, 'simulated disk error');
+        END
+      ''');
+    });
+
+    await tester.tap(find.byIcon(Icons.delete_outline));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Delete'));
+    await waitUntil(
+        tester, find.textContaining("Couldn't delete, and its alarms may be off"));
+
+    expect(find.textContaining("Couldn't delete, and its alarms may be off"),
+        findsOneWidget,
+        reason: 'a refused alarm never rings, so the alarms are not all set');
+    expect(find.textContaining('Nothing was changed'), findsNothing);
+  });
+
+  testWidgets(
       'a delete whose alarm cancel fails after the write says an alarm may still ring',
       (tester) async {
     mockAlarms(tester);
