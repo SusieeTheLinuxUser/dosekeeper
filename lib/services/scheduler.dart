@@ -1,3 +1,6 @@
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+
 import '../data/database.dart';
 import '../models/medication.dart';
 import 'alarm_bridge.dart';
@@ -29,6 +32,10 @@ class DoseScheduler {
   /// so the Today screen says so. The next sync tries them again.
   int unarmedAlarms = 0;
 
+  /// Doses no longer on any schedule whose alarm Android refused to cancel in the
+  /// last sync(). They may still ring; the next sync retries them.
+  int uncancelledOrphans = 0;
+
   /// Regenerates upcoming doses and re-arms alarms. Safe to call repeatedly --
   /// dose creation is idempotent on (medication, scheduled_at).
   Future<void> sync({DateTime? now}) async {
@@ -55,16 +62,28 @@ class DoseScheduler {
   /// so a dose isn't wrongly treated as an orphan just because its medication was
   /// fetched in a different query.
   Future<void> _reconcileOrphanedDoses(DateTime now) async {
+    var failed = 0;
     final allMeds = {for (final m in await _db.medications()) m.id: m};
     final upcoming = await _db.upcomingPendingDoses(now, now.add(horizon));
     for (final dose in upcoming) {
       final med = allMeds[dose.medicationId];
       if (dose.id == null) continue;
       if (med == null || !med.coversSlot(dose.scheduledAt)) {
-        await AlarmBridge.cancelDose(dose.id!);
+        // One orphan whose cancel fails must not stop the rest of sync: every
+        // later sync would hit it again before _armAlarms, and no other
+        // medication would get an alarm. Its row stays, so the next sync
+        // retries; until then it may ring (the safe side).
+        try {
+          await AlarmBridge.cancelDose(dose.id!);
+        } on PlatformException catch (e) {
+          debugPrint('Cancelling orphaned dose ${dose.id} failed: $e');
+          failed++;
+          continue;
+        }
         await _db.deleteDose(dose.id!);
       }
     }
+    uncancelledOrphans = failed;
   }
 
   /// Records when each alarm actually fired, independent of what the user did about
@@ -153,7 +172,9 @@ class DoseScheduler {
     var failed = 0;
     for (final dose in upcoming) {
       final med = byId[dose.medicationId];
-      if (med == null || dose.id == null) continue;
+      // An orphan whose cancel failed keeps its row for the next sync; it is
+      // not part of the schedule, so it must not be armed again.
+      if (med == null || dose.id == null || !med.coversSlot(dose.scheduledAt)) continue;
       final armed = await AlarmBridge.scheduleDose(
         doseId: dose.id!,
         triggerAt: dose.scheduledAt,
