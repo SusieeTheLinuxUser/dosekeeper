@@ -234,8 +234,17 @@ class DoseScheduler {
     final start = now ?? DateTime.now();
     final upcoming = await _db.upcomingPendingDoses(
         start.subtract(const Duration(days: 1)), start.add(horizon));
+    // One refused cancel must not leave the rest armed: try every dose, then
+    // report the first failure.
+    PlatformException? failure;
     for (final dose in upcoming.where((d) => d.medicationId == medicationId)) {
-      if (dose.id != null) await AlarmBridge.cancelDose(dose.id!);
+      if (dose.id == null) continue;
+      try {
+        await AlarmBridge.cancelDose(dose.id!);
+      } on PlatformException catch (e) {
+        failure ??= e;
+      }
     }
+    if (failure != null) throw failure;
   }
 }

@@ -225,9 +225,9 @@ void main() {
     await tester.tap(find.byIcon(Icons.delete_outline));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Delete'));
-    await waitUntil(tester, find.textContaining('Deleted, but one of its alarms may still ring'));
+    await waitUntil(tester, find.textContaining('Deleted, but some of its alarms may still ring'));
 
-    expect(find.textContaining('Deleted, but one of its alarms may still ring'),
+    expect(find.textContaining('Deleted, but some of its alarms may still ring'),
         findsOneWidget);
     expect(find.textContaining("Couldn't delete"), findsNothing,
         reason: 'the delete itself was saved');
