@@ -21,6 +21,9 @@ class TodayPageState extends State<TodayPage> {
   final _db = DoseDatabase.instance;
   List<({Dose dose, Medication med})> _items = [];
   bool _loading = true;
+  // Why the last refresh failed, or null if it worked (or hasn't run). A failed
+  // load must not spin forever, and must not claim the doses are gone.
+  String? _loadError;
   bool _exactOk = true;
   int _unarmed = 0;
   bool _batteryOk = true;
@@ -39,6 +42,23 @@ class TodayPageState extends State<TodayPage> {
   }
 
   Future<void> refresh() async {
+    try {
+      await _load();
+    } catch (e, st) {
+      // A failed load says so instead of spinning forever (no previous data) or
+      // failing silently (previous data kept). It makes no claim that reminders
+      // are set: the refused-alarm count may be unknown. debugPrint keeps the
+      // cause findable -- the error is otherwise swallowed here.
+      debugPrint('Today refresh failed: $e\n$st');
+      if (!mounted) return;
+      setState(() {
+        _loadError = "Couldn't load today's doses. Tap Retry to try again.";
+        _loading = false;
+      });
+    }
+  }
+
+  Future<void> _load() async {
     await widget.scheduler.sync(); // applies alarm-screen/notification answers first
 
     final now = DateTime.now();
@@ -76,17 +96,41 @@ class TodayPageState extends State<TodayPage> {
       _backupsOn = backup?.enabled ?? true;
       _backupError = BackupService.instance.lastError;
       _adherence = adherence;
+      _loadError = null;
       _loading = false;
     });
   }
 
   Future<void> _setStatus(Dose dose, DoseStatus status) async {
     if (dose.id == null) return;
-    status == DoseStatus.taken
-        ? await widget.scheduler.markTaken(dose.id!)
-        : await widget.scheduler.markSkipped(dose.id!);
-    await AlarmBridge.cancelDose(dose.id!);
-    await refresh();
+    final taking = status == DoseStatus.taken;
+    String? message;
+    try {
+      taking
+          ? await widget.scheduler.markTaken(dose.id!)
+          : await widget.scheduler.markSkipped(dose.id!);
+      // The order decides what the user must be told: if only this fails, the
+      // mark above has landed, so the dose IS taken/skipped -- only its alarm
+      // is in doubt.
+      try {
+        await AlarmBridge.cancelDose(dose.id!);
+      } catch (e, st) {
+        debugPrint('Cancelling the dose alarm failed: $e\n$st');
+        message = taking
+            ? 'Marked as taken, but its alarm may still ring.'
+            : 'Marked as skipped, but its alarm may still ring.';
+      }
+    } catch (e, st) {
+      // The mark didn't happen. Say so plainly: a tap that silently does
+      // nothing reads as a marked dose, and this is a medication reminder.
+      debugPrint('Marking the dose failed: $e\n$st');
+      message = "Couldn't mark the dose. Try again.";
+    }
+    if (mounted && message != null) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(message)));
+    }
+    await refresh(); // the tile shows the state that is actually stored
   }
 
   Future<void> _openBackups() async {
@@ -96,33 +140,51 @@ class TodayPageState extends State<TodayPage> {
     await refresh();
   }
 
+  /// Runs a warning card's Fix action, then refreshes either way. A failed fix
+  /// attempt (an OEM build without the settings screen, a native error) must
+  /// not skip the refresh or escape unhandled: the card stays, honestly
+  /// showing the state is still wrong, and the refresh re-reads it in case
+  /// the fix worked.
+  Future<void> _fixThenRefresh(Future<void> Function() fix) async {
+    try {
+      await fix();
+    } catch (e, st) {
+      debugPrint('Fix action failed: $e\n$st');
+    }
+    await Future<void>.delayed(const Duration(seconds: 1));
+    await refresh();
+  }
+
   @override
   Widget build(BuildContext context) {
     if (_loading) return const Center(child: CircularProgressIndicator());
 
     final now = DateTime.now();
     final warnings = <Widget>[
+      // A refresh failed after doses were already loaded: keep them (the data is
+      // still in state) and put the failure above them. With nothing loaded yet
+      // the error is the body instead, further down.
+      if (_loadError != null && _items.isNotEmpty)
+        _Warning(
+          text: _loadError!,
+          actionLabel: 'Retry',
+          onAction: refresh,
+        ),
       if (!_notificationsOk)
         _Warning(
           text: 'Notifications are off. The alarm will ring but won\'t take '
               'over the lockscreen.',
           actionLabel: 'Fix',
-          onAction: () async {
-            await AlarmBridge.requestNotificationPermission();
-            await Future<void>.delayed(const Duration(seconds: 1));
-            await refresh();
-          },
+          onAction: () =>
+              _fixThenRefresh(AlarmBridge.requestNotificationPermission),
         ),
       if (_notificationsOk && !_fullScreenOk)
         _Warning(
           text: 'Full-screen alarms are off. The alarm will ring but won\'t take '
               'over the lockscreen.',
           actionLabel: 'Fix',
-          onAction: () async {
-            await AlarmBridge.openFullScreenIntentSettings();
-            await Future<void>.delayed(const Duration(seconds: 1));
-            await refresh();
-          },
+          onAction: () =>
+              _fixThenRefresh(AlarmBridge.openFullScreenIntentSettings),
         ),
       // A refused alarm never rings, and nothing else would say so until the dose is
       // already missed.
@@ -138,21 +200,14 @@ class TodayPageState extends State<TodayPage> {
         _Warning(
           text: 'Exact alarms are blocked. Alarms may not ring on time.',
           actionLabel: 'Fix',
-          onAction: () async {
-            await AlarmBridge.openExactAlarmSettings();
-            await Future<void>.delayed(const Duration(seconds: 1));
-            await refresh();
-          },
+          onAction: () => _fixThenRefresh(AlarmBridge.openExactAlarmSettings),
         ),
       if (!_batteryOk)
         _Warning(
           text: 'Battery optimisation is on. Android may kill alarms.',
           actionLabel: 'Fix',
-          onAction: () async {
-            await AlarmBridge.requestIgnoreBatteryOptimizations();
-            await Future<void>.delayed(const Duration(seconds: 1));
-            await refresh();
-          },
+          onAction: () =>
+              _fixThenRefresh(AlarmBridge.requestIgnoreBatteryOptimizations),
         ),
       // Losing all data to one uninstall is how backups came to exist -- treat
       // "no backups" as a real risk, same as the alarm-path warnings above.
@@ -173,11 +228,7 @@ class TodayPageState extends State<TodayPage> {
         _Warning(
           text: 'Battery is low. Plug in your phone so alarms can keep ringing.',
           actionLabel: 'Settings',
-          onAction: () async {
-            await AlarmBridge.openBatterySettings();
-            await Future<void>.delayed(const Duration(seconds: 1));
-            await refresh();
-          },
+          onAction: () => _fixThenRefresh(AlarmBridge.openBatterySettings),
         ),
     ];
 
@@ -195,7 +246,21 @@ class TodayPageState extends State<TodayPage> {
           const SizedBox(height: 16),
           AdherenceGrid(data: _adherence, today: DateTime(now.year, now.month, now.day)),
           const SizedBox(height: 20),
-          if (_items.isEmpty)
+          if (_items.isEmpty && _loadError != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 60),
+              child: Column(
+                children: [
+                  Text(
+                    _loadError!,
+                    textAlign: TextAlign.center,
+                  ),
+                  const SizedBox(height: 12),
+                  FilledButton(onPressed: refresh, child: const Text('Retry')),
+                ],
+              ),
+            )
+          else if (_items.isEmpty)
             const Padding(
               padding: EdgeInsets.only(top: 60),
               child: Center(

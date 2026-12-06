@@ -20,7 +20,8 @@ class BackupPage extends StatefulWidget {
 class _BackupPageState extends State<BackupPage> {
   final _service = BackupService.instance;
   BackupFolderStatus? _status;
-  bool _googleBackup = false;
+  // null = the last read failed: unknown must not look like "off".
+  bool? _googleBackup;
   bool _busy = false;
 
   @override
@@ -30,8 +31,27 @@ class _BackupPageState extends State<BackupPage> {
   }
 
   Future<void> _load() async {
-    final status = await BackupBridge.status();
-    final googleBackup = await BackupBridge.googleBackupEnabled();
+    var status = const BackupFolderStatus();
+    try {
+      status = await BackupBridge.status();
+    } on PlatformException catch (e) {
+      // status() is io-wrapped natively, so a picked folder the provider can no
+      // longer read (deleted, unmounted) throws backup_io. Leaving _status null
+      // would spin forever -- exactly when the user needs this page to fix
+      // backups. Render as "off": every button stays reachable and reports its
+      // own failure through _run.
+      debugPrint('backupStatus failed: ${e.message ?? e.code}');
+    }
+    bool? googleBackup;
+    try {
+      googleBackup = await BackupBridge.googleBackupEnabled();
+    } on PlatformException catch (e) {
+      // The second unguarded await would leave _status null and the page on a
+      // spinner forever -- and leave _busy stuck after any _run, whose finally
+      // awaits _load. Stay unknown (null), not off: an "off" switch would tell
+      // the user Android stopped copying their data when it may not have.
+      debugPrint('googleBackupEnabled failed: ${e.message ?? e.code}');
+    }
     if (mounted) {
       setState(() {
         _status = status;
@@ -50,6 +70,13 @@ class _BackupPageState extends State<BackupPage> {
       _toast('Failed: ${e.message ?? e.code}');
     } on FormatException catch (e) {
       _toast(e.message);
+    } catch (e, st) {
+      // A failure that is neither of the above -- a sqflite error during a
+      // restore's write, say -- used to escape unhandled: no toast, and the
+      // page sat there as if the tap had been lost. debugPrint keeps the
+      // cause findable; the specific branches keep their native messages.
+      debugPrint('Backup action failed: $e\n$st');
+      _toast('Failed. Try again.');
     } finally {
       await _load();
       if (mounted) setState(() => _busy = false);
@@ -227,6 +254,17 @@ class _BackupPageState extends State<BackupPage> {
                   label: const Text('Restore from a backup file'),
                 ),
                 const SizedBox(height: 16),
+                if (_googleBackup == null)
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Android\'s Google backup'),
+                    subtitle: const Text('Couldn\'t read this setting.'),
+                    trailing: TextButton(
+                      onPressed: _busy ? null : _load,
+                      child: const Text('Retry'),
+                    ),
+                  )
+                else
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
                   title: const Text('Android\'s Google backup'),
@@ -238,9 +276,19 @@ class _BackupPageState extends State<BackupPage> {
                     'also Android\'s phone-to-phone transfer; it can\'t delete a copy '
                     'Google already has.',
                   ),
-                  value: _googleBackup,
+                  value: _googleBackup!,
                   onChanged: (on) async {
-                    await BackupBridge.setGoogleBackupEnabled(on);
+                    try {
+                      await BackupBridge.setGoogleBackupEnabled(on);
+                    } catch (e, st) {
+                      // The switch keeps its stored value: a save that
+                      // failed must not read as saved (debugPrint keeps the
+                      // cause findable).
+                      debugPrint(
+                          'Saving the Google-backup switch failed: $e\n$st');
+                      _toast('Failed. Try again.');
+                      return;
+                    }
                     if (mounted) setState(() => _googleBackup = on);
                   },
                 ),

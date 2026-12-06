@@ -2,6 +2,8 @@ package dev.susiee.dosekeeper
 
 import android.app.AlarmManager
 import android.content.Context
+import android.content.ContextWrapper
+import android.content.SharedPreferences
 import android.os.UserManager
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -65,6 +67,83 @@ class AlarmRegistryTest {
         assertEquals(setOf("triggerAt", "medName", "dosage"), entry(11).keys().asSequence().toSet())
         assertFalse(context.getSharedPreferences(registryName, 0).contains("11"))
         assertEquals(listOf(at), armed())
+    }
+
+    @Test fun anArmedAlarmIsOnDiskBeforeScheduleReturns() {
+        // Snooze saves its SNOOZE record right after this. If the alarm reached the disk
+        // only later, a power cut in between kept the record but lost the snooze alarm.
+        // Robolectric writes apply() at once, so count apply() calls instead: on a phone
+        // it writes about 100 ms later.
+        val registry = CountingRegistry()
+
+        AlarmScheduler.schedule(registry.context, 14, System.currentTimeMillis() + 600_000, "Snoozed", "")
+
+        assertTrue(registry.real.contains("14"))
+        assertEquals(0, registry.applied)
+    }
+
+    @Test fun aCancelledAlarmIsOffDiskBeforeDisarmReturns() {
+        // Taken on Today disarms the dose. If the removal reached the disk only later, a
+        // power cut in between kept the entry, and the reboot re-armed a taken dose.
+        // Robolectric writes apply() at once, so count apply() calls instead.
+        val registry = CountingRegistry()
+        AlarmScheduler.schedule(registry.context, 16, System.currentTimeMillis() + 600_000, "Taken", "")
+
+        AlarmScheduler.disarm(registry.context, 16)
+
+        assertFalse(registry.real.contains("16"))
+        assertEquals(0, registry.applied)
+    }
+
+    @Test fun aFailedRegistryWriteIsRetriedAndAnUnchangedOneIsSkipped() {
+        val registry = CountingRegistry()
+        val at = System.currentTimeMillis() + 600_000
+        registry.failCommits = true // e.g. disk full
+        AlarmScheduler.schedule(registry.context, 15, at, "M", "")
+        registry.failCommits = false
+
+        AlarmScheduler.schedule(registry.context, 15, at, "M", "") // the next sync
+        AlarmScheduler.schedule(registry.context, 15, at, "M", "") // and the one after
+
+        assertEquals(2, registry.commits)
+        assertEquals(at, entry(15).getLong("triggerAt"))
+    }
+
+    /** The registry file, counting apply() and commit() calls; commit() can be made to fail. */
+    private inner class CountingRegistry {
+        private val device = this@AlarmRegistryTest.context.createDeviceProtectedStorageContext()
+        val real: SharedPreferences = device.getSharedPreferences(registryName, 0)
+        var applied = 0
+        var commits = 0
+        var failCommits = false
+        private val counting = object : SharedPreferences by real {
+            override fun edit(): SharedPreferences.Editor {
+                val editor = real.edit()
+                return object : SharedPreferences.Editor by editor {
+                    override fun putString(key: String?, value: String?): SharedPreferences.Editor {
+                        editor.putString(key, value)
+                        return this
+                    }
+                    override fun remove(key: String?): SharedPreferences.Editor {
+                        editor.remove(key)
+                        return this
+                    }
+                    override fun apply() { applied++; editor.apply() }
+                    override fun commit(): Boolean {
+                        commits++
+                        // Like a failed disk write: the in-memory copy changes anyway.
+                        if (failCommits) { editor.apply(); return false }
+                        return editor.commit()
+                    }
+                }
+            }
+        }
+        val context = object : ContextWrapper(this@AlarmRegistryTest.context) {
+            override fun createDeviceProtectedStorageContext() = object : ContextWrapper(device) {
+                override fun getSharedPreferences(name: String, mode: Int) =
+                    if (name == registryName) counting else super.getSharedPreferences(name, mode)
+            }
+        }
     }
 
     @Test fun registryFollowsRescheduleCancelAndFire() {
@@ -134,7 +213,8 @@ class AlarmRegistryTest {
         AlarmScheduler.rearmAll(context, now)
 
         assertEquals(listOf(now + 10_000, now + 60_000), armed())
-        assertEquals(now + 10_000, entry(2).getLong("triggerAt"))
+        // Its ring start stays the dose time, so the 2 h missed grace still counts from it.
+        assertEquals(now - 60_000, entry(2).getLong("triggerAt"))
         assertFalse(deviceRegistry().contains("3"))
     }
 

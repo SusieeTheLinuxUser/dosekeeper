@@ -1,0 +1,182 @@
+package dev.susiee.dosekeeper
+
+import android.app.AlarmManager
+import android.app.NotificationManager
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import org.junit.Assert.assertEquals
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+class AlarmServiceRestartTest {
+    private lateinit var context: Context
+    private lateinit var notifications: NotificationManager
+    private val t = System.currentTimeMillis()
+
+    @Before fun setUp() {
+        context = RuntimeEnvironment.getApplication()
+        notifications = context.getSystemService(NotificationManager::class.java)
+        notifications.cancelAll()
+        DeviceStorage.migrated.clear()
+        RingingDoseStore(context).clear()
+        DeviceStorage.prefs(context, BootReceiver.PREFS).edit().clear().commit()
+        DeviceStorage.prefs(context, "dosekeeper_answered_doses").edit().clear().commit()
+    }
+
+    @Test fun restartWithOnlyLastIntentKeepsEveryDoseStillRinging() {
+        val first = ringIntent(101, "First")
+        val last = ringIntent(202, "Last")
+        val firstProcess = Robolectric.buildService(AlarmService::class.java).create()
+        firstProcess.get().onStartCommand(first, 0, 1)
+        firstProcess.get().onStartCommand(last, 0, 2)
+
+        // Destroying the service clears its process memory, as a process death does.
+        // Android only redelivers the last start intent to START_REDELIVER_INTENT.
+        firstProcess.destroy()
+        val restartedProcess = Robolectric.buildService(AlarmService::class.java).create()
+        restartedProcess.get().onStartCommand(last, Service.START_FLAG_REDELIVERY, 3)
+
+        val notification = shadowOf(notifications)
+            .getNotification(AlarmService.NOTIFICATION_ID)
+        val fullScreenIntent = shadowOf(notification.fullScreenIntent).savedIntent
+        assertEquals(
+            listOf(101L, 202L),
+            fullScreenIntent.getLongArrayExtra(AlarmService.EXTRA_DOSE_IDS)?.toList(),
+        )
+    }
+
+    @Test fun restoreDropsOnlyDosesAnsweredAfterTheirRingStarted() {
+        val store = RingingDoseStore(context)
+        store.add(AlarmService.Due(101, "First", "", t))
+        store.add(AlarmService.Due(202, "Last", "", t))
+        DeviceStorage.prefs(context, BootReceiver.PREFS).edit()
+            .putString("pending_action_101", "TAKEN")
+            .putLong("pending_action_at_101", t + 1)
+            .commit()
+
+        assertEquals(listOf(202L), store.restore().map { it.id })
+    }
+
+    @Test fun aSnoozedDoseRingsAgainAtItsLaterTriggerTime() {
+        val store = RingingDoseStore(context)
+        store.add(AlarmService.Due(101, "First", "", t))
+        DeviceStorage.prefs(context, BootReceiver.PREFS).edit()
+            .putString("pending_action_101", "SNOOZE")
+            .putLong("pending_action_at_101", t + 1)
+            .commit()
+
+        // The snooze action ended the old ring. Its next alarm has a later trigger time,
+        // so the earlier action cannot hide that new ring from a service restart.
+        store.add(AlarmService.Due(101, "First", "", t + 1_000))
+
+        assertEquals(listOf(101L), store.restore().map { it.id })
+    }
+
+    @Test fun restartRingsTheRedeliveredDoseEvenIfTheStoreLostIt() {
+        val last = ringIntent(202, "Last")
+        val firstProcess = Robolectric.buildService(AlarmService::class.java).create()
+        firstProcess.get().onStartCommand(last, 0, 1)
+        firstProcess.destroy()
+        RingingDoseStore(context).clear() // a failed write or unreadable file
+
+        val restartedProcess = Robolectric.buildService(AlarmService::class.java).create()
+        restartedProcess.get().onStartCommand(last, Service.START_FLAG_REDELIVERY, 2)
+
+        val notification = shadowOf(notifications).getNotification(AlarmService.NOTIFICATION_ID)
+        assertEquals(
+            listOf(202L),
+            shadowOf(notification.fullScreenIntent).savedIntent
+                .getLongArrayExtra(AlarmService.EXTRA_DOSE_IDS)?.toList(),
+        )
+    }
+
+    @Test fun aRingLeftPastTheMissedGraceIsDropped() {
+        // E.g. force-stopped mid-ring: its entry stays behind, and the next dose's alarm
+        // screen must not list a dose from days ago.
+        val store = RingingDoseStore(context)
+        store.add(AlarmService.Due(101, "Old", "", t - AlarmScheduler.LATE_RING_WINDOW_MS - 1))
+        store.add(AlarmService.Due(202, "New", "", t))
+
+        assertEquals(listOf(202L), store.restore(now = t).map { it.id })
+    }
+
+    @Test fun aRebootMidRingRingsTheUnansweredDoseAgain() {
+        // Both fired (so the reboot registry forgot them) and were ringing at the reboot.
+        val ringingProcess = Robolectric.buildService(AlarmService::class.java).create()
+        ringingProcess.get().onStartCommand(ringIntent(101, "Unanswered"), 0, 1)
+        ringingProcess.get().onStartCommand(ringIntent(202, "Taken"), 0, 2)
+        DeviceStorage.prefs(context, BootReceiver.PREFS).edit()
+            .putString("pending_action_202", "TAKEN")
+            .putLong("pending_action_at_202", System.currentTimeMillis() + 1)
+            .commit()
+        ringingProcess.destroy() // the reboot: no service, no alarms
+        val manager = context.getSystemService(AlarmManager::class.java)
+        val alarms = shadowOf(manager)
+        alarms.scheduledAlarms.forEach { manager.cancel(it.operation!!) }
+
+        val now = System.currentTimeMillis() + 2
+        AlarmScheduler.rearmAll(context, now)
+
+        val armed = alarms.scheduledAlarms
+        assertEquals(listOf(now + 10_000), armed.map { it.triggerAtTime })
+        assertEquals(101L, shadowOf(armed.single().operation).savedIntent
+            .getLongExtra(AlarmScheduler.EXTRA_DOSE_ID, -1))
+    }
+
+    @Test fun aRebootRingsADoseLeftOnTheFallbackNotificationAgain() {
+        // Android 12 wouldn't start the service, so the dose only rang on the notification,
+        // which the reboot clears. Its alarm fired, so the registry has nothing for it.
+        AlarmService.notifyInstead(context, 303, "Fallback", "", t)
+        AlarmService.notifyInstead(context, 404, "Answered", "", t)
+        AlarmService.cancelFallback(context, 404) // e.g. marked taken on Today
+        val alarms = shadowOf(context.getSystemService(AlarmManager::class.java))
+        assertEquals(0, alarms.scheduledAlarms.size)
+
+        val now = t + 1_000
+        AlarmScheduler.rearmAll(context, now)
+
+        val armed = alarms.scheduledAlarms
+        assertEquals(listOf(now + 10_000), armed.map { it.triggerAtTime })
+        assertEquals(303L, shadowOf(armed.single().operation).savedIntent
+            .getLongExtra(AlarmScheduler.EXTRA_DOSE_ID, -1))
+    }
+
+    @Test fun aRebootDoesNotRestartTheMissedGrace() {
+        AlarmService.notifyInstead(context, 505, "Med", "", t) // rang at t, never answered
+        val manager = context.getSystemService(AlarmManager::class.java)
+        val alarms = shadowOf(manager)
+        AlarmScheduler.rearmAll(context, t + 1_000) // first reboot
+        val fired = shadowOf(alarms.scheduledAlarms.single().operation).savedIntent
+        assertEquals(t, fired.getLongExtra(AlarmScheduler.EXTRA_TRIGGER_AT, -1))
+
+        // It rings again (AlarmReceiver hands its extras to the service), then another
+        // reboot comes past 2 h after the first ring: it's missed now, not rung again.
+        val service = Robolectric.buildService(AlarmService::class.java).create()
+        service.get().onStartCommand(
+            Intent(context, AlarmService::class.java).setAction(AlarmService.ACTION_RING).putExtras(fired), 0, 1,
+        )
+        service.destroy()
+        alarms.scheduledAlarms.forEach { manager.cancel(it.operation!!) }
+        AlarmScheduler.rearmAll(context, t + AlarmScheduler.LATE_RING_WINDOW_MS + 1)
+
+        assertEquals(0, alarms.scheduledAlarms.size)
+    }
+
+    private fun ringIntent(id: Long, name: String) =
+        Intent(context, AlarmService::class.java).apply {
+            action = AlarmService.ACTION_RING
+            putExtra(AlarmScheduler.EXTRA_DOSE_ID, id)
+            putExtra(AlarmScheduler.EXTRA_MED_NAME, name)
+            putExtra(AlarmScheduler.EXTRA_DOSAGE, "")
+            putExtra(AlarmScheduler.EXTRA_TRIGGER_AT, System.currentTimeMillis())
+        }
+}

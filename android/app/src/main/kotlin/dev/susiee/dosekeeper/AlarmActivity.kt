@@ -61,6 +61,9 @@ class AlarmActivity : Activity() {
                             putExtra(AlarmScheduler.EXTRA_DOSE_ID, dose.id)
                             putExtra(AlarmScheduler.EXTRA_MED_NAME, dose.name)
                             putExtra(AlarmScheduler.EXTRA_DOSAGE, dose.dosage)
+                            // When its alarm fired (0: unknown, never hidden), not when this
+                            // screen opened: opening late must not stretch the missed grace.
+                            putExtra(AlarmScheduler.EXTRA_TRIGGER_AT, dose.triggerAt)
                         },
                     )
                 }
@@ -165,13 +168,37 @@ class AlarmActivity : Activity() {
             }
         }
 
-        val prefs = DeviceStorage.prefs(this@AlarmActivity, BootReceiver.PREFS).edit()
+        val actions = DeviceStorage.prefs(this@AlarmActivity, BootReceiver.PREFS)
+        val before = actions.all
+        val prefs = actions.edit()
         for (dose in doses) {
             prefs.putString("pending_action_${dose.id}", action.name)
                 .putLong("pending_action_at_${dose.id}", now)
         }
-        prefs.apply()
+        if (!prefs.commit()) {
+            // commit() updates the in-memory prefs even when the disk write fails. Undo that,
+            // or RingingDoseStore reads this unsaved action as an answer and drops the dose.
+            actions.edit().apply {
+                for (dose in doses) {
+                    for (key in listOf("pending_action_${dose.id}", "pending_action_at_${dose.id}")) {
+                        when (val old = before[key]) {
+                            is String -> putString(key, old)
+                            is Long -> putLong(key, old)
+                            else -> remove(key)
+                        }
+                    }
+                }
+            }.apply()
+            if (action == PendingAction.SNOOZE) {
+                doses.forEach { AlarmScheduler.disarm(this, it.id) }
+            }
+            Toast.makeText(this, "Couldn't save that action. The alarm will keep ringing.", Toast.LENGTH_LONG).show()
+            return
+        }
 
+        // A snooze already armed would ring the taken dose again: Snooze saved, then the
+        // app died before this screen closed, and Android rebuilt it from its first intent.
+        if (action == PendingAction.TAKEN) doses.forEach { AlarmScheduler.disarm(this, it.id) }
         AlarmService.stop(this, doses.map { it.id }.toLongArray())
         finish()
     }
@@ -205,7 +232,9 @@ class AlarmActivity : Activity() {
                 if ((v as? Long ?: 0L) < now - ANSWERED_KEEP_MS) edit.remove(k)
             }
             doseIds.forEach { edit.putLong(it.toString(), now) }
-            edit.apply()
+            if (!edit.commit()) {
+                android.util.Log.e("DoseKeeper/Activity", "couldn't persist answered doses")
+            }
             shown?.drop(doseIds)
         }
 
@@ -214,6 +243,7 @@ class AlarmActivity : Activity() {
          * restore, a ring Android restarted): it's due, so no screen may hide it.
          */
         fun dueAgain(context: Context, doseId: Long) {
+            // apply, not commit: AlarmReceiver calls this before it starts the ring.
             answered(context).edit().remove(doseId.toString()).apply()
         }
 

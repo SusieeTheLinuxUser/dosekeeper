@@ -19,6 +19,54 @@ feature. Do not trade it away for elegance or convenience.
 
 ## Current state (2026-11-04)
 
+2026-12-05 (bug sweep, Mistral Vibe hunts, each finding checked in the code): the reboot
+registry's `forget` now `commit()`s like `remember`. With `apply()` a power cut within
+~100 ms of Taken on Today kept the entry, and the next boot re-armed and rang a taken dose
+(`aCancelledAlarmIsOffDiskBeforeDisarmReturns`). Checked and left: a snooze still rings
+after its time is removed from the med (the dose is still listed on Today, so still owed);
+restore not cancelling a non-pending dose's alarm (needs an earlier failed cancel, and
+AUTOINCREMENT ids can't collide).
+
+2026-12-04 (later, from a Grok review of PR #71's state, each claim checked in the code):
+**a dose ringing at a reboot or app update rings again.** A fired dose leaves the reboot
+registry, and Android never restarts the service after a reboot or update, and Dart only
+arms future doses, so it was silent for good. `AlarmScheduler.rearmAll` now also re-arms
+whatever `RingingDoseStore.restore()` lists, 10 s after boot (skipping one this process
+still rings, for BOOT_COMPLETED after LOCKED_BOOT_COMPLETED). A re-arm after a reboot keeps
+the dose's own ring start (`schedule(ringStart = …)`, in the alarm extra and the registry),
+so a reboot can't restart the 2 h missed grace (Macroscope, PR #72); before, a late dose
+re-armed at boot got the boot time as its ring start. The Android 12 fallback
+notification (`notifyInstead`) now writes its dose to the store too, since a reboot clears
+the notification. Also: the registry `commit()`s (it used `apply()`, written ~100 ms later,
+so a power cut right after Snooze kept SNOOZE but lost its alarm; Dart never re-arms a
+snooze), and Taken on the alarm screen disarms its doses (a screen Android rebuilt after
+Snooze offered Taken, and the snooze still rang). Checked and left: a refused alarm returns
+false by design (Today banner, snooze toast); a lost `apply()` of a missed-dose
+notification Taken/Skip fails safe (the dose stays missed and the notification returns).
+Unit tests now include app resources (`isIncludeAndroidResources`, for `AlarmActivityTest`),
+which makes `packageDebugUnitTestForUnitTest` depend on `copyFlutterAssetsDebug`.
+`android/gradlew` is generated: run `flutter build apk --debug` once in a fresh worktree.
+Robolectric writes `apply()` at once, so a test can't see its delay (see
+`anArmedAlarmIsOnDiskBeforeScheduleReturns`). JVM-tested only.
+
+2026-12-04: **all doses keep ringing if Android restarts the alarm service.** The service
+uses `START_REDELIVER_INTENT`, which redelivers only its last start intent, so a second
+dose ringing at the same time was lost. `RingingDoseStore.kt` now keeps the whole ringing
+list (prefs file `dosekeeper_ringing_doses`, device-protected: dose id, medication name,
+dosage, ring start) and the service reloads it on every start. Rules, each toward ringing:
+- A redelivered ring rings even if the store lost it (failed write, unreadable file).
+- A dose leaves the list when answered (alarm screen, Today, missed-dose notification), or
+  when a stored Taken/Snooze/Skip or "answered" time is at or after its ring start. A later
+  snooze ring has a later start, so an earlier answer can't hide it. Unknown start (0) is
+  never hidden.
+- Entries past the 2 h missed grace (`LATE_RING_WINDOW_MS`) are dropped: a force-stop or
+  reboot mid-ring leaves one behind, and the next dose's screen must not list it.
+- `cancelFallback` only starts the service to stop it when this process has it ringing: a
+  leftover store entry doesn't mean it runs, and a background start throws.
+The alarm screen commits its action before stopping the ring and keeps ringing if that
+write fails. Covered by `AlarmServiceRestartTest` (5 tests). JVM-tested only; no emulator
+or phone run yet.
+
 2026-11-26: **alarm-fired evidence is acknowledged only after SQLite stores it.** The
 background/foreground sync reads native `fired_at_<dose id>` records, stores them in
 `doses.fired_at`, then acknowledges the same timestamp. If a sync dies or SQLite fails
@@ -51,7 +99,8 @@ The fix:
   medication name, dosage: the alarm label, for the next 3 days), `dosekeeper_native` (dose
   ids with fired / Taken / Snooze / Skip times, and when the missed-dose notification was
   swiped), `dosekeeper_answered_doses` (dose ids), `dosekeeper_settings` (snooze length,
-  louder-alarm switch). Not there: notes, schedules, history, the database, the backup folder.
+  louder-alarm switch), `dosekeeper_ringing_doses` (the doses ringing now, with their labels,
+  since 2026-12-04). Not there: notes, schedules, history, the database, the backup folder.
 - Taken and Snooze **work while locked**: they're the same prefs records as before, and the
   sync at unlock puts them in the database. `BackgroundSync.request` skips while locked (the
   database and Flutter's files are in normal storage).
@@ -701,26 +750,29 @@ done; what's next is judgment, not a fixed checklist:
   `~/.android/debug.keystore` matches the phone. A CI debug build has a different key and
   won't install, and the "fix" for that is the wipe.
   How `dev-1.1.8` was made (2026-11-08): bump `version:` by PR and merge; `git fetch origin`;
-  `git checkout --detach origin/master` with a clean tree (so the APK is built from the commit
-  the tag points at); fast-forward `dev` to it (`git push origin origin/master:refs/heads/dev`);
+  `git checkout --detach origin/dev` with a clean tree (so the APK is built from the commit
+  the tag points at; since 2026-11-28 `dev` is where PRs land, so it already has the changes);
   `flutter build apk --debug`;
   check the signer matches the previous dev APK (`apksigner verify --print-certs`, SHA-256
   `05cbd6a6…5fb4`); copy it to `dosekeeper-X.Y.Z-debug.apk`; `gh release create dev-X.Y.Z
-  --prerelease --target <full master SHA>` with that file (a short SHA is rejected).
+  --prerelease --target <full dev SHA>` with that file (a short SHA is rejected).
 
 ## Git workflow
 
 Remote: `https://github.com/SusieeTheLinuxUser/dosekeeper` (public, MIT).
 
-**`master` is branch-protected as of 2026-09-20:** PR required to merge, CI (`.github/workflows/ci.yml`:
-`flutter analyze` + `flutter test` + `flutter build apk --debug`) must pass, force-push and
-branch deletion blocked, enforced for admins too — so this applies even to the repo owner,
-not just outside contributors. Direct `git push origin <branch>:master` will be rejected.
+**Branches (since 2026-11-28):** `dev` is the default branch and where every change lands;
+`master` is prod (stable `v*.*.*` releases are tagged on it). A release is a PR from `dev` into
+`master`, merged with a merge commit. Both are protected by the ruleset "Protect dev and prod":
+PR required, CI (`.github/workflows/ci.yml`: `flutter analyze` + `flutter test` +
+`flutter build apk --debug`, check `build-and-test`) must pass, force-push and branch deletion
+blocked, no bypass, so this applies to the repo owner too. Direct pushes to `dev` or `master`
+are rejected.
 
 Normal flow for any change, agent or human:
-1. Branch off `master`: `git checkout -b <kind>/<short-description>`.
+1. Branch off `dev`: `git checkout -b <kind>/<short-description> origin/dev`.
 2. Commit, push: `git push -u origin <branch>`.
-3. `gh pr create --base master`.
+3. `gh pr create --base dev`.
 4. Wait for the CI check to pass on the PR.
 5. `gh pr merge --merge` (or ask the user to click merge on GitHub).
 

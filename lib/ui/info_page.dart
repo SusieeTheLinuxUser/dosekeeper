@@ -34,12 +34,24 @@ class _InfoPageState extends State<InfoPage> {
       ..showSnackBar(SnackBar(content: Text(InfoPage.easterEgg(Random().nextDouble()))));
   }
 
+  void _toast(String text) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+  }
+
   Future<void> _openSource() async {
-    final opened = await AlarmBridge.openUrl(InfoPage.sourceUrl);
-    if (opened || !mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('No browser found to open the link.')),
-    );
+    try {
+      final opened = await AlarmBridge.openUrl(InfoPage.sourceUrl);
+      if (opened || !mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('No browser found to open the link.')),
+      );
+    } catch (e, st) {
+      // The hand-off itself failed (a native error): the link did not open,
+      // and the tap must not read as lost.
+      debugPrint('Opening the source link failed: $e\n$st');
+      _toast("Couldn't open the link. Try again.");
+    }
   }
 
   @override
@@ -75,7 +87,15 @@ class _InfoPageState extends State<InfoPage> {
                   initialValue: snapshot.data,
                   tooltip: 'Snooze length',
                   onSelected: (minutes) async {
-                    await AlarmBridge.setSnoozeMinutes(minutes);
+                    try {
+                      await AlarmBridge.setSnoozeMinutes(minutes);
+                    } catch (e, st) {
+                      // The menu closes either way; the stored value stays
+                      // what it was, so the tap must not read as saved.
+                      debugPrint('Saving the snooze length failed: $e\n$st');
+                      _toast("Couldn't save the snooze length. Try again.");
+                      return;
+                    }
                     if (!mounted) return;
                     setState(() => _snoozeMinutes = AlarmBridge.getSnoozeMinutes());
                   },
@@ -100,7 +120,15 @@ class _InfoPageState extends State<InfoPage> {
                 ),
                 value: snapshot.data ?? false,
                 onChanged: (enabled) async {
-                  await AlarmBridge.setVolumeRamp(enabled);
+                  try {
+                    await AlarmBridge.setVolumeRamp(enabled);
+                  } catch (e, st) {
+                    // The switch keeps its stored value: a save that failed
+                    // must not read as saved.
+                    debugPrint('Saving the volume-ramp switch failed: $e\n$st');
+                    _toast("Couldn't save the setting. Try again.");
+                    return;
+                  }
                   if (!mounted) return;
                   setState(() => _volumeRamp = AlarmBridge.getVolumeRamp());
                 },

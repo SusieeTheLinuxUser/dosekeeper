@@ -22,6 +22,8 @@ void main() {
   var statusAtAck = <int, DoseStatus?>{}; // what the database held when acked
   var firedEvents = <Map<String, dynamic>>[];
   var firedAtWhenAck = <int, DateTime?>{};
+  var failCancel = false; // every cancelDose throws, as a refused platform call
+  var failCancelOnce = 0; // 1 = only the next cancelDose throws
 
   setUpAll(() async {
     sqfliteFfiInit();
@@ -42,6 +44,9 @@ void main() {
             armed[args['doseId'] as int] = (args['triggerAt'] as num).toInt();
             return true;
           case 'cancelDose':
+            if (failCancel || failCancelOnce-- == 1) {
+              throw PlatformException(code: 'cancel_failed');
+            }
             final id = args['doseId'] as int;
             armed.remove(id);
             cancelled.add(id);
@@ -76,6 +81,7 @@ void main() {
   });
 
   setUp(() async {
+    failCancelOnce = 0;
     armed = {};
     cancelled = [];
     scheduleCalls = 0;
@@ -83,6 +89,7 @@ void main() {
     statusAtAck = {};
     firedEvents = [];
     firedAtWhenAck = {};
+    failCancel = false;
     // DoseDatabase is a singleton; isolate tests by clearing its rows instead
     // of re-opening at a new path.
     final conn = await DoseDatabase.instance.database;
@@ -258,6 +265,31 @@ void main() {
         reason: 'a back-filled past dose is never armed');
   });
 
+  test('doses are materialised and armed across a year end', () async {
+    await addMed(); // 09:00 daily
+    // Days 0..3 from Dec 30 are Dec 30, 31, Jan 1, Jan 2: the day+offset
+    // arithmetic rolls over both the month and the year.
+    await scheduler.sync(now: DateTime(2026, 12, 30, 10, 0));
+
+    expect(
+      await pendingTimes(DateTime(2026, 12, 30), DateTime(2027, 1, 3)),
+      [DateTime(2026, 12, 30, 9, 0), DateTime(2026, 12, 31, 9, 0),
+          DateTime(2027, 1, 1, 9, 0), DateTime(2027, 1, 2, 9, 0)],
+    );
+    // Dec 30 09:00 was back-filled one hour into the past, so the three
+    // future days get the alarms.
+    for (final day in [
+      DateTime(2026, 12, 31),
+      DateTime(2027, 1, 1),
+      DateTime(2027, 1, 2),
+    ]) {
+      expect(armed.containsValue(ms(day.add(const Duration(hours: 9)))), isTrue,
+          reason: '${day.toIso8601String()} 09:00 must be armed');
+    }
+    expect(armed.containsValue(ms(DateTime(2026, 12, 30, 9, 0))), isFalse,
+        reason: 'a back-filled past dose is never armed');
+  });
+
   test('the leap day itself is materialised', () async {
     await addMed();
     // Days 0..3 from Feb 27 2028 (a leap year) are Feb 27, 28, 29, Mar 1.
@@ -302,6 +334,64 @@ void main() {
     expect(await pendingTimes(DateTime(2026, 11, 9), DateTime(2026, 11, 10)),
         [DateTime(2026, 11, 9, 16, 0)],
         reason: 'the 12h back-fill covers 16:00 (5h ago), not 08:00 (13h ago)');
+  });
+
+  test('editing days out of a med cancels their doses but keeps the kept day',
+      () async {
+    final medId = await addMed(); // 09:00 daily
+    await scheduler.sync(now: DateTime(2026, 11, 9, 8, 0)); // a Monday
+    final tuesday =
+        (await db.dosesBetween(DateTime(2026, 11, 10), DateTime(2026, 11, 11))).single;
+    expect(armed.containsKey(tuesday.id), isTrue, reason: 'precondition: Tuesday armed');
+
+    await db.upsertMedication(Medication(
+        id: medId,
+        name: 'Test med',
+        timesOfDay: [540],
+        daysOfWeek: {1})); // Mondays only
+    await scheduler.sync(now: DateTime(2026, 11, 9, 8, 30));
+
+    expect(cancelled, contains(tuesday.id), reason: 'Tuesday is no longer scheduled');
+    expect(await db.dose(tuesday.id!), isNull, reason: 'the unscheduled dose row is deleted');
+    expect(armed.keys, hasLength(1),
+        reason: 'only Monday Nov 9 stays armed -- none doubled, none left over');
+  });
+
+  test('duplicate and unsorted times never double a dose or its alarm', () async {
+    // Constructed unsorted with a duplicate -- the shape a hand-repaired backup
+    // row could arrive in. fromRow sorts and materialise is idempotent per
+    // instant, so the duplicate must collapse into one dose with one alarm.
+    await DoseDatabase.instance.upsertMedication(Medication(
+      name: 'Test med',
+      timesOfDay: const [600, 540, 540], // 10:00, 09:00, 09:00 again
+      daysOfWeek: Medication.everyDay,
+    ));
+    await scheduler.sync(now: DateTime(2026, 11, 9, 8, 0));
+
+    final day = await db.dosesBetween(DateTime(2026, 11, 10), DateTime(2026, 11, 11));
+    expect(day.map((d) => d.scheduledAt),
+        [DateTime(2026, 11, 10, 9, 0), DateTime(2026, 11, 10, 10, 0)],
+        reason: 'one dose per instant, in slot order, no 09:00 double');
+    expect(
+      armed.values.where((t) => t == ms(DateTime(2026, 11, 10, 9, 0))),
+      hasLength(1),
+      reason: 'one alarm for the duplicated 09:00 instant',
+    );
+  });
+
+  test('a midnight dose is armed the evening before, and 23:59 the same evening',
+      () async {
+    await addMed(timesOfDay: [0]); // 00:00
+    // Sunday evening: Monday 00:00 is 4h ahead and must already be armed, so
+    // the day rolling over cannot find it unarmed.
+    await scheduler.sync(now: DateTime(2026, 11, 8, 20, 0)); // Nov 8 is a Sunday
+    expect(armed.containsValue(ms(DateTime(2026, 11, 9, 0, 0))), isTrue,
+        reason: 'the midnight dose is armed before the day rolls over');
+
+    await addMed(timesOfDay: [1439]); // 23:59
+    await scheduler.sync(now: DateTime(2026, 11, 8, 20, 0));
+    expect(armed.containsValue(ms(DateTime(2026, 11, 8, 23, 59))), isTrue,
+        reason: 'a 23:59 dose the same evening is armed while still today');
   });
 
   test('editing a time out of a med cancels its armed alarm and deletes the dose',
@@ -372,6 +462,34 @@ void main() {
         reason: 'the backup dose history is kept');
   });
 
+  test('a backup with a medication but no dose records restores and arms it', () async {
+    // What a restore of a brand-new schedule looks like: nothing to replace, no
+    // history to keep, and one medication that must start alarming right away.
+    final backup = Backup(
+      exportedAt: DateTime(2026, 11, 9, 8, 0),
+      medications: const [
+        Medication(id: 1, name: 'Fresh', timesOfDay: [600], daysOfWeek: Medication.everyDay),
+      ],
+      doses: const [],
+    );
+    await scheduler.restore(backup, now: DateTime(2026, 11, 9, 8, 30));
+
+    expect((await db.medications()).single.name, 'Fresh');
+    expect(
+      (await db.allDoses()).map((d) => d.scheduledAt),
+      [
+        DateTime(2026, 11, 9, 10, 0),
+        DateTime(2026, 11, 10, 10, 0),
+        DateTime(2026, 11, 11, 10, 0),
+        DateTime(2026, 11, 12, 10, 0),
+      ],
+      reason: 'the schedule is materialised fresh from the restored medication -- '
+          'nothing half-restored, nothing left of the old data',
+    );
+    expect(armed.containsValue(ms(DateTime(2026, 11, 10, 10, 0))), isTrue,
+        reason: 'the restored schedule is armed even with no dose history');
+  });
+
   test('time-window queries are half-open: from inclusive, to exclusive', () async {
     final medId = await addMed();
     final id = await db.ensureDose(medId, DateTime(2026, 11, 9, 9, 0));
@@ -429,5 +547,71 @@ void main() {
     // not show up there either.
     expect(counts, {DateTime(now.year, now.month, now.day): (taken: 1, total: 1)},
         reason: 'a dose that has not come due yet must not be counted');
+  });
+
+  test('an orphan whose cancel fails keeps its row and never blocks other alarms',
+      () async {
+    final deletedId = await addMed();
+    await scheduler.sync(now: DateTime(2026, 11, 9, 8, 0));
+    await db.deleteMedication(deletedId);
+    final otherId = await addMed(timesOfDay: [1200]); // 20:00
+    failCancel = true;
+
+    await scheduler.sync(now: DateTime(2026, 11, 9, 8, 30));
+
+    final other = (await db.upcomingPendingDoses(
+            DateTime(2026, 11, 9, 8, 30), DateTime(2026, 11, 12, 8, 30)))
+        .where((d) => d.medicationId == otherId);
+    expect(other, isNotEmpty);
+    for (final d in other) {
+      expect(armed.containsKey(d.id), isTrue,
+          reason: 'the other medication must still be armed');
+    }
+    final orphans = (await db.upcomingPendingDoses(
+            DateTime(2026, 11, 9, 8, 30), DateTime(2026, 11, 12, 8, 30)))
+        .where((d) => d.medicationId == deletedId);
+    expect(orphans, isNotEmpty,
+        reason: 'a dose whose cancel failed keeps its row for the next sync');
+  });
+
+  test('an edited-out dose whose cancel fails is reported and never re-armed', () async {
+    final medId = await addMed(timesOfDay: [540, 600]);
+    await scheduler.sync(now: DateTime(2026, 11, 9, 8, 0));
+    await db.upsertMedication(Medication(
+        id: medId, name: 'Test med', timesOfDay: [540], daysOfWeek: Medication.everyDay));
+    failCancel = true;
+    armed = {}; // record only what this sync arms
+
+    await scheduler.sync(now: DateTime(2026, 11, 9, 8, 30));
+
+    final tens = (await db.upcomingPendingDoses(
+            DateTime(2026, 11, 9, 8, 30), DateTime(2026, 11, 12, 8, 30)))
+        .where((d) => d.scheduledAt.hour == 10);
+    expect(tens, isNotEmpty, reason: 'rows kept for the next sync to retry');
+    for (final d in tens) {
+      expect(armed.containsKey(d.id), isFalse, reason: 'off the schedule, not re-armed');
+    }
+    expect(armed.containsValue(ms(DateTime(2026, 11, 10, 9, 0))), isTrue);
+    expect(scheduler.uncancelledOrphans, tens.length);
+
+    failCancel = false;
+    await scheduler.sync(now: DateTime(2026, 11, 9, 8, 31));
+    expect(scheduler.uncancelledOrphans, 0);
+  });
+
+  test('cancelling a medication\'s alarms tries every dose, then reports the failure', () async {
+    final medId = await addMed();
+    final now = DateTime(2026, 11, 9, 12, 0);
+    // Two snoozed doses past their time and one ahead: all must be cancelled.
+    final ids = [
+      for (final at in [DateTime(2026, 11, 9, 9), DateTime(2026, 11, 8, 13), DateTime(2026, 11, 10, 9)])
+        (await db.ensureDose(medId, at))!,
+    ];
+    failCancelOnce = 1;
+
+    await expectLater(scheduler.cancelFutureAlarmsFor(medId, now: now),
+        throwsA(isA<PlatformException>()));
+    expect(cancelled, hasLength(ids.length - 1),
+        reason: 'one refused cancel must not stop the rest');
   });
 }

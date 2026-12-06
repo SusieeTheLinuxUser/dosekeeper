@@ -13,6 +13,9 @@ class MedicationEditPage extends StatefulWidget {
 
 class _MedicationEditPageState extends State<MedicationEditPage> {
   final _formKey = GlobalKey<FormState>();
+  // While a save is in flight. Save is disabled so a second tap can't write
+  // the medication twice; the catch below always clears it again.
+  bool _saving = false;
   late final TextEditingController _name =
       TextEditingController(text: widget.existing?.name ?? '');
   late final TextEditingController _dosage =
@@ -33,6 +36,7 @@ class _MedicationEditPageState extends State<MedicationEditPage> {
   }
 
   Future<void> _addTime() async {
+    if (_saving) return;
     final picked = await showTimePicker(
       context: context,
       initialTime: const TimeOfDay(hour: 9, minute: 0),
@@ -68,7 +72,23 @@ class _MedicationEditPageState extends State<MedicationEditPage> {
       timesOfDay: _times,
       daysOfWeek: _days,
     );
-    await DoseDatabase.instance.upsertMedication(med);
+    setState(() => _saving = true);
+    try {
+      await DoseDatabase.instance.upsertMedication(med);
+    } catch (e, st) {
+      // One throw (e.g. sqflite: disk full) used to do -- nothing: the editor
+      // stayed open, silently, as if the tap was lost. The write is a single
+      // statement, so a throw means nothing was saved. Keep the editor open
+      // with everything entered, say so, and leave Save usable for a retry.
+      debugPrint('Saving the medication failed: $e\n$st');
+      if (!mounted) return;
+      setState(() => _saving = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+            content: Text("Couldn't save. Nothing was changed. Try again.")),
+      );
+      return;
+    }
     if (mounted) Navigator.of(context).pop(true);
   }
 
@@ -84,12 +104,14 @@ class _MedicationEditPageState extends State<MedicationEditPage> {
         actions: [
           IconButton(
             tooltip: 'Save medication',
-            onPressed: _save,
+            onPressed: _saving ? null : _save,
             icon: const Icon(Icons.check),
           ),
         ],
       ),
-      body: Form(
+      // No edits (or an open time picker) while a save is in flight: a successful save pops
+      // the top route, which must be this editor.
+      body: AbsorbPointer(absorbing: _saving, child: Form(
         key: _formKey,
         child: ListView(
           padding: const EdgeInsets.all(20),
@@ -172,7 +194,7 @@ class _MedicationEditPageState extends State<MedicationEditPage> {
             ),
           ],
         ),
-      ),
+      )),
     );
   }
 }
