@@ -263,6 +263,27 @@ class DoseDatabase {
     return rows.map(PrnLog.fromRow).toList();
   }
 
+  /// Medications (deleted included), all doses and all PRN logs read in ONE
+  /// transaction, so a backup snapshot is one consistent state: a PRN log written
+  /// while the snapshot runs can never end up referencing a medication the same
+  /// snapshot didn't read (which encode/decode would reject, failing the backup).
+  Future<({List<Medication> medications, List<Dose> doses, List<PrnLog> prnLogs})>
+      consistentSnapshot() async {
+    final db = await database;
+    return db.transaction((txn) async {
+      final meds = (await txn.query('medications', orderBy: 'name COLLATE NOCASE'))
+          .map(Medication.fromRow)
+          .toList();
+      final doses = (await txn.query('doses', orderBy: 'scheduled_at'))
+          .map(Dose.fromRow)
+          .toList();
+      final logs = (await txn.query('prn_logs', orderBy: 'taken_at DESC'))
+          .map(PrnLog.fromRow)
+          .toList();
+      return (medications: meds, doses: doses, prnLogs: logs);
+    });
+  }
+
   /// Replaces all medications, doses and PRN logs with [meds], [doses] and
   /// [prnLogs], atomically: either the restore lands completely or the old data
   /// is left exactly as it was.

@@ -23,6 +23,11 @@ class TodayPageState extends State<TodayPage> {
   // Active as-needed medications with their logs (newest first), for the
   // "As needed" section: the "Took one" buttons and their usage subtitles.
   List<({Medication med, List<PrnLog> logs})> _prn = [];
+  // Medications with a "Took one" tap still in flight. A second tap in that
+  // window must not run its limit check against the stale log list (it could
+  // log past a limit without the warning), so the button is disabled until
+  // the in-flight log has landed.
+  final Set<int> _prnBusy = {};
   bool _loading = true;
   // Why the last refresh failed, or null if it worked (or hasn't run). A failed
   // load must not spin forever, and must not claim the doses are gone.
@@ -149,66 +154,92 @@ class TodayPageState extends State<TodayPage> {
   /// anyway" logs, Cancel doesn't. The limits are the user's own settings, not
   /// medical advice. A successful log gets a snackbar with Undo for a few seconds.
   Future<void> _takePrn(Medication med, List<PrnLog> logs) async {
-    final now = DateTime.now();
-    final takenAts = [for (final l in logs) l.takenAt];
-    final warning = PrnLimits.warningFor(med, takenAts, now);
-    if (warning != null) {
-      final logAnyway = await showDialog<bool>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: const Text('Safety limit'),
-          content: Text('$warning Log anyway?'),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('Log anyway'),
-            ),
-          ],
-        ),
-      );
-      if (logAnyway != true) return;
-    }
-    final int logId;
+    final medId = med.id;
+    if (medId == null || !_prnBusy.add(medId)) return; // a log for this med is in flight
+    // Rebuild so the button disables while the log is in flight.
+    if (mounted) setState(() {});
     try {
-      logId = await widget.scheduler.logAsNeeded(med.id!, at: now);
-    } catch (e, st) {
-      // A tap that silently does nothing reads as a logged dose, and this is a
-      // medication log -- say plainly that it didn't happen.
-      debugPrint('Logging the as-needed dose failed: $e\n$st');
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text("Couldn't log the dose. Try again.")),
+      final now = DateTime.now();
+      // Re-read the stored logs rather than trusting the tile's list: a dose
+      // logged in this session counts too, even if the reload after it hasn't
+      // finished (or failed and kept the old list). The limit check must see
+      // every stored dose.
+      final stored = await _db.prnLogsForMedication(medId);
+      if (!mounted) return;
+      final takenAts = [for (final l in stored) l.takenAt];
+      final warning = PrnLimits.warningFor(med, takenAts, now);
+      if (warning != null) {
+        final logAnyway = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('Safety limit'),
+            content: Text('$warning Log anyway?'),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('Cancel'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('Log anyway'),
+              ),
+            ],
+          ),
         );
+        if (logAnyway != true) return;
+      }
+      final int logId;
+      try {
+        logId = await widget.scheduler.logAsNeeded(medId, at: now);
+      } catch (e, st) {
+        // A tap that silently does nothing reads as a logged dose, and this is a
+        // medication log -- say plainly that it didn't happen.
+        debugPrint('Logging the as-needed dose failed: $e\n$st');
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text("Couldn't log the dose. Try again.")),
+          );
+        }
+        return;
+      }
+      await refresh(); // the subtitle shows the state that is actually stored
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text('Logged ${med.name} at ${DateFormat('HH:mm').format(now)}'),
+        duration: const Duration(seconds: 4),
+        action: SnackBarAction(
+          label: 'Undo',
+          onPressed: () => _undoPrnLog(logId),
+        ),
+      ));
+    } finally {
+      _prnBusy.remove(medId);
+      // Rebuild so the button re-enables once the log has landed (or failed).
+      if (mounted) setState(() {});
+    }
+  }
+
+  /// Removes a just-logged PRN dose. If the delete fails, the snackbar offers a
+  /// Retry that runs the same deletion again -- the Undo action has been
+  /// consumed by then, and without a retry the mistaken log would have no
+  /// correction path left.
+  Future<void> _undoPrnLog(int logId) async {
+    try {
+      await widget.scheduler.undoPrnLog(logId);
+    } catch (e, st) {
+      debugPrint('Undoing the as-needed log failed: $e\n$st');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: const Text("Couldn't undo. Try again."),
+          action: SnackBarAction(
+            label: 'Retry',
+            onPressed: () => _undoPrnLog(logId),
+          ),
+        ));
       }
       return;
     }
-    await refresh(); // the subtitle shows the state that is actually stored
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-      content: Text('Logged ${med.name} at ${DateFormat('HH:mm').format(now)}'),
-      duration: const Duration(seconds: 4),
-      action: SnackBarAction(
-        label: 'Undo',
-        onPressed: () async {
-          try {
-            await widget.scheduler.undoPrnLog(logId);
-          } catch (e, st) {
-            debugPrint('Undoing the as-needed log failed: $e\n$st');
-            if (mounted) {
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(content: Text("Couldn't undo. Try again.")),
-              );
-            }
-            return;
-          }
-          await refresh();
-        },
-      ),
-    ));
+    await refresh();
   }
 
   Future<void> _openBackups() async {
@@ -365,6 +396,7 @@ class TodayPageState extends State<TodayPage> {
                 med: item.med,
                 logs: item.logs,
                 now: now,
+                busy: item.med.id != null && _prnBusy.contains(item.med.id!),
                 onTookOne: () => _takePrn(item.med, item.logs),
               ),
           ],
@@ -381,12 +413,14 @@ class _PrnTile extends StatelessWidget {
     required this.med,
     required this.logs,
     required this.now,
+    required this.busy,
     required this.onTookOne,
   });
 
   final Medication med;
   final List<PrnLog> logs;
   final DateTime now;
+  final bool busy;
   final VoidCallback onTookOne;
 
   @override
@@ -400,8 +434,10 @@ class _PrnTile extends StatelessWidget {
           [for (final l in logs) l.takenAt],
           now,
         )),
+        // Disabled while a log for this medication is in flight, so a fast
+        // second tap can't run its limit check against the stale log list.
         trailing: FilledButton(
-          onPressed: onTookOne,
+          onPressed: busy ? null : onTookOne,
           child: const Text('Took one'),
         ),
       ),

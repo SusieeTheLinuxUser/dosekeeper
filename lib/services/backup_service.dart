@@ -27,12 +27,19 @@ class BackupService {
   /// none, for the same reason an alarm that quietly doesn't ring is.
   String? lastError;
 
-  Future<Backup> snapshot({DateTime? now}) async => Backup(
-        exportedAt: now ?? DateTime.now(),
-        medications: await _db.medications(includeDeleted: true),
-        doses: await _db.allDoses(),
-        prnLogs: await _db.allPrnLogs(),
-      );
+  /// One consistent read of everything (see [DoseDatabase.consistentSnapshot]):
+  /// a PRN log saved while the snapshot runs must not reference a medication
+  /// this snapshot missed -- encode/decode would reject the file and the backup
+  /// would fail.
+  Future<Backup> snapshot({DateTime? now}) async {
+    final snap = await _db.consistentSnapshot();
+    return Backup(
+      exportedAt: now ?? DateTime.now(),
+      medications: snap.medications,
+      doses: snap.doses,
+      prnLogs: snap.prnLogs,
+    );
+  }
 
   /// Writes today's backup file and prunes old ones. Returns the folder status
   /// afterwards; does nothing if no folder is chosen.

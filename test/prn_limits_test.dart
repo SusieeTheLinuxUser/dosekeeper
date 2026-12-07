@@ -202,6 +202,22 @@ void main() {
     });
   });
 
+  group('copyWith sentinel', () {
+    test('an omitted limit keeps the stored value, an explicit null clears it', () {
+      final med = prn(minGapMinutes: 240, maxPer24h: 3);
+      final kept = med.copyWith(name: 'Renamed');
+      expect(kept.minGapMinutes, 240);
+      expect(kept.maxDosesPer24h, 3);
+
+      // The editor passes null when the user clears a field: that must clear
+      // the stored limit, not keep it.
+      final cleared = med.copyWith(minGapMinutes: null, maxDosesPer24h: null);
+      expect(cleared.minGapMinutes, isNull);
+      expect(cleared.maxDosesPer24h, isNull);
+      expect(cleared.name, 'Pain relief');
+    });
+  });
+
   group('usage summary', () {
     test('never taken', () {
       expect(PrnLimits.usageSummary(const [], now), 'never taken');

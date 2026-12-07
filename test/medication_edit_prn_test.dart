@@ -124,6 +124,52 @@ void main() {
     expect(med.maxDosesPer24h, isNull);
   });
 
+  testWidgets('clearing the limit fields on an existing PRN med saves no limit',
+      (tester) async {
+    final id = await run(
+        tester,
+        () => DoseDatabase.instance.upsertMedication(Medication(
+              name: 'Pain relief',
+              timesOfDay: [],
+              daysOfWeek: {},
+              asNeeded: true,
+              minGapMinutes: 240,
+              maxDosesPer24h: 3,
+            )));
+    await openEditor(
+        tester,
+        existing:
+            (await run(tester, () => DoseDatabase.instance.medications())).single);
+    // The fields arrive prefilled; clear both.
+    await tester.enterText(limitField(tester, 'Minimum hours'), '');
+    await tester.enterText(limitField(tester, 'Maximum doses'), '');
+    await tester.tap(find.byIcon(Icons.check));
+    await waitFor(tester, find.text('open editor'));
+
+    final med = (await run(tester, () => DoseDatabase.instance.medications()))
+        .singleWhere((m) => m.id == id);
+    expect(med.minGapMinutes, isNull,
+        reason: 'clearing the field must clear the stored limit, not keep it');
+    expect(med.maxDosesPer24h, isNull);
+  });
+
+  testWidgets('a NaN minimum gap is rejected with a message, nothing saved',
+      (tester) async {
+    await openEditor(tester);
+    await tester.tap(find.text('As needed (PRN)'));
+    await tester.pump();
+    await tester.enterText(find.byType(TextFormField).first, 'Pain relief');
+    // double.tryParse('NaN') is NaN, which fails both range comparisons -- it
+    // must be rejected before (NaN * 60).round() throws.
+    await tester.enterText(limitField(tester, 'Minimum hours'), 'NaN');
+    await tester.tap(find.byIcon(Icons.check));
+    await tester.pump();
+
+    expect(find.textContaining('Minimum gap must be'), findsOneWidget);
+    expect(await run(tester, () => DoseDatabase.instance.medications()), isEmpty,
+        reason: 'an invalid limit must not be saved');
+  });
+
   testWidgets('editing a scheduled med to as-needed clears its schedule', (tester) async {
     final id = await run(tester, () => DoseDatabase.instance.upsertMedication(const Medication(
       name: 'Was scheduled',

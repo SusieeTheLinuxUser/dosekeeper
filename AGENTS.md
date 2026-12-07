@@ -609,17 +609,19 @@ the user's phone. `master` is branch-protected — see "Git workflow" below.
 - **"As-needed" (PRN) medications** (DB v4, backup format 2) — a medication can be
   as-needed instead of scheduled: the editor's "As needed (PRN)" toggle clears its
   times/days, and optional safety limits (minimum hours between doses, max doses per
-  24h; empty = no limit) can be set. PRN meds are never materialised as doses
+  24h; empty = no limit) can be set. PRN meds create no new scheduled doses
   (`DoseScheduler._materialiseDoses` skips them, `Medication.coversSlot` is false for
-  them, so pending doses of a med switched to PRN are reconciled away), never armed,
-  and never missed/notified/graded — they have no `doses` rows at all. The Today
+  them, so pending doses of a med switched to PRN are reconciled away; historical
+  dose rows from before the switch stay, as honest history), and they are never
+  armed or missed/notified/graded. The Today
   screen has an "As needed" section with a "Took one" button per med showing "last
   taken 3h ago · 2 in last 24h"; if a limit would be exceeded a warning dialog asks
   first ("Last dose was 1h ago, the minimum gap is 4h. Log anyway?") — a warning only,
   never a block, and not medical advice. Logging stores a row in the new `prn_logs`
   table (`id`, `medication_id`, `taken_at` epoch ms) with the exact time, with an
-  Undo snackbar for a few seconds; wrong entries can be deleted later from the
-  History page. The limit maths live in `PrnLimits` (pure, unit-tested). Schema v4
+  Undo snackbar for a few seconds -- the only removal path in this PR; deleting a
+  wrong entry later from the History page comes with the History view (next PR).
+  The limit maths live in `PrnLimits` (pure, unit-tested). Schema v4
   is additive only: `medications.as_needed` (default 0), `medications.min_gap_minutes`,
   `medications.max_per_24h` (both nullable), and the `prn_logs` table — migration
   tested from a planted v3 database (`test/migration_from_v3_test.dart`). Backups:

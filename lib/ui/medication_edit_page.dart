@@ -69,7 +69,9 @@ class _MedicationEditPageState extends State<MedicationEditPage> {
       final gapText = _minGapHours.text.trim();
       if (gapText.isNotEmpty) {
         final hours = double.tryParse(gapText);
-        if (hours == null || hours <= 0 || hours > 168) {
+        // NaN parses fine but fails both range comparisons, and NaN.round()
+        // would then throw uncaught -- reject non-finite values explicitly.
+        if (hours == null || !hours.isFinite || hours <= 0 || hours > 168) {
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(
                 content: Text('Minimum gap must be between 0 and 168 hours')),

@@ -75,6 +75,12 @@ class Medication {
   static String formatTime(int minutes) =>
       DateFormat('HH:mm').format(DateTime(2000, 1, 1, 0, minutes));
 
+  /// Sentinel for [copyWith]: an omitted nullable argument keeps the current
+  /// value, an explicit null clears it. The PRN limits are nullable, and the
+  /// editor must be able to clear a stored limit back to "no limit" -- with a
+  /// plain `?? this.x` fallback, passing null would keep the old limit.
+  static const _unset = Object();
+
   Medication copyWith({
     int? id,
     String? name,
@@ -85,8 +91,8 @@ class Medication {
     String? notes,
     bool? deleted,
     bool? asNeeded,
-    int? minGapMinutes,
-    int? maxDosesPer24h,
+    Object? minGapMinutes = _unset,
+    Object? maxDosesPer24h = _unset,
   }) =>
       Medication(
         id: id ?? this.id,
@@ -98,8 +104,12 @@ class Medication {
         notes: notes ?? this.notes,
         deleted: deleted ?? this.deleted,
         asNeeded: asNeeded ?? this.asNeeded,
-        minGapMinutes: minGapMinutes ?? this.minGapMinutes,
-        maxDosesPer24h: maxDosesPer24h ?? this.maxDosesPer24h,
+        minGapMinutes: minGapMinutes == _unset
+            ? this.minGapMinutes
+            : minGapMinutes as int?,
+        maxDosesPer24h: maxDosesPer24h == _unset
+            ? this.maxDosesPer24h
+            : maxDosesPer24h as int?,
       );
 
   Map<String, Object?> toRow() => {
