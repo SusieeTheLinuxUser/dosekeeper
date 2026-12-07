@@ -153,6 +153,21 @@ void main() {
     expect(med.maxDosesPer24h, isNull);
   });
 
+  testWidgets('a minimum gap that rounds to zero minutes is rejected', (tester) async {
+    await openEditor(tester);
+    await tester.tap(find.text('As needed (PRN)'));
+    await tester.pump();
+    await tester.enterText(find.byType(TextFormField).first, 'Pain relief');
+    // 0.001h passes the 0..168 range check but rounds to 0 minutes.
+    await tester.enterText(limitField(tester, 'Minimum hours'), '0.001');
+    await tester.tap(find.byIcon(Icons.check));
+    await tester.pump();
+
+    expect(find.textContaining('at least 1 minute'), findsOneWidget);
+    expect(await run(tester, () => DoseDatabase.instance.medications()), isEmpty,
+        reason: 'a zero-minute limit must not be stored');
+  });
+
   testWidgets('a NaN minimum gap is rejected with a message, nothing saved',
       (tester) async {
     await openEditor(tester);

@@ -79,6 +79,16 @@ class _MedicationEditPageState extends State<MedicationEditPage> {
           return;
         }
         minGapMinutes = (hours * 60).round();
+        // 0.001h passes the range check but rounds to 0 minutes, which would be
+        // stored as a "limit" that never warns (and then rejected on reopening
+        // the editor). The supported precision is whole minutes.
+        if (minGapMinutes < 1) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+                content: Text('Minimum gap must be at least 1 minute')),
+          );
+          return;
+        }
       }
       final maxText = _maxPer24h.text.trim();
       if (maxText.isNotEmpty) {

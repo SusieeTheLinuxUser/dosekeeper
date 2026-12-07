@@ -52,7 +52,7 @@ class DoseScheduler {
     await _updateOutstandingNotification(start);
   }
 
-  /// Cancels and deletes future pending doses that no longer match any medication's
+  /// Cancels and deletes pending doses that no longer match any medication's
   /// *current* schedule -- e.g. a time that was removed from a medication after doses
   /// for it were already materialised. Without this, editing a medication's schedule
   /// down to fewer times/days leaves the old doses (and their real, armed alarms)
@@ -61,11 +61,23 @@ class DoseScheduler {
   /// on schedule regardless. Checked against *all* medications, not just active ones,
   /// so a dose isn't wrongly treated as an orphan just because its medication was
   /// fetched in a different query.
+  ///
+  /// Future pending doses are reconciled as before. Overdue pending doses are
+  /// reconciled only when their medication is now as-needed: such a row must not
+  /// stay pending forever -- it would count as missed, notify, and drag the
+  /// adherence grid, for a medication that by definition has nothing to miss.
+  /// Overdue rows of scheduled/deleted medications keep the old behavior (they are
+  /// left alone). Already-actioned (taken/skipped) rows are never touched anywhere:
+  /// they are the honest record of what really happened.
   Future<void> _reconcileOrphanedDoses(DateTime now) async {
     var failed = 0;
     final allMeds = {for (final m in await _db.medications()) m.id: m};
-    final upcoming = await _db.upcomingPendingDoses(now, now.add(horizon));
-    for (final dose in upcoming) {
+    final pending = [
+      ...await _db.upcomingPendingDoses(now, now.add(horizon)),
+      ...(await _db.pendingDosesBefore(now))
+          .where((d) => allMeds[d.medicationId]?.asNeeded == true),
+    ];
+    for (final dose in pending) {
       final med = allMeds[dose.medicationId];
       if (dose.id == null) continue;
       if (med == null || !med.coversSlot(dose.scheduledAt)) {
@@ -124,10 +136,13 @@ class DoseScheduler {
   Future<void> _updateOutstandingNotification(DateTime now) async {
     // Deleted meds are left out: their missed doses stay in the history, but the
     // Today screen hides them, so a notification about them could never be cleared.
+    // As-needed meds are left out too: they have no schedule, so nothing of theirs
+    // can be missed (their pending rows are reconciled away on every sync).
     final meds = {for (final m in await _db.medications()) m.id: m};
     final overdue = undiscardedMissed(
       (await _db.pendingDosesBefore(now))
-          .where((d) => meds.containsKey(d.medicationId))
+          .where((d) =>
+              meds.containsKey(d.medicationId) && !meds[d.medicationId]!.asNeeded)
           .toList(),
       now,
       await AlarmBridge.outstandingDismissedThrough(),

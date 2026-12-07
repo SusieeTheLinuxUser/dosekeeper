@@ -89,9 +89,9 @@ void main() {
     expect(await db.pendingDosesBefore(monday.add(const Duration(days: 4))), isEmpty);
   });
 
-  test('switching a scheduled medication to as-needed reconciles its pending doses away',
+  test('switching a scheduled medication to as-needed reconciles all its pending doses away',
       () async {
-    await db.upsertMedication(const Medication(
+    final medId = await db.upsertMedication(const Medication(
       name: 'Was scheduled',
       timesOfDay: [540],
       daysOfWeek: Medication.everyDay,
@@ -100,6 +100,12 @@ void main() {
     final before = await db.upcomingPendingDoses(monday, monday.add(DoseScheduler.horizon));
     expect(before, isNotEmpty, reason: 'scheduled med must have pending doses first');
     expect(armed, isNotEmpty);
+    // A dose whose time already passed but is still pending (not yet actioned):
+    // converting to PRN must clean this one up too, or it would sit as "missed"
+    // forever and could raise the missed-dose notification for a PRN med.
+    final overdueId = (await db.ensureDose(
+        medId, DateTime(2026, 10, 30, 9, 0)))!; // long past the fake now
+    expect(await db.dose(overdueId), isNotNull);
 
     // Now edit it to as-needed (the editor clears times/days) and sync again.
     final med = (await db.medications()).single;
@@ -112,10 +118,17 @@ void main() {
 
     final after = await db.upcomingPendingDoses(monday, monday.add(DoseScheduler.horizon));
     expect(after, isEmpty,
-        reason: 'pending doses of a now-as-needed med are orphans and must be deleted');
-    expect(cancelled, containsAll(before.map((d) => d.id)),
+        reason: 'future pending doses of a now-as-needed med are orphans and must be deleted');
+    expect(await db.dose(overdueId), isNull,
+        reason: 'an overdue pending dose of a now-as-needed med must be reconciled too, '
+            'not left to count as missed');
+    expect(cancelled, containsAll([...before.map((d) => d.id), overdueId]),
         reason: 'their alarms must be cancelled, not left ringing');
     expect(armed, isEmpty);
+    // And the missed-dose notification path has nothing for this med: no pending
+    // rows at all remain.
+    final remaining = await db.pendingDosesBefore(DateTime(2027));
+    expect(remaining.where((d) => d.medicationId == medId), isEmpty);
   });
 
   test('a scheduled medication next to a PRN one still gets its doses and alarms',

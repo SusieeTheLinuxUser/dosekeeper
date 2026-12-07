@@ -59,6 +59,9 @@ class DoseDatabase {
         await db.execute(
           'CREATE INDEX idx_prn_logs_taken ON prn_logs (taken_at)',
         );
+        await db.execute(
+          'CREATE INDEX idx_prn_logs_med_taken ON prn_logs (medication_id, taken_at)',
+        );
       },
       onUpgrade: (db, oldVersion, newVersion) async {
         // v1 -> v2: fired_at records when an alarm actually rang, independent of what
@@ -98,6 +101,9 @@ class DoseDatabase {
           ''');
           await db.execute(
             'CREATE INDEX idx_prn_logs_taken ON prn_logs (taken_at)',
+          );
+          await db.execute(
+            'CREATE INDEX idx_prn_logs_med_taken ON prn_logs (medication_id, taken_at)',
           );
         }
       },

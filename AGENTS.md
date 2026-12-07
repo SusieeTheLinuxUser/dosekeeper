@@ -611,9 +611,11 @@ the user's phone. `master` is branch-protected — see "Git workflow" below.
   times/days, and optional safety limits (minimum hours between doses, max doses per
   24h; empty = no limit) can be set. PRN meds create no new scheduled doses
   (`DoseScheduler._materialiseDoses` skips them, `Medication.coversSlot` is false for
-  them, so pending doses of a med switched to PRN are reconciled away; historical
-  dose rows from before the switch stay, as honest history), and they are never
-  armed or missed/notified/graded. The Today
+  them), and their pending dose rows — future AND overdue — are reconciled away on
+  every sync, so nothing of theirs can be missed, notify, or drag the grid (the
+  outstanding-notification pass also filters PRN meds explicitly). Actioned
+  (taken/skipped) history rows from before a switch stay and still count in the
+  adherence grid. The Today
   screen has an "As needed" section with a "Took one" button per med showing "last
   taken 3h ago · 2 in last 24h"; if a limit would be exceeded a warning dialog asks
   first ("Last dose was 1h ago, the minimum gap is 4h. Log anyway?") — a warning only,

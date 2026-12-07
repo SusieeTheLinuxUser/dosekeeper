@@ -273,8 +273,14 @@ class PrnLimits {
     if (gapMinutes != null && takenAts.isNotEmpty) {
       final last = takenAts.reduce((a, b) => a.isAfter(b) ? a : b);
       final sinceLast = now.difference(last);
+      // A clock that moved back (or a restored timestamp ahead of the current
+      // clock) gives a negative elapsed time; it still counts as "just taken",
+      // so clamp for the comparison and say so in the wording.
       if (sinceLast < Duration(minutes: gapMinutes)) {
-        parts.add('Last dose was ${formatDuration(sinceLast)} ago, '
+        final elapsed = sinceLast.isNegative
+            ? 'just now (clock moved back?)'
+            : '${formatDuration(sinceLast)} ago';
+        parts.add('Last dose was $elapsed, '
             'the minimum gap is ${formatDuration(Duration(minutes: gapMinutes))}');
       }
     }
@@ -295,10 +301,16 @@ class PrnLimits {
   static String usageSummary(List<DateTime> takenAts, DateTime now) {
     if (takenAts.isEmpty) return 'never taken';
     final last = takenAts.reduce((a, b) => a.isAfter(b) ? a : b);
+    final elapsed = now.difference(last);
     final windowStart = now.subtract(const Duration(hours: 24));
     final inWindow = takenAts.where((t) => !t.isBefore(windowStart)).length;
-    return 'last taken ${formatDuration(now.difference(last))} ago · '
-        '$inWindow in last 24h';
+    // A stored timestamp later than the current clock (clock moved back since
+    // logging, or a restored backup) would format as "-60m ago" -- say what
+    // actually happened instead.
+    final lastText = elapsed.isNegative
+        ? '${DateFormat('HH:mm').format(last)} (clock moved back?)'
+        : '${formatDuration(elapsed)} ago';
+    return 'last taken $lastText · $inWindow in last 24h';
   }
 
   /// Compact "3h" / "45m" / "1h 30m", matching how the Today screen talks about gaps.

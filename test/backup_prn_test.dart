@@ -177,6 +177,42 @@ void main() {
       expect(() => Backup.decode(jsonEncode(json)), throwsFormatException);
     });
 
+    test('preserves PRN log milliseconds through a round-trip', () {
+      final withMillis = Backup(
+        exportedAt: DateTime(2026, 9, 24, 22, 10),
+        medications: [prnMed],
+        doses: const [],
+        prnLogs: [
+          PrnLog(medicationId: 9, takenAt: DateTime(2026, 9, 24, 10, 0, 0, 900)),
+        ],
+      );
+
+      final restored = Backup.decode(withMillis.encode());
+
+      expect(restored.prnLogs.single.takenAt.millisecondsSinceEpoch,
+          DateTime(2026, 9, 24, 10, 0, 0, 900).millisecondsSinceEpoch,
+          reason: 'epoch milliseconds must survive encode -> decode exactly; '
+              'whole-second serialization would shift the log by 900 ms');
+      expect(restored.encode(), withMillis.encode());
+    });
+
+    test('rejects out-of-range or fractional limits in a backup file', () {
+      for (final bad in [-60, 0, 168 * 60 + 1]) {
+        final json = jsonDecode(sample().encode()) as Map<String, dynamic>;
+        (json['medications'] as List<dynamic>)
+            .singleWhere((m) => m['asNeeded'] == true)['minGapMinutes'] = bad;
+        expect(() => Backup.decode(jsonEncode(json)), throwsFormatException,
+            reason: 'minGapMinutes $bad bypasses the editor validation and must be rejected');
+      }
+      for (final bad in [2.9, 0, -1, 100]) {
+        final json = jsonDecode(sample().encode()) as Map<String, dynamic>;
+        (json['medications'] as List<dynamic>)
+            .singleWhere((m) => m['asNeeded'] == true)['maxPer24h'] = bad;
+        expect(() => Backup.decode(jsonEncode(json)), throwsFormatException,
+            reason: 'maxPer24h $bad must be rejected, not silently truncated');
+      }
+    });
+
     test('isEmpty counts prnLogs too', () {
       expect(
         Backup(

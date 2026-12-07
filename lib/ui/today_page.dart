@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
@@ -158,6 +160,8 @@ class TodayPageState extends State<TodayPage> {
     if (medId == null || !_prnBusy.add(medId)) return; // a log for this med is in flight
     // Rebuild so the button disables while the log is in flight.
     if (mounted) setState(() {});
+    int? logId;
+    DateTime? at;
     try {
       final now = DateTime.now();
       // Re-read the stored logs rather than trusting the tile's list: a dose
@@ -200,9 +204,9 @@ class TodayPageState extends State<TodayPage> {
         );
         if (logAnyway != true) return;
       }
-      final int logId;
       try {
         logId = await widget.scheduler.logAsNeeded(medId, at: now);
+        at = now;
       } catch (e, st) {
         // A tap that silently does nothing reads as a logged dose, and this is a
         // medication log -- say plainly that it didn't happen.
@@ -214,21 +218,29 @@ class TodayPageState extends State<TodayPage> {
         }
         return;
       }
-      await refresh(); // the subtitle shows the state that is actually stored
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-        content: Text('Logged ${med.name} at ${DateFormat('HH:mm').format(now)}'),
-        duration: const Duration(seconds: 4),
-        action: SnackBarAction(
-          label: 'Undo',
-          onPressed: () => _undoPrnLog(logId),
-        ),
-      ));
     } finally {
+      // Release the busy guard as soon as the insert has landed (or failed), so a
+      // slow refresh (it includes the automatic backup) can't keep the button
+      // disabled or delay the confirmation.
       _prnBusy.remove(medId);
-      // Rebuild so the button re-enables once the log has landed (or failed).
       if (mounted) setState(() {});
     }
+    if (!mounted) return;
+    // Confirmation + Undo right after the local insert succeeds -- not after the
+    // refresh, which waits on the backup folder and can be slow. (logId/at are
+    // set on every path that reaches here; the early returns above exit.)
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: Text('Logged ${med.name} at ${DateFormat('HH:mm').format(at)}'),
+      duration: const Duration(seconds: 4),
+      action: SnackBarAction(
+        label: 'Undo',
+        onPressed: () => _undoPrnLog(logId!),
+      ),
+    ));
+    // Refresh in the background: the subtitle then shows the stored state, but
+    // the confirmation above must not wait on it (the refresh includes the
+    // automatic backup, which can be slow).
+    unawaited(refresh());
   }
 
   /// Removes a just-logged PRN dose. If the delete fails, the snackbar offers a

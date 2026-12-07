@@ -191,10 +191,21 @@ class Backup {
       // `?? false` so backup files from before the flag existed still load.
       deleted: m['deleted'] as bool? ?? false,
       asNeeded: asNeeded,
-      // Null = no limit; absent in format-1 files.
-      minGapMinutes: (m['minGapMinutes'] as num?)?.toInt(),
-      maxDosesPer24h: (m['maxPer24h'] as num?)?.toInt(),
+      // Null/absent = no limit (format-1 files). Present values must be whole
+      // numbers in the editor's range: a hand-edited file with minGapMinutes -60
+      // or maxPer24h 2.9 would otherwise become a persistent "limit" that never
+      // warns (or truncates), bypassing the editor's validation.
+      minGapMinutes: _decodeLimit(m['minGapMinutes'], 'minGapMinutes', 1, 168 * 60),
+      maxDosesPer24h: _decodeLimit(m['maxPer24h'], 'maxPer24h', 1, 99),
     );
+  }
+
+  static int? _decodeLimit(Object? raw, String key, int min, int max) {
+    if (raw == null) return null;
+    if (raw is! int || raw < min || raw > max) {
+      throw FormatException('a medication has an invalid $key ($raw)');
+    }
+    return raw;
   }
 
   static PrnLog _decodePrnLog(Map<String, dynamic> l) => PrnLog(
@@ -231,12 +242,19 @@ class Backup {
   }
 
   /// Local wall-clock time plus its UTC offset, e.g. `2026-09-21T07:00:00+02:00`.
+  /// Milliseconds are included when non-zero: PRN logs store epoch milliseconds,
+  /// and writing whole seconds would shift a restored log by up to 999 ms (which
+  /// can matter next to a minimum-gap limit). Whole-second timestamps stay in the
+  /// old shape, so existing backup files and tests are unaffected; parseTimestamp
+  /// reads both.
   static String formatTimestamp(DateTime t) {
     final local = t.toLocal();
     final offset = local.timeZoneOffset;
     final minutes = offset.inMinutes.abs();
     String two(int n) => n.toString().padLeft(2, '0');
+    final millis = local.millisecond == 0 ? '' : '.${local.millisecond.toString().padLeft(3, '0')}';
     return '${DateFormat("yyyy-MM-dd'T'HH:mm:ss").format(local)}'
+        '$millis'
         '${offset.isNegative ? '-' : '+'}${two(minutes ~/ 60)}:${two(minutes % 60)}';
   }
 

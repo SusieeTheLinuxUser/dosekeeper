@@ -60,6 +60,17 @@ void main() {
     }
     expect(await prnRun(tester, () => prnDb.prnLogsForMedication(prnId)), isEmpty,
         reason: 'undo must delete the just-logged row');
-    await pumpTodayUntil(tester, find.text('never taken'));
+    // Wait for the undo refresh without re-pumping a new widget tree, then
+    // drain the success snackbar's timer so none is pending at test end.
+    for (var i = 0; i < 400 && find.text('never taken').evaluate().isEmpty; i++) {
+      await tester
+          .runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+      await tester.pump();
+    }
+    expect(find.text('never taken'), findsOneWidget);
+    // Drain the fake clock past sqflite's 10s lock timer, which a background
+    // sync (the refresh _takePrn fires without awaiting) can still hold at
+    // test end.
+    await tester.pump(const Duration(seconds: 11));
   });
 }

@@ -218,6 +218,24 @@ void main() {
     });
   });
 
+  group('clock moved back (future timestamps)', () {
+    test('a log timestamped later than now says so instead of "-60m ago"', () {
+      final med = prn(minGapMinutes: 240);
+      // The clock moved from 12:00 back to 11:00 after the 12:00 log.
+      final future = now.add(const Duration(hours: 1));
+      expect(
+        PrnLimits.usageSummary([future], now),
+        'last taken 21:00 (clock moved back?) · 1 in last 24h',
+      );
+      // The gap check still warns (a future log is "just taken"), with wording
+      // that does not read as a negative duration.
+      expect(
+        PrnLimits.warningFor(med, [future], now),
+        'Last dose was just now (clock moved back?), the minimum gap is 4h.',
+      );
+    });
+  });
+
   group('usage summary', () {
     test('never taken', () {
       expect(PrnLimits.usageSummary(const [], now), 'never taken');
