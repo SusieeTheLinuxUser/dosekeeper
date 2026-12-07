@@ -112,6 +112,10 @@ void main() {
     // forever and could raise the missed-dose notification for a PRN med.
     final overdueId = (await db.ensureDose(
         medId, DateTime(2026, 10, 30, 9, 0)))!; // long past the fake now
+    // And one beyond the horizon window: materialised for a later day, it sits
+    // outside now+horizon and must still be cleaned up on conversion.
+    final beyondId = (await db.ensureDose(
+        medId, monday.add(const Duration(days: 30))))!;
     expect(await db.dose(overdueId), isNotNull);
 
     // Now edit it to as-needed (the editor clears times/days) and sync again.
@@ -129,7 +133,9 @@ void main() {
     expect(await db.dose(overdueId), isNull,
         reason: 'an overdue pending dose of a now-as-needed med must be reconciled too, '
             'not left to count as missed');
-    expect(cancelled, containsAll([...before.map((d) => d.id), overdueId]),
+    expect(await db.dose(beyondId), isNull,
+        reason: 'a pending dose beyond the horizon window must be reconciled too');
+    expect(cancelled, containsAll([...before.map((d) => d.id), overdueId, beyondId]),
         reason: 'their alarms must be cancelled, not left ringing');
     expect(armed, isEmpty);
     // And the missed-dose notification path has nothing for this med: no pending
@@ -190,6 +196,9 @@ void main() {
       timesOfDay: const [],
       daysOfWeek: const {},
     ));
+    // Reset so the conversion sync's FIRST drain (top of sync) sees nothing and
+    // only the reconcile drain receives the staged answer.
+    drainCalls = 0;
     await scheduler.sync(now: monday);
 
     final d = await db.dose(overdueId);

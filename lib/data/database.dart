@@ -387,6 +387,20 @@ class DoseDatabase {
     return rows.map(Dose.fromRow).toList();
   }
 
+  /// Every pending dose of one medication, any time -- used to reconcile a
+  /// medication that became as-needed: ALL its pending rows must go, not just
+  /// the ones inside the current horizon window.
+  Future<List<Dose>> pendingDosesForMedication(int medicationId) async {
+    final db = await database;
+    final rows = await db.query(
+      'doses',
+      where: 'medication_id = ? AND status = ?',
+      whereArgs: [medicationId, DoseStatus.pending.name],
+      orderBy: 'scheduled_at',
+    );
+    return rows.map(Dose.fromRow).toList();
+  }
+
   /// Doses still in the future, used to arm native alarms.
   Future<List<Dose>> upcomingPendingDoses(DateTime now, DateTime until) async {
     final db = await database;

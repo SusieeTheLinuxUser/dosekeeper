@@ -100,7 +100,10 @@ class TodayPageState extends State<TodayPage> {
     setState(() {
       _items = [
         for (final d in doses)
-          if (meds[d.medicationId] != null)
+          // As-needed meds have no schedule: even a leftover pending row (e.g.
+          // a cancel that failed during conversion cleanup) must never render
+          // as a scheduled/missed dose tile here.
+          if (meds[d.medicationId] != null && !meds[d.medicationId]!.asNeeded)
             (dose: d, med: meds[d.medicationId]!),
       ];
       _prn = prn;
@@ -185,11 +188,18 @@ class TodayPageState extends State<TodayPage> {
         return;
       }
       if (!mounted) return;
-      if (currentMed == null) {
+      // The med may have changed since the page loaded (converted to scheduled,
+      // deactivated, deleted): only an active, non-deleted as-needed med may be
+      // logged. Refresh the stale tile instead of inserting a log.
+      if (currentMed == null ||
+          !currentMed.asNeeded ||
+          !currentMed.active ||
+          currentMed.deleted) {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(content: Text("Couldn't log the dose. Try again.")),
           );
+          unawaited(refresh());
         }
         return;
       }

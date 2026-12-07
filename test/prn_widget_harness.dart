@@ -20,6 +20,9 @@ import 'package:dosekeeper/ui/today_page.dart';
 
 final prnDb = DoseDatabase.instance;
 
+/// Dose ids whose cancelDose calls throw, to simulate a refused platform cancel.
+final failCancelIds = <int>{};
+
 Future<void> prnHarnessSetUpAll(String tag) async {
   TestWidgetsFlutterBinding.ensureInitialized();
   sqfliteFfiInit();
@@ -33,7 +36,9 @@ Future<void> prnHarnessSetUpAll(String tag) async {
     const MethodChannel('dev.susiee.dosekeeper/alarms'),
     (call) async => switch (call.method) {
           'scheduleDose' => true,
-          'cancelDose' => null,
+          'cancelDose' => failCancelIds.contains((call.arguments as Map)['doseId'])
+              ? throw PlatformException(code: 'cancel_failed')
+              : null,
           'readPendingActions' => <Object?>[],
           'readFiredEvents' => <Object?>[],
           'outstandingDismissedThrough' => 0,
@@ -49,6 +54,7 @@ Future<void> prnHarnessSetUpAll(String tag) async {
 }
 
 Future<void> prnHarnessSetUp() async {
+  failCancelIds.clear();
   final conn = await prnDb.database;
   await conn.delete('prn_logs');
   await conn.delete('doses');

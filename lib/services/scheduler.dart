@@ -72,11 +72,26 @@ class DoseScheduler {
   Future<void> _reconcileOrphanedDoses(DateTime now) async {
     var failed = 0;
     final allMeds = {for (final m in await _db.medications()) m.id: m};
-    final pending = [
-      ...await _db.upcomingPendingDoses(now, now.add(horizon)),
-      ...(await _db.pendingDosesBefore(now))
-          .where((d) => allMeds[d.medicationId]?.asNeeded == true),
-    ];
+    final pendingById = <int, Dose>{};
+    for (final d in await _db.upcomingPendingDoses(now, now.add(horizon))) {
+      if (d.id != null) pendingById[d.id!] = d;
+    }
+    for (final d in await _db.pendingDosesBefore(now)) {
+      if (allMeds[d.medicationId]?.asNeeded == true && d.id != null) {
+        pendingById[d.id!] = d;
+      }
+    }
+    // A medication that became as-needed must lose ALL its pending rows, not just
+    // the ones inside the horizon window: doses materialised for a later day can
+    // sit beyond now+horizon and would otherwise stay pending after conversion.
+    for (final m in allMeds.values) {
+      if (m.asNeeded && m.id != null) {
+        for (final d in await _db.pendingDosesForMedication(m.id!)) {
+          pendingById[d.id!] = d;
+        }
+      }
+    }
+    final pending = pendingById.values.toList();
     // Apply any alarm-screen/notification answers recorded since the drain at the
     // top of sync() BEFORE deleting anything: an answered dose is no longer pending,
     // and the pending-only delete below then leaves its history alone. Cancelling
