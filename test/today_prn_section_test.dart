@@ -44,6 +44,20 @@ void main() {
     expect(now.difference(logs.single.takenAt).inSeconds, lessThan(30),
         reason: 'the exact time of the tap must be stored');
 
+    // Wait for the background refresh to render the logged subtitle, so the
+    // final "never taken" check below observes a real UI transition rather than
+    // matching the initial text. Do not re-pump the widget tree here: that would
+    // dismiss the snackbar before Undo can be tapped.
+    for (var i = 0;
+        i < 400 && find.textContaining('1 in last 24h').evaluate().isEmpty;
+        i++) {
+      await tester
+          .runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+      await tester.pump();
+    }
+    expect(find.textContaining('1 in last 24h'), findsOneWidget,
+        reason: 'the usage subtitle must update after logging');
+
     // The snackbar offers Undo for a few seconds; undo removes the row. Let the
     // snackbar finish its entrance animation before tapping its action.
     expect(find.text('Undo'), findsOneWidget);
