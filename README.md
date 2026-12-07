@@ -41,6 +41,10 @@ See [dontkillmyapp.com](https://dontkillmyapp.com) for per-manufacturer steps.
 - Add medications with multiple times per day and per-weekday schedules
 - Full-screen ringing alarm with **Taken** / **Snooze** (default 10 min; choose 5, 10, 15, or 30 min on the Info page)
 - Doses marked taken/skipped, with missed doses detected after a grace period
+- **As-needed (PRN) medications**: no schedule or alarms — a "Took one" button on the
+  Today screen logs each dose at the exact time, with optional safety limits (minimum
+  hours between doses, max doses per 24h) that show a warning dialog, never block.
+  Logs can be undone from the snackbar or deleted later from the History page
 - Medications and dose history stored locally in SQLite
 
 - Persistent notification for any dose still outstanding past its grace period,

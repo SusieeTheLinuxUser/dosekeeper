@@ -20,6 +20,9 @@ class TodayPage extends StatefulWidget {
 class TodayPageState extends State<TodayPage> {
   final _db = DoseDatabase.instance;
   List<({Dose dose, Medication med})> _items = [];
+  // Active as-needed medications with their logs (newest first), for the
+  // "As needed" section: the "Took one" buttons and their usage subtitles.
+  List<({Medication med, List<PrnLog> logs})> _prn = [];
   bool _loading = true;
   // Why the last refresh failed, or null if it worked (or hasn't run). A failed
   // load must not spin forever, and must not claim the doses are gone.
@@ -78,6 +81,13 @@ class TodayPageState extends State<TodayPage> {
       DateTime(now.year, now.month, now.day - 26 * 7),
       tomorrow,
     );
+    // As-needed medications are loaded with their logs: the section shows when
+    // each was last taken and how many were taken in the last 24h.
+    final prn = <({Medication med, List<PrnLog> logs})>[];
+    for (final m in await _db.medications(activeOnly: true)) {
+      if (!m.asNeeded || m.id == null) continue;
+      prn.add((med: m, logs: await _db.prnLogsForMedication(m.id!)));
+    }
 
     if (!mounted) return;
     setState(() {
@@ -86,6 +96,7 @@ class TodayPageState extends State<TodayPage> {
           if (meds[d.medicationId] != null)
             (dose: d, med: meds[d.medicationId]!),
       ];
+      _prn = prn;
       _exactOk = exact;
       _unarmed = widget.scheduler.unarmedAlarms;
       _batteryOk = battery;
@@ -131,6 +142,73 @@ class TodayPageState extends State<TodayPage> {
           .showSnackBar(SnackBar(content: Text(message)));
     }
     await refresh(); // the tile shows the state that is actually stored
+  }
+
+  /// Logs one dose of an as-needed medication now. If one of its optional limits
+  /// would be exceeded, a warning dialog asks first -- it never blocks: "Log
+  /// anyway" logs, Cancel doesn't. The limits are the user's own settings, not
+  /// medical advice. A successful log gets a snackbar with Undo for a few seconds.
+  Future<void> _takePrn(Medication med, List<PrnLog> logs) async {
+    final now = DateTime.now();
+    final takenAts = [for (final l in logs) l.takenAt];
+    final warning = PrnLimits.warningFor(med, takenAts, now);
+    if (warning != null) {
+      final logAnyway = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Safety limit'),
+          content: Text('$warning Log anyway?'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Log anyway'),
+            ),
+          ],
+        ),
+      );
+      if (logAnyway != true) return;
+    }
+    final int logId;
+    try {
+      logId = await widget.scheduler.logAsNeeded(med.id!, at: now);
+    } catch (e, st) {
+      // A tap that silently does nothing reads as a logged dose, and this is a
+      // medication log -- say plainly that it didn't happen.
+      debugPrint('Logging the as-needed dose failed: $e\n$st');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text("Couldn't log the dose. Try again.")),
+        );
+      }
+      return;
+    }
+    await refresh(); // the subtitle shows the state that is actually stored
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: Text('Logged ${med.name} at ${DateFormat('HH:mm').format(now)}'),
+      duration: const Duration(seconds: 4),
+      action: SnackBarAction(
+        label: 'Undo',
+        onPressed: () async {
+          try {
+            await widget.scheduler.undoPrnLog(logId);
+          } catch (e, st) {
+            debugPrint('Undoing the as-needed log failed: $e\n$st');
+            if (mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(content: Text("Couldn't undo. Try again.")),
+              );
+            }
+            return;
+          }
+          await refresh();
+        },
+      ),
+    ));
   }
 
   Future<void> _openBackups() async {
@@ -278,7 +356,54 @@ class TodayPageState extends State<TodayPage> {
               onTaken: () => _setStatus(item.dose, DoseStatus.taken),
               onSkip: () => _setStatus(item.dose, DoseStatus.skipped),
             ),
+          if (_prn.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            Text('As needed', style: Theme.of(context).textTheme.titleMedium),
+            const SizedBox(height: 8),
+            for (final item in _prn)
+              _PrnTile(
+                med: item.med,
+                logs: item.logs,
+                now: now,
+                onTookOne: () => _takePrn(item.med, item.logs),
+              ),
+          ],
         ],
+      ),
+    );
+  }
+}
+
+/// One as-needed medication on the Today screen: a "Took one" button and the
+/// usage subtitle ("last taken 3h ago · 2 in last 24h").
+class _PrnTile extends StatelessWidget {
+  const _PrnTile({
+    required this.med,
+    required this.logs,
+    required this.now,
+    required this.onTookOne,
+  });
+
+  final Medication med;
+  final List<PrnLog> logs;
+  final DateTime now;
+  final VoidCallback onTookOne;
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      margin: const EdgeInsets.only(bottom: 10),
+      child: ListTile(
+        leading: const Icon(Icons.medication_liquid, size: 30, semanticLabel: 'As needed'),
+        title: Text(med.dosage.isEmpty ? med.name : '${med.name}  ·  ${med.dosage}'),
+        subtitle: Text(PrnLimits.usageSummary(
+          [for (final l in logs) l.takenAt],
+          now,
+        )),
+        trailing: FilledButton(
+          onPressed: onTookOne,
+          child: const Text('Took one'),
+        ),
       ),
     );
   }

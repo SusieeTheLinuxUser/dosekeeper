@@ -31,6 +31,7 @@ class BackupService {
         exportedAt: now ?? DateTime.now(),
         medications: await _db.medications(includeDeleted: true),
         doses: await _db.allDoses(),
+        prnLogs: await _db.allPrnLogs(),
       );
 
   /// Writes today's backup file and prunes old ones. Returns the folder status

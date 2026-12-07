@@ -155,7 +155,10 @@ class DoseScheduler {
     for (var dayOffset = 0; dayOffset <= horizon.inDays; dayOffset++) {
       final day = DateTime(now.year, now.month, now.day + dayOffset);
       for (final med in meds) {
-        if (med.id == null || !med.occursOn(day)) continue;
+        // An as-needed medication is never materialised as scheduled doses: it
+        // has no times, so nothing to create -- and nothing that could be missed
+        // or armed as an alarm.
+        if (med.id == null || med.asNeeded || !med.occursOn(day)) continue;
         for (final minutes in med.timesOfDay) {
           final at = slot(day, minutes);
           // Don't create doses for times that already passed before the med existed.
@@ -217,7 +220,7 @@ class DoseScheduler {
     for (final dose in await _db.pendingDosesBefore(DateTime(9999))) {
       if (dose.id != null) await AlarmBridge.cancelDose(dose.id!);
     }
-    await _db.replaceAll(backup.medications, backup.doses);
+    await _db.replaceAll(backup.medications, backup.doses, backup.prnLogs);
     await sync(now: now);
   }
 
@@ -226,6 +229,15 @@ class DoseScheduler {
 
   Future<void> markSkipped(int doseId) =>
       _db.setDoseStatus(doseId, DoseStatus.skipped);
+
+  /// Logs one dose of an as-needed medication at [at] (the exact time). Returns
+  /// the new log row's id so the caller can offer undo. No alarm is involved:
+  /// a PRN dose is a record, not a scheduled occurrence.
+  Future<int> logAsNeeded(int medicationId, {DateTime? at}) =>
+      _db.insertPrnLog(medicationId, at ?? DateTime.now());
+
+  /// Undoes a [logAsNeeded] (Today snackbar) or deletes a wrong entry (History).
+  Future<void> undoPrnLog(int logId) => _db.deletePrnLog(logId);
 
   /// Cancels alarms for a medication's pending doses (e.g. when it's deleted/paused).
   /// Starts a day back: a snoozed dose keeps its passed time while its alarm is still

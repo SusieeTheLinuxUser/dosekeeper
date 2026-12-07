@@ -606,6 +606,26 @@ the user's phone. `master` is branch-protected — see "Git workflow" below.
   readable files: that would need sign-in and network access. Switch seen on hardware; **a real
   backup through it is confirmed on an emulator only** (see "Current state"). Check with `adb -s <serial> shell bmgr backupnow dev.susiee.dosekeeper`, with the switch on: on the emulator, off was rejected with -1002, which we read as an empty backup.
 
+- **"As-needed" (PRN) medications** (DB v4, backup format 2) — a medication can be
+  as-needed instead of scheduled: the editor's "As needed (PRN)" toggle clears its
+  times/days, and optional safety limits (minimum hours between doses, max doses per
+  24h; empty = no limit) can be set. PRN meds are never materialised as doses
+  (`DoseScheduler._materialiseDoses` skips them, `Medication.coversSlot` is false for
+  them, so pending doses of a med switched to PRN are reconciled away), never armed,
+  and never missed/notified/graded — they have no `doses` rows at all. The Today
+  screen has an "As needed" section with a "Took one" button per med showing "last
+  taken 3h ago · 2 in last 24h"; if a limit would be exceeded a warning dialog asks
+  first ("Last dose was 1h ago, the minimum gap is 4h. Log anyway?") — a warning only,
+  never a block, and not medical advice. Logging stores a row in the new `prn_logs`
+  table (`id`, `medication_id`, `taken_at` epoch ms) with the exact time, with an
+  Undo snackbar for a few seconds; wrong entries can be deleted later from the
+  History page. The limit maths live in `PrnLimits` (pure, unit-tested). Schema v4
+  is additive only: `medications.as_needed` (default 0), `medications.min_gap_minutes`,
+  `medications.max_per_24h` (both nullable), and the `prn_logs` table — migration
+  tested from a planted v3 database (`test/migration_from_v3_test.dart`). Backups:
+  format 2 adds `asNeeded`/`minGapMinutes`/`maxPer24h` per medication and a top-level
+  `prnLogs` list; format-1 files still decode (new fields default, no logs) — tested in
+  `test/backup_prn_test.dart`, and `replaceAll` re-ids PRN logs on restore.
 - **Backup & restore** (`BackupStore.kt`, `lib/services/backup_*.dart`,
   `lib/ui/backup_page.dart`, app-bar backup icon) — built after the 2026-09-24 wipe.
   - Where: a folder the **user picks** via the Storage Access Framework (no storage
@@ -644,9 +664,6 @@ the user's phone. `master` is branch-protected — see "Git workflow" below.
 ### Future feature ideas (not prioritized, not committed to)
 
 Quality of life:
-- **"As-needed" (PRN) medications** — no fixed schedule, just a manual log button for
-  ad hoc doses. Common for real regimens (e.g. pain relief) that the current
-  fixed-time/fixed-weekday model can't represent at all.
 - **Home-screen widget** showing the next dose at a glance.
 
 Data ownership — fits "no account, no server":
