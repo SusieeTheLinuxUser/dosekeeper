@@ -94,9 +94,17 @@ class DoseScheduler {
     // Overdue pending rows of as-needed meds: inside the 2 h grace they are not
     // history yet, so reconcile them away; past it, the row is a real missed dose
     // and must survive -- cancel only a recent snooze alarm, never delete.
+    // Classify with a clock read taken AFTER the medication snapshot above: a dose
+    // that crosses its 2 h grace boundary in between must not be treated as
+    // in-grace and deleted. (sync() passes its start time as `now`; in production
+    // that is milliseconds old, so the fresh read is used, while tests pass a fake
+    // `now` days away from the real clock and keep theirs.)
+    final realNow = DateTime.now();
+    final classifyAt =
+        realNow.difference(now).abs() < const Duration(minutes: 1) ? realNow : now;
     for (final d in await _db.pendingDosesBefore(now)) {
       if (allMeds[d.medicationId]?.asNeeded != true || d.id == null) continue;
-      if (d.effectiveStatus(now) != DoseStatus.missed) {
+      if (d.effectiveStatus(classifyAt) != DoseStatus.missed) {
         pendingById[d.id!] = d;
       } else if (d.scheduledAt.isAfter(now.subtract(const Duration(days: 1)))) {
         try {
