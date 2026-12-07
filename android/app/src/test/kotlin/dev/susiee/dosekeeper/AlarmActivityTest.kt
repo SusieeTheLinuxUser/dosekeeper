@@ -97,10 +97,15 @@ class AlarmActivityTest {
         assertEquals(2, fired.size)
         assertEquals(now + 60_000, fired[0])
         assertTrue(fired[1] >= now + 600_000 && fired[1] <= System.currentTimeMillis() + 600_000)
-        // The snooze's registry entry keeps the dose's real ring start, so a reboot
-        // during the snooze counts the 2 h late-ring window from the dose, not the snooze.
+        // The snooze's registry entry keeps both times: the real ring start for the 2 h
+        // late-ring window, and the snooze deadline to re-arm at after a reboot.
         val registry = context.createDeviceProtectedStorageContext()
             .getSharedPreferences("dosekeeper_armed_alarms", 0)
-        assertEquals(ringStart, JSONObject(registry.getString("8", null)!!).getLong("triggerAt"))
+        val entry8 = JSONObject(registry.getString("8", null)!!)
+        assertEquals(ringStart, entry8.getLong("triggerAt"))
+        assertTrue(
+            entry8.getLong("armedAt") >= now + 600_000 &&
+                entry8.getLong("armedAt") <= System.currentTimeMillis() + 600_000,
+        )
     }
 }

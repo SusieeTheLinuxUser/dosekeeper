@@ -144,9 +144,8 @@ class OutstandingActionReceiver : BroadcastReceiver() {
         ) {
             return
         }
-        // commit, not apply: apply writes about 100 ms later, and the cancel below commits
-        // its registry removal right away -- a kill or power cut in that window would
-        // cancel the alarm but lose this record, and the next sync would record the dose
+        // commit, not apply: apply writes about 100 ms later, so a kill or power cut in
+        // that window could lose the answer, and the next sync would record the dose
         // missed although the user tapped Taken. Same rollback on failure as the alarm
         // screen's finishWith: commit() changes the in-memory copy even when the disk
         // write fails, so the unsaved record must be put back.
@@ -166,8 +165,11 @@ class OutstandingActionReceiver : BroadcastReceiver() {
                 }
             }.apply()
             Log.e("DoseKeeper/Outstanding", "couldn't persist the $action for dose $doseId")
-            // Fails safe either way: the dose stays pending (missed after its grace) and
-            // the notification comes back on the next sync, never a wrong record.
+            // The answer is NOT saved: keep the notification up (its Taken/Skip buttons
+            // stay tappable for a retry) and leave the alarm alone -- cancelling and
+            // clearing here would drop the reminder with nothing on disk, the way the
+            // alarm screen keeps ringing when its own save fails.
+            return
         }
         // Anything still armed or ringing for the dose -- e.g. a snooze alarm set before
         // it became missed -- must not ring for a dose that's now resolved.

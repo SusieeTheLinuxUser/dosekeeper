@@ -46,6 +46,17 @@ timestamps keep sub-second digits when present. Dart tests cover each (rearm,
 backup, row, channel-warning files); Kotlin tests (AlarmActivityTest,
 AlarmPathFixesTest) run in CI -- `android/gradlew` is still generated-only, so they
 were not run locally. `flutter analyze` clean, `flutter test` green (Warsaw + Nuuk).
+CodeRabbit round on the PR (5 threads, all fixed): the reboot registry now stores
+`armedAt` (the armed deadline, e.g. a snooze's) separately from `triggerAt` (the ring
+start), so `rearmAll` re-arms a snoozed dose at its deadline while the 2 h grace still
+counts from the dose; `dueAgain`'s removals commit (a lost apply could leave the old
+answer on disk and hide the ring after a reboot); the screen's answered check is
+presence-based again for the answered file (the wall clock can move backward between
+ring and answer -- the marker is durably cleared on every fire), with the ring-start
+time guard kept only for `pending_action_*`; a failed save on the missed-dose
+notification no longer cancels the alarm or clears the reminder (retry stays possible);
+the blocked-channel Robolectric test no longer delete+recreates a channel (the shadow
+restores deleted ones).
 
 2026-12-06 (bug hunt for 1.2.1, each finding checked in the code and probed under
 TZ=America/New_York and Europe/Warsaw): **a written backup could restore to a different

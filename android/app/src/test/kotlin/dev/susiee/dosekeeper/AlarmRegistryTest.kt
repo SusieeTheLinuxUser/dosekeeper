@@ -56,15 +56,19 @@ class AlarmRegistryTest {
         )
     }
 
-    @Test fun scheduleWritesOnlyTheLabelAndTimeToDeviceStorage() {
+    @Test fun scheduleWritesOnlyTheLabelAndTimesToDeviceStorage() {
         val at = System.currentTimeMillis() + 60_000
         assertTrue(AlarmScheduler.schedule(context, 11, at, "Med", "1 pill"))
 
-        assertEquals(at, entry(11).getLong("triggerAt"))
+        assertEquals(at, entry(11).getLong("armedAt")) // when the alarm is set to fire
+        assertEquals(at, entry(11).getLong("triggerAt")) // ring start: the 2 h grace counts from it
         assertEquals("Med", entry(11).getString("medName"))
         assertEquals("1 pill", entry(11).getString("dosage"))
         // Readable before unlock: nothing beyond what ringing needs.
-        assertEquals(setOf("triggerAt", "medName", "dosage"), entry(11).keys().asSequence().toSet())
+        assertEquals(
+            setOf("armedAt", "triggerAt", "medName", "dosage"),
+            entry(11).keys().asSequence().toSet(),
+        )
         assertFalse(context.getSharedPreferences(registryName, 0).contains("11"))
         assertEquals(listOf(at), armed())
     }
@@ -216,6 +220,36 @@ class AlarmRegistryTest {
         // Its ring start stays the dose time, so the 2 h missed grace still counts from it.
         assertEquals(now - 60_000, entry(2).getLong("triggerAt"))
         assertFalse(deviceRegistry().contains("3"))
+    }
+
+    @Test fun rearmAfterRebootRearmsASnoozeAtItsDeadlineNotAtTheRingStart() {
+        val now = System.currentTimeMillis()
+        val ringStart = now - 60_000 // the dose came due a minute ago
+        val snoozeDeadline = now + 600_000 // snoozed 10 min out
+        AlarmScheduler.schedule(context, 4, snoozeDeadline, "Snoozed", "", ringStart = ringStart)
+        reboot()
+        assertEquals(emptyList<Long>(), armed())
+
+        AlarmScheduler.rearmAll(context, now)
+
+        // Re-armed at the snooze deadline, not ~10 s after boot (the ring start).
+        assertEquals(listOf(snoozeDeadline), armed())
+        // Both fields survive: the deadline to re-arm at, the ring start for the 2 h grace.
+        assertEquals(snoozeDeadline, entry(4).getLong("armedAt"))
+        assertEquals(ringStart, entry(4).getLong("triggerAt"))
+    }
+
+    @Test fun aSnoozePastTheGraceIsDroppedAtRebootEvenThoughItsDeadlineWasLater() {
+        val now = System.currentTimeMillis()
+        val ringStart = now - 2 * 60 * 60 * 1000L - 60_000 // > 2 h ago: the dose is missed
+        val snoozeDeadline = ringStart + 30 * 60 * 1000L // still ahead of the ring start
+        AlarmScheduler.schedule(context, 5, snoozeDeadline, "Old", "", ringStart = ringStart)
+        reboot()
+
+        AlarmScheduler.rearmAll(context, now)
+
+        assertEquals(emptyList<Long>(), armed())
+        assertFalse(deviceRegistry().contains("5"))
     }
 
     @Test fun rearmWorksBeforeTheFirstUnlock() {

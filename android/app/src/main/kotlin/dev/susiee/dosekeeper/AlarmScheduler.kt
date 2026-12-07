@@ -87,7 +87,7 @@ object AlarmScheduler {
             Log.e("DoseKeeper/Scheduler", "couldn't arm the alarm for dose $doseId", e)
             return false
         }
-        remember(context, doseId, ringStart, medName, dosage) // rearmAll re-arms from it
+        remember(context, doseId, triggerAtMillis, ringStart, medName, dosage) // rearmAll re-arms from it
         return true
     }
 
@@ -117,9 +117,23 @@ object AlarmScheduler {
     private fun registry(context: Context) =
         DeviceStorage.prefs(context, REGISTRY)
 
-    private fun remember(context: Context, doseId: Long, triggerAt: Long, medName: String, dosage: String) {
+    /**
+     * [armedAt] is when the alarm is set to fire (a snooze's deadline); [ringStart] is
+     * when the dose became due (the 2 h missed grace counts from it). Both are stored:
+     * a reboot during a snooze must re-arm at the deadline, not at the original trigger
+     * time, while the grace still counts from the dose.
+     */
+    private fun remember(
+        context: Context,
+        doseId: Long,
+        armedAt: Long,
+        ringStart: Long,
+        medName: String,
+        dosage: String,
+    ) {
         val entry = JSONObject()
-            .put("triggerAt", triggerAt)
+            .put("armedAt", armedAt)
+            .put("triggerAt", ringStart)
             .put("medName", medName)
             .put("dosage", dosage)
         // commit, not apply: apply writes about 100 ms later. Snooze commits its SNOOZE
@@ -161,7 +175,11 @@ object AlarmScheduler {
         for ((key, value) in registry(context).all) {
             val doseId = key.toLongOrNull()
             val entry = (value as? String)?.let { runCatching { JSONObject(it) }.getOrNull() }
+            // triggerAt is the ring start (the 2 h grace counts from it); armedAt is the
+            // armed deadline (a snooze's). Entries from before armedAt existed use
+            // triggerAt for both, which is what they always were.
             val triggerAt = entry?.optLong("triggerAt", 0L) ?: 0L
+            val armedAt = entry?.optLong("armedAt", triggerAt) ?: triggerAt
             if (doseId == null || entry == null || triggerAt < now - LATE_RING_WINDOW_MS) {
                 stale.add(key)
                 continue
@@ -170,7 +188,7 @@ object AlarmScheduler {
             schedule(
                 context,
                 doseId,
-                maxOf(triggerAt, now + BOOT_RING_DELAY_MS),
+                maxOf(armedAt, now + BOOT_RING_DELAY_MS), // a snooze re-arms at its deadline, not early
                 entry.optString("medName", "Medication"),
                 entry.optString("dosage", ""),
                 ringStart = triggerAt,

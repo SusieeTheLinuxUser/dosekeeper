@@ -273,8 +273,13 @@ class AlarmActivity : Activity() {
          * records -- the dose stays pending on purpose -- so losing one here is safe.
          */
         fun dueAgain(context: Context, doseId: Long) {
-            // apply, not commit: AlarmReceiver calls this before it starts the ring.
-            answered(context).edit().remove(doseId.toString()).apply()
+            // commit, not apply: a kill before an apply() write lands would leave the old
+            // answer on disk, and after a reboot the ringing store would drop the dose as
+            // answered and rearmAll would not bring the ring back. AlarmReceiver calls
+            // this before it starts the ring; the write is a few ms against a 10 s budget.
+            if (!answered(context).edit().remove(doseId.toString()).commit()) {
+                android.util.Log.e("DoseKeeper/Activity", "couldn't clear the answered marker for dose $doseId")
+            }
             val actionKey = "pending_action_$doseId"
             val actionAtKey = "pending_action_at_$doseId"
             val copies = mutableListOf(DeviceStorage.prefs(context, BootReceiver.PREFS))
@@ -283,24 +288,30 @@ class AlarmActivity : Activity() {
             }
             for (prefs in copies) {
                 if (prefs.getString(actionKey, null) == PendingAction.SNOOZE.name) {
-                    prefs.edit().remove(actionKey).remove(actionAtKey).apply()
+                    if (!prefs.edit().remove(actionKey).remove(actionAtKey).commit()) {
+                        android.util.Log.e("DoseKeeper/Activity", "couldn't clear the snooze record for dose $doseId")
+                    }
                 }
             }
         }
 
         /**
-         * True when [dose] was answered during this ring (at/after its start). An older
-         * answer belongs to an earlier ring and must not hide this one -- the same rule
-         * RingingDoseStore.wasAnsweredForThisRing applies, so a lost dueAgain() write
-         * can't hide a re-ringed dose either. Unknown ring start (0) is never hidden.
+         * True when [dose] was answered. The answered marker is presence-checked, not
+         * time-compared: the wall clock can move backward between the ring and the answer,
+         * and the marker is durably cleared by dueAgain() on every fire, so its presence
+         * already means "answered since this dose last fired". Unknown ring start (0) is
+         * still never hidden by a pending_action record alone.
          */
         private fun isAnswered(context: Context, dose: AlarmService.Due): Boolean {
-            if (dose.triggerAt <= 0) return false
-            if (answered(context).getLong(dose.id.toString(), Long.MIN_VALUE) >= dose.triggerAt) return true
+            if (answered(context).contains(dose.id.toString())) return true
             // The screen's own answers too: finishWith commits pending_action_* first, and
             // a kill before its answered-marker write lands must not let a rebuilt screen
-            // re-offer (and Snooze re-arm) a dose this screen already answered. Both copies,
-            // like RingingDoseStore.wasAnsweredForThisRing: a failed migration must not hide one.
+            // re-offer (and Snooze re-arm) a dose this screen already answered. Those
+            // records survive fires until Dart acks them, so they need the ring-start
+            // comparison -- an action at/after this ring began answered this ring. Both
+            // copies, like RingingDoseStore.wasAnsweredForThisRing: a failed migration
+            // must not hide one.
+            if (dose.triggerAt <= 0) return false
             val actionKey = "pending_action_${dose.id}"
             val actionAtKey = "pending_action_at_${dose.id}"
             val copies = mutableListOf(DeviceStorage.prefs(context, BootReceiver.PREFS))

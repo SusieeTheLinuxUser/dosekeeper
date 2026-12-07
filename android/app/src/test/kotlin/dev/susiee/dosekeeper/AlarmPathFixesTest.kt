@@ -83,7 +83,7 @@ class AlarmPathFixesTest {
         assertFalse(FiredAlarmEvents.hasFired(context, 32L))
     }
 
-    @Test fun aBlockedAlarmChannelIsDetected() {
+    @Test fun anEnabledOrMissingAlarmChannelIsNotBlocked() {
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         // No channel yet: it is created on the first ring, allowed by default.
         assertFalse(AlarmService.isChannelBlocked(context))
@@ -91,7 +91,12 @@ class AlarmPathFixesTest {
             NotificationChannel(AlarmService.CHANNEL_ID, "Medication alarms", NotificationManager.IMPORTANCE_HIGH),
         )
         assertFalse(AlarmService.isChannelBlocked(context))
-        nm.deleteNotificationChannel(AlarmService.CHANNEL_ID)
+    }
+
+    // Separate test on purpose: Robolectric's shadow restores a deleted channel when it
+    // is recreated, so delete-then-create-NONE in one test would not end up blocked.
+    @Test fun aBlockedAlarmChannelIsDetected() {
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         nm.createNotificationChannel(
             NotificationChannel(AlarmService.CHANNEL_ID, "Medication alarms", NotificationManager.IMPORTANCE_NONE),
         )
