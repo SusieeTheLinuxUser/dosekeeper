@@ -132,6 +132,29 @@ class AlarmPathFixesTest {
         assertEquals(2, posted.notification.actions?.size ?: 0) // Taken + Skip, still retryable
     }
 
+    @Test fun aFailedSaveOnANewerMultiDoseNotificationKeepsItButtonless() {
+        val now = System.currentTimeMillis()
+        DeviceStorage.migrated.add(BootReceiver.PREFS) // skip the move; the raw prefs get wrapped below
+        // A newer multi-dose notification replaced the single-dose one the tap came from.
+        OutstandingNotifier.show(context, "2 doses missed", "Med A, Med B", now, doseId = null)
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+
+        val failing = FailingCommitContext().wrapped
+        val intent = Intent(failing, OutstandingActionReceiver::class.java)
+            .putExtra(AlarmScheduler.EXTRA_DOSE_ID, 7L)
+            .putExtra(OutstandingNotifier.EXTRA_ACTION, OutstandingNotifier.ACTION_TAKEN)
+        OutstandingActionReceiver().onReceive(failing, intent)
+
+        // The re-post keeps the multi-dose text and the failure note, but must NOT gain
+        // dose-7 Taken/Skip buttons: multi-dose notifications have no answer buttons.
+        val posted = nm.activeNotifications.first { it.id == 4243 }
+        val text = posted.notification.extras.getString(Notification.EXTRA_TEXT)!!
+        assertTrue(text.contains("Med A, Med B"))
+        assertTrue(text.contains("Couldn't save"))
+        assertTrue(text.contains("open the app"))
+        assertEquals(0, posted.notification.actions?.size ?: 0)
+    }
+
     /** A context whose device-protected BootReceiver.PREFS always fail commit(). */
     private inner class FailingCommitContext {
         private val outer: Context = this@AlarmPathFixesTest.context

@@ -35,7 +35,8 @@ object OutstandingNotifier {
     private const val KEY_LAST_TEXT = "outstanding_last_text"
     private const val KEY_LAST_SHOWN_AT = "outstanding_last_shown_at"
     private const val KEY_LAST_DOSE_ID = "outstanding_last_dose_id"
-    private const val SAVE_FAILED_NOTE = "Couldn't save that answer — tap Taken or Skip again."
+    private const val SAVE_FAILED_RETRY = "Couldn't save that answer — tap Taken or Skip again."
+    private const val SAVE_FAILED_OPEN_APP = "Couldn't save that answer — open the app to mark the dose."
 
     /**
      * [shownAt] is the moment the listed doses were worked out, so a swipe discards only those.
@@ -77,7 +78,13 @@ object OutstandingNotifier {
         val builder = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_popup_reminder)
             .setContentTitle(title)
-            .setContentText(if (saveFailed) "$text\n$SAVE_FAILED_NOTE" else text)
+            .setContentText(
+                if (saveFailed) {
+                    // The note must match the buttons: a buttonless (multi-dose)
+                    // notification can't offer Taken/Skip.
+                    "$text\n${if (doseId != null) SAVE_FAILED_RETRY else SAVE_FAILED_OPEN_APP}"
+                } else text,
+            )
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .setCategory(NotificationCompat.CATEGORY_REMINDER)
             .setAutoCancel(false)
@@ -120,18 +127,21 @@ object OutstandingNotifier {
 
     /**
      * Re-posts the last notification with a "couldn't save" note, after an answer failed
-     * to commit: the user must see the answer did not land, while the Taken/Skip buttons
-     * stay armed (same dose id) for a retry. Same [shownAt], so a swipe still discards
-     * exactly the doses it would have.
+     * to commit: the user must see the answer did not land. Taken/Skip buttons are kept
+     * only when the stored snapshot is the single-dose notification for the tapped dose
+     * -- a newer multi-dose notification must stay buttonless (its tap opens the app),
+     * so the note then says to open the app instead. Same [shownAt], so a swipe still
+     * discards exactly the doses it would have.
      */
     fun showSaveFailed(context: Context, doseId: Long) {
         val prefs = DeviceStorage.prefs(context, BootReceiver.PREFS)
+        val storedDoseId = if (prefs.contains(KEY_LAST_DOSE_ID)) prefs.getLong(KEY_LAST_DOSE_ID, -1L) else null
         show(
             context,
             title = prefs.getString(KEY_LAST_TITLE, null) ?: "Missed dose",
             text = prefs.getString(KEY_LAST_TEXT, null) ?: "",
             shownAt = prefs.getLong(KEY_LAST_SHOWN_AT, System.currentTimeMillis()),
-            doseId = if (prefs.contains(KEY_LAST_DOSE_ID)) prefs.getLong(KEY_LAST_DOSE_ID, doseId) else doseId,
+            doseId = if (storedDoseId == doseId) doseId else null,
             saveFailed = true,
         )
     }

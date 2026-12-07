@@ -58,7 +58,10 @@ notification no longer cancels the alarm or clears the reminder (retry stays pos
 the blocked-channel Robolectric test no longer delete+recreates a channel (the shadow
 restores deleted ones). Follow-up on the same thread: a failed Taken/Skip save on the
 missed-dose notification now re-posts it with a "Couldn't save that answer — tap Taken
-or Skip again." note (buttons still armed, same shownAt), instead of only logging.
+or Skip again." note (buttons still armed, same shownAt), instead of only logging;
+the buttons are kept only when the stored snapshot is that same single-dose
+notification, so a newer multi-dose notification stays buttonless (its note says to
+open the app).
 
 2026-12-06 (bug hunt for 1.2.1, each finding checked in the code and probed under
 TZ=America/New_York and Europe/Warsaw): **a written backup could restore to a different
