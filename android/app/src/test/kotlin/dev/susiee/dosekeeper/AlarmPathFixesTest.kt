@@ -115,11 +115,11 @@ class AlarmPathFixesTest {
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         assertEquals(1, nm.activeNotifications.count { it.id == 4243 })
 
-        val failing = FailingCommitContext()
-        val intent = Intent(failing.context, OutstandingActionReceiver::class.java)
+        val failing = FailingCommitContext().wrapped
+        val intent = Intent(failing, OutstandingActionReceiver::class.java)
             .putExtra(AlarmScheduler.EXTRA_DOSE_ID, 7L)
             .putExtra(OutstandingNotifier.EXTRA_ACTION, OutstandingNotifier.ACTION_TAKEN)
-        OutstandingActionReceiver().onReceive(failing.context, intent)
+        OutstandingActionReceiver().onReceive(failing, intent)
 
         // Nothing was saved: the alarm is still armed and no pending action was left...
         assertEquals(1, shadowOf(context.getSystemService(AlarmManager::class.java)).scheduledAlarms.size)
@@ -134,7 +134,8 @@ class AlarmPathFixesTest {
 
     /** A context whose device-protected BootReceiver.PREFS always fail commit(). */
     private inner class FailingCommitContext {
-        private val device = context.createDeviceProtectedStorageContext()
+        private val outer: Context = this@AlarmPathFixesTest.context
+        private val device = outer.createDeviceProtectedStorageContext()
         private val real = device.getSharedPreferences(BootReceiver.PREFS, 0)
         private val failing = object : SharedPreferences by real {
             override fun edit(): SharedPreferences.Editor {
@@ -160,7 +161,7 @@ class AlarmPathFixesTest {
                 }
             }
         }
-        val context = object : ContextWrapper(this@AlarmPathFixesTest.context) {
+        val wrapped: Context = object : ContextWrapper(outer) {
             override fun createDeviceProtectedStorageContext() = object : ContextWrapper(device) {
                 override fun getSharedPreferences(name: String, mode: Int) =
                     if (name == BootReceiver.PREFS) failing else super.getSharedPreferences(name, mode)
