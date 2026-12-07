@@ -68,13 +68,16 @@ class _MedicationEditPageState extends State<MedicationEditPage> {
     if (_asNeeded) {
       final gapText = _minGapHours.text.trim();
       if (gapText.isNotEmpty) {
-        final hours = double.tryParse(gapText);
+        // Comma-decimal locales (e.g. Polish keyboards) type "1,5": accept the
+        // comma as the decimal separator instead of refusing it with a message
+        // that doesn't say what's wrong.
+        final hours = double.tryParse(gapText.replaceAll(',', '.'));
         // NaN parses fine but fails both range comparisons, and NaN.round()
         // would then throw uncaught -- reject non-finite values explicitly.
         if (hours == null || !hours.isFinite || hours <= 0 || hours > 168) {
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(
-                content: Text('Minimum gap must be between 0 and 168 hours')),
+                content: Text('Minimum gap must be more than 0 and at most 168 hours')),
           );
           return;
         }

@@ -62,13 +62,16 @@ class DoseScheduler {
   /// so a dose isn't wrongly treated as an orphan just because its medication was
   /// fetched in a different query.
   ///
-  /// Future pending doses are reconciled as before. Overdue pending doses are
-  /// reconciled only when their medication is now as-needed: such a row must not
-  /// stay pending forever -- it would count as missed, notify, and drag the
-  /// adherence grid, for a medication that by definition has nothing to miss.
-  /// Overdue rows of scheduled/deleted medications keep the old behavior (they are
-  /// left alone). Already-actioned (taken/skipped) rows are never touched anywhere:
-  /// they are the honest record of what really happened.
+  /// Future pending doses are reconciled as before. For a medication that became
+  /// as-needed, ALL its FUTURE pending rows go too (also beyond the horizon
+  /// window) -- it has no schedule anymore. Its OVERDUE rows are history and are
+  /// NEVER deleted: only rows still inside the 2 h grace (not yet "missed") are
+  /// reconciled away, and for older ones at most a still-armed snooze alarm (within
+  /// the last day, the same window cancelFutureAlarmsFor uses) is cancelled; the
+  /// row itself stays exactly as it was -- missed stays missed, and the adherence
+  /// grid keeps showing it. Today's dose list and the missed-dose notification
+  /// already skip PRN meds, so leftover rows can't surface there. Actioned
+  /// (taken/skipped) rows are never touched anywhere.
   Future<void> _reconcileOrphanedDoses(DateTime now) async {
     var failed = 0;
     final allMeds = {for (final m in await _db.medications()) m.id: m};
@@ -76,18 +79,31 @@ class DoseScheduler {
     for (final d in await _db.upcomingPendingDoses(now, now.add(horizon))) {
       if (d.id != null) pendingById[d.id!] = d;
     }
-    for (final d in await _db.pendingDosesBefore(now)) {
-      if (allMeds[d.medicationId]?.asNeeded == true && d.id != null) {
-        pendingById[d.id!] = d;
-      }
-    }
-    // A medication that became as-needed must lose ALL its pending rows, not just
-    // the ones inside the horizon window: doses materialised for a later day can
-    // sit beyond now+horizon and would otherwise stay pending after conversion.
+    // A medication that became as-needed must lose all its FUTURE pending rows,
+    // not just the ones inside the horizon window: doses materialised for a
+    // later day can sit beyond now+horizon.
     for (final m in allMeds.values) {
       if (m.asNeeded && m.id != null) {
         for (final d in await _db.pendingDosesForMedication(m.id!)) {
-          pendingById[d.id!] = d;
+          if (!d.scheduledAt.isBefore(now) && d.id != null) {
+            pendingById[d.id!] = d;
+          }
+        }
+      }
+    }
+    // Overdue pending rows of as-needed meds: inside the 2 h grace they are not
+    // history yet, so reconcile them away; past it, the row is a real missed dose
+    // and must survive -- cancel only a recent snooze alarm, never delete.
+    for (final d in await _db.pendingDosesBefore(now)) {
+      if (allMeds[d.medicationId]?.asNeeded != true || d.id == null) continue;
+      if (d.effectiveStatus(now) != DoseStatus.missed) {
+        pendingById[d.id!] = d;
+      } else if (d.scheduledAt.isAfter(now.subtract(const Duration(days: 1)))) {
+        try {
+          await AlarmBridge.cancelDose(d.id!);
+        } on PlatformException catch (e) {
+          debugPrint('Cancelling a missed PRN dose alarm ${d.id} failed: $e');
+          failed++;
         }
       }
     }

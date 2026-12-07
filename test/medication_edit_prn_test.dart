@@ -153,6 +153,20 @@ void main() {
     expect(med.maxDosesPer24h, isNull);
   });
 
+  testWidgets('a comma decimal separator is accepted (1,5h = 90 minutes)', (tester) async {
+    await openEditor(tester);
+    await tester.tap(find.text('As needed (PRN)'));
+    await tester.pump();
+    await tester.enterText(find.byType(TextFormField).first, 'Pain relief');
+    await tester.enterText(limitField(tester, 'Minimum hours'), '1,5');
+    await tester.tap(find.byIcon(Icons.check));
+    await waitFor(tester, find.text('open editor'));
+
+    final med = (await run(tester, () => DoseDatabase.instance.medications())).single;
+    expect(med.minGapMinutes, 90,
+        reason: 'a comma-decimal locale keyboard types 1,5 for 1.5 hours');
+  });
+
   testWidgets('a minimum gap that rounds to zero minutes is rejected', (tester) async {
     await openEditor(tester);
     await tester.tap(find.text('As needed (PRN)'));

@@ -45,10 +45,24 @@ class TodayPageState extends State<TodayPage> {
   String? _backupError;
   Map<DateTime, ({int taken, int total})> _adherence = {};
 
+  /// Re-renders the "last taken … ago · N in last 24h" subtitles every minute, so
+  /// they don't go stale while the app stays open (the tap itself re-checks with
+  /// fresh data; only the displayed summary ages).
+  Timer? _minuteTicker;
+
   @override
   void initState() {
     super.initState();
+    _minuteTicker = Timer.periodic(const Duration(minutes: 1), (_) {
+      if (mounted) setState(() {});
+    });
     refresh();
+  }
+
+  @override
+  void dispose() {
+    _minuteTicker?.cancel();
+    super.dispose();
   }
 
   Future<void> refresh() async {
@@ -226,8 +240,13 @@ class TodayPageState extends State<TodayPage> {
         if (logAnyway != true) return;
       }
       try {
-        logId = await widget.scheduler.logAsNeeded(medId, at: now);
-        at = now;
+        // The limit check ran with the first tap's `now`; the log itself must use
+        // the time the user actually confirmed ("Log anyway"), which can be much
+        // later if the dialog stayed open -- otherwise the log is backdated and
+        // the next gap check warns too late by the same amount.
+        final insertAt = DateTime.now();
+        logId = await widget.scheduler.logAsNeeded(medId, at: insertAt);
+        at = insertAt;
       } catch (e, st) {
         // A tap that silently does nothing reads as a logged dose, and this is a
         // medication log -- say plainly that it didn't happen.
@@ -414,12 +433,24 @@ class TodayPageState extends State<TodayPage> {
                 ],
               ),
             )
-          else if (_items.isEmpty)
+          else if (_items.isEmpty && _prn.isEmpty)
             const Padding(
               padding: EdgeInsets.only(top: 60),
               child: Center(
                 child: Text(
                   'Nothing scheduled today.\nAdd a medication to get started.',
+                  textAlign: TextAlign.center,
+                ),
+              ),
+            )
+          else if (_items.isEmpty)
+            // Only as-needed meds: the "Add a medication" line would be wrong
+            // right above the As needed section.
+            const Padding(
+              padding: EdgeInsets.only(top: 60),
+              child: Center(
+                child: Text(
+                  'Nothing scheduled today.',
                   textAlign: TextAlign.center,
                 ),
               ),

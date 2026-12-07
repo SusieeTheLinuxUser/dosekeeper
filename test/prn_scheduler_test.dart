@@ -96,7 +96,7 @@ void main() {
     expect(await db.pendingDosesBefore(monday.add(const Duration(days: 4))), isEmpty);
   });
 
-  test('switching a scheduled medication to as-needed reconciles all its pending doses away',
+  test('switching to as-needed stops future doses but never deletes past history',
       () async {
     final medId = await db.upsertMedication(const Medication(
       name: 'Was scheduled',
@@ -107,16 +107,16 @@ void main() {
     final before = await db.upcomingPendingDoses(monday, monday.add(DoseScheduler.horizon));
     expect(before, isNotEmpty, reason: 'scheduled med must have pending doses first');
     expect(armed, isNotEmpty);
-    // A dose whose time already passed but is still pending (not yet actioned):
-    // converting to PRN must clean this one up too, or it would sit as "missed"
-    // forever and could raise the missed-dose notification for a PRN med.
-    final overdueId = (await db.ensureDose(
-        medId, DateTime(2026, 10, 30, 9, 0)))!; // long past the fake now
-    // And one beyond the horizon window: materialised for a later day, it sits
-    // outside now+horizon and must still be cleaned up on conversion.
+    // A dose 3 days in the past, still pending: a real MISSED dose, i.e. history.
+    final missedId = (await db.ensureDose(
+        medId, DateTime(2026, 10, 30, 9, 0)))!;
+    // A dose 90m in the past: inside the 2h grace, not missed yet. (08:30, so it
+    // doesn't collide with the materialised 09:00 slot.)
+    final graceId = (await db.ensureDose(
+        medId, monday.subtract(const Duration(minutes: 90))))!;
+    // A future dose beyond the horizon window (materialised for a later day).
     final beyondId = (await db.ensureDose(
         medId, monday.add(const Duration(days: 30))))!;
-    expect(await db.dose(overdueId), isNotNull);
 
     // Now edit it to as-needed (the editor clears times/days) and sync again.
     final med = (await db.medications()).single;
@@ -127,21 +127,25 @@ void main() {
     ));
     await scheduler.sync(now: monday);
 
-    final after = await db.upcomingPendingDoses(monday, monday.add(DoseScheduler.horizon));
-    expect(after, isEmpty,
+    expect(await db.upcomingPendingDoses(monday, monday.add(DoseScheduler.horizon)),
+        isEmpty,
         reason: 'future pending doses of a now-as-needed med are orphans and must be deleted');
-    expect(await db.dose(overdueId), isNull,
-        reason: 'an overdue pending dose of a now-as-needed med must be reconciled too, '
-            'not left to count as missed');
     expect(await db.dose(beyondId), isNull,
-        reason: 'a pending dose beyond the horizon window must be reconciled too');
-    expect(cancelled, containsAll([...before.map((d) => d.id), overdueId, beyondId]),
-        reason: 'their alarms must be cancelled, not left ringing');
+        reason: 'a future pending dose beyond the horizon window must be reconciled too');
+    expect(await db.dose(graceId), isNull,
+        reason: 'a dose still inside the 2h grace is not history yet and is reconciled away');
+    final missed = await db.dose(missedId);
+    expect(missed, isNotNull,
+        reason: 'a past MISSED dose is history: switching to PRN must NEVER delete it '
+            '(the adherence grid depends on it)');
+    expect(missed!.status, DoseStatus.pending,
+        reason: 'the missed row stays exactly as it was -- missed stays missed');
+    expect(cancelled, containsAll([...before.map((d) => d.id), graceId, beyondId]),
+        reason: 'future/in-grace alarms must be cancelled');
     expect(armed, isEmpty);
-    // And the missed-dose notification path has nothing for this med: no pending
-    // rows at all remain.
     final remaining = await db.pendingDosesBefore(DateTime(2027));
-    expect(remaining.where((d) => d.medicationId == medId), isEmpty);
+    expect(remaining.where((d) => d.medicationId == medId).map((d) => d.id), [missedId],
+        reason: 'only the already-missed history row remains pending for the PRN med');
   });
 
   test('a scheduled medication next to a PRN one still gets its doses and alarms',
@@ -183,7 +187,7 @@ void main() {
     ));
     await scheduler.sync(now: monday);
     final overdueId = (await db.ensureDose(
-        medId, DateTime(2026, 10, 30, 9, 0)))!; // long past the fake now
+        medId, monday.subtract(const Duration(minutes: 90))))!; // inside the 2h grace
 
     // The user taps Taken on the alarm screen AFTER the top-of-sync drain but
     // BEFORE the reconcile drain: the answer must land and the row must survive.
