@@ -77,6 +77,12 @@ class DoseScheduler {
       ...(await _db.pendingDosesBefore(now))
           .where((d) => allMeds[d.medicationId]?.asNeeded == true),
     ];
+    // Apply any alarm-screen/notification answers recorded since the drain at the
+    // top of sync() BEFORE deleting anything: an answered dose is no longer pending,
+    // and the pending-only delete below then leaves its history alone. Cancelling
+    // the alarm first also drops the dose from any open alarm screen, so no answer
+    // can arrive after the row is gone.
+    await applyPendingAlarmActions();
     for (final dose in pending) {
       final med = allMeds[dose.medicationId];
       if (dose.id == null) continue;
@@ -92,7 +98,9 @@ class DoseScheduler {
           failed++;
           continue;
         }
-        await _db.deleteDose(dose.id!);
+        // Atomic on status = pending: a dose that became taken/skipped between the
+        // selection above and here is NOT deleted -- its answer is history.
+        await _db.deleteDoseIfPending(dose.id!);
       }
     }
     uncancelledOrphans = failed;

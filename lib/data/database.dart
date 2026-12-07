@@ -183,12 +183,34 @@ class DoseDatabase {
     return rows.isEmpty ? null : Dose.fromRow(rows.first);
   }
 
+  Future<Medication?> medication(int id) async {
+    final db = await database;
+    final rows =
+        await db.query('medications', where: 'id = ?', whereArgs: [id]);
+    return rows.isEmpty ? null : Medication.fromRow(rows.first);
+  }
+
   /// Removes a dose row outright, rather than marking it skipped -- for a dose that
   /// should never have existed in the first place (its medication's schedule no longer
   /// includes that time/day), not one a real decision was made about.
   Future<void> deleteDose(int id) async {
     final db = await database;
     await db.delete('doses', where: 'id = ?', whereArgs: [id]);
+  }
+
+  /// Deletes a dose row ONLY while it is still pending, atomically: if the dose was
+  /// actioned (taken/skipped) after the caller selected it -- a concurrent sync can
+  /// apply an alarm-screen answer between the selection and this delete -- the
+  /// delete is a no-op and the actioned history survives. A separate re-read before
+  /// deleting would still leave that race; the status predicate in the same
+  /// statement closes it.
+  Future<int> deleteDoseIfPending(int id) async {
+    final db = await database;
+    return db.delete(
+      'doses',
+      where: 'id = ? AND status = ?',
+      whereArgs: [id, DoseStatus.pending.name],
+    );
   }
 
   Future<void> setDoseStatus(int doseId, DoseStatus status,

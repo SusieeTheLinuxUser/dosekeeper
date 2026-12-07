@@ -18,6 +18,8 @@ void main() {
   var armed = <int, int>{}; // doseId -> triggerAt millis
   var cancelled = <int>[];
   var scheduleCalls = 0;
+  var pendingActions = <Map<String, dynamic>>[];
+  var drainCalls = 0;
 
   setUpAll(() async {
     sqfliteFfiInit();
@@ -42,7 +44,10 @@ void main() {
             cancelled.add(id);
             return null;
           case 'readPendingActions':
-            return <Object?>[];
+            drainCalls++;
+            // The first drain (top of sync) sees nothing; answers staged after
+            // it become visible to the reconcile drain.
+            return drainCalls == 1 ? <Object?>[] : pendingActions;
           case 'readFiredEvents':
             return <Object?>[];
           case 'outstandingDismissedThrough':
@@ -58,6 +63,8 @@ void main() {
     armed = {};
     cancelled = [];
     scheduleCalls = 0;
+    pendingActions = [];
+    drainCalls = 0;
     // DoseDatabase is a singleton; isolate tests by clearing its rows.
     final conn = await DoseDatabase.instance.database;
     await conn.delete('prn_logs');
@@ -159,6 +166,56 @@ void main() {
       scheduleCalls,
       doses.where((d) => !d.scheduledAt.isBefore(monday)).length,
     );
+  });
+
+  test('an alarm answer arriving during conversion cleanup is applied, not deleted',
+      () async {
+    final medId = await db.upsertMedication(const Medication(
+      name: 'Was scheduled',
+      timesOfDay: [540],
+      daysOfWeek: Medication.everyDay,
+    ));
+    await scheduler.sync(now: monday);
+    final overdueId = (await db.ensureDose(
+        medId, DateTime(2026, 10, 30, 9, 0)))!; // long past the fake now
+
+    // The user taps Taken on the alarm screen AFTER the top-of-sync drain but
+    // BEFORE the reconcile drain: the answer must land and the row must survive.
+    pendingActions = [
+      {'doseId': overdueId, 'action': 'TAKEN', 'at': monday.millisecondsSinceEpoch},
+    ];
+    final med = (await db.medications()).single;
+    await db.upsertMedication(med.copyWith(
+      asNeeded: true,
+      timesOfDay: const [],
+      daysOfWeek: const {},
+    ));
+    await scheduler.sync(now: monday);
+
+    final d = await db.dose(overdueId);
+    expect(d, isNotNull,
+        reason: 'an answered dose is history and must not be deleted by the '
+            'conversion cleanup, even if the answer arrived mid-sync');
+    expect(d!.status, DoseStatus.taken);
+  });
+
+  test('deleteDoseIfPending only deletes still-pending rows', () async {
+    final medId = await db.upsertMedication(const Medication(
+      name: 'Test med',
+      timesOfDay: [540],
+      daysOfWeek: Medication.everyDay,
+    ));
+    final pendingId =
+        (await db.ensureDose(medId, monday.add(const Duration(hours: 1))))!;
+    expect(await db.deleteDoseIfPending(pendingId), 1);
+    expect(await db.dose(pendingId), isNull);
+
+    final takenId =
+        (await db.ensureDose(medId, monday.add(const Duration(hours: 2))))!;
+    await db.setDoseStatus(takenId, DoseStatus.taken);
+    expect(await db.deleteDoseIfPending(takenId), 0,
+        reason: 'a dose actioned after selection must survive the atomic delete');
+    expect((await db.dose(takenId))!.status, DoseStatus.taken);
   });
 
   test('logAsNeeded stores the exact time and undoPrnLog removes it', () async {

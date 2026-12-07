@@ -164,16 +164,19 @@ class TodayPageState extends State<TodayPage> {
     DateTime? at;
     try {
       final now = DateTime.now();
-      // Re-read the stored logs rather than trusting the tile's list: a dose
-      // logged in this session counts too, even if the reload after it hasn't
-      // finished (or failed and kept the old list). The limit check must see
-      // every stored dose -- so if the read itself fails, do NOT fall back to
-      // the stale list: say so and log nothing.
+      // Re-read the medication AND its stored logs rather than trusting the
+      // tile's snapshot: a dose logged in this session counts too (even if the
+      // reload after it hasn't finished), and the limits may have been edited
+      // since the page loaded. The limit check must use the current settings and
+      // see every stored dose -- so if the reads fail, do NOT fall back to the
+      // stale data: say so and log nothing (fail closed).
+      final Medication? currentMed;
       final List<PrnLog> stored;
       try {
+        currentMed = await _db.medication(medId);
         stored = await _db.prnLogsForMedication(medId);
       } catch (e, st) {
-        debugPrint('Reading the as-needed logs failed: $e\n$st');
+        debugPrint('Reading the as-needed medication/logs failed: $e\n$st');
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(content: Text("Couldn't log the dose. Try again.")),
@@ -182,8 +185,16 @@ class TodayPageState extends State<TodayPage> {
         return;
       }
       if (!mounted) return;
+      if (currentMed == null) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text("Couldn't log the dose. Try again.")),
+          );
+        }
+        return;
+      }
       final takenAts = [for (final l in stored) l.takenAt];
-      final warning = PrnLimits.warningFor(med, takenAts, now);
+      final warning = PrnLimits.warningFor(currentMed, takenAts, now);
       if (warning != null) {
         final logAnyway = await showDialog<bool>(
           context: context,
