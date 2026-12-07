@@ -163,8 +163,20 @@ class TodayPageState extends State<TodayPage> {
       // Re-read the stored logs rather than trusting the tile's list: a dose
       // logged in this session counts too, even if the reload after it hasn't
       // finished (or failed and kept the old list). The limit check must see
-      // every stored dose.
-      final stored = await _db.prnLogsForMedication(medId);
+      // every stored dose -- so if the read itself fails, do NOT fall back to
+      // the stale list: say so and log nothing.
+      final List<PrnLog> stored;
+      try {
+        stored = await _db.prnLogsForMedication(medId);
+      } catch (e, st) {
+        debugPrint('Reading the as-needed logs failed: $e\n$st');
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text("Couldn't log the dose. Try again.")),
+          );
+        }
+        return;
+      }
       if (!mounted) return;
       final takenAts = [for (final l in stored) l.takenAt];
       final warning = PrnLimits.warningFor(med, takenAts, now);

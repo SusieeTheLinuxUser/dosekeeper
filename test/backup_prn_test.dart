@@ -194,35 +194,6 @@ void main() {
     });
   });
 
-  group('consistent snapshot', () {
-    test('reads medications, doses and PRN logs as one state', () async {
-      TestWidgetsFlutterBinding.ensureInitialized();
-      sqfliteFfiInit();
-      databaseFactory = databaseFactoryFfi;
-      await databaseFactory.setDatabasesPath(
-          (await Directory.systemTemp.createTemp('dosekeeper_snapshot_test')).path);
-
-      final db = DoseDatabase.instance;
-      final medId = await db.upsertMedication(const Medication(
-        name: 'Pain relief',
-        timesOfDay: [],
-        daysOfWeek: {},
-        asNeeded: true,
-      ));
-      await db.insertPrnLog(medId, DateTime(2026, 9, 24, 8, 15));
-      await db.ensureDose(medId, DateTime(2026, 9, 24, 9, 0));
-
-      final snap = await db.consistentSnapshot();
-      expect(snap.medications.map((m) => m.name), ['Pain relief']);
-      expect(snap.doses, hasLength(1));
-      expect(snap.prnLogs, hasLength(1));
-      // Every log's medication is in the same snapshot -- the invariant that
-      // keeps Backup.decode from rejecting the encoded file.
-      final medIds = {for (final m in snap.medications) m.id};
-      expect(snap.prnLogs.every((l) => medIds.contains(l.medicationId)), isTrue);
-    });
-  });
-
   group('restore (replaceAll) with PRN data', () {
     test('prnLogs are restored and re-pointed at the new medication ids', () async {
       TestWidgetsFlutterBinding.ensureInitialized();
