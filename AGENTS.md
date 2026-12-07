@@ -710,6 +710,13 @@ the user's phone. `master` is branch-protected — see "Git workflow" below.
   readable files: that would need sign-in and network access. Switch seen on hardware; **a real
   backup through it is confirmed on an emulator only** (see "Current state"). Check with `adb -s <serial> shell bmgr backupnow dev.susiee.dosekeeper`, with the switch on: on the emulator, off was rejected with -1002, which we read as an empty backup.
 
+- **History page** (`lib/ui/history_page.dart`, third tab in the main navigation,
+  `lib/models/history.dart` for the pure grouping) — everything ever taken, newest
+  first, grouped by day: scheduled doses with their status and the actual time they
+  were acted on, plus as-needed (PRN) logs. Filterable by medication; deleted
+  medications keep their history and appear in the filter as "(deleted)". Read-only,
+  apart from deleting an as-needed log entry (confirm dialog). Reuses the existing
+  models and database helpers; no new dependencies.
 - **"As-needed" (PRN) medications** (DB v4, backup format 2) — a medication can be
   as-needed instead of scheduled: the editor's "As needed (PRN)" toggle clears its
   times/days, and optional safety limits (minimum hours between doses, max doses per
@@ -770,7 +777,7 @@ the user's phone. `master` is branch-protected — see "Git workflow" below.
 
 ### Not implemented yet
 
-1. Dose history screen; pausing a med without deleting it (editing medications already exists; the `active` flag is not exposed in the editor).
+1. Pausing a med without deleting it (editing medications already exists; the `active` flag is not exposed in the editor).
 
 ### Future feature ideas (not prioritized, not committed to)
 

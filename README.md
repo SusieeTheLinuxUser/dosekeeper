@@ -44,8 +44,11 @@ See [dontkillmyapp.com](https://dontkillmyapp.com) for per-manufacturer steps.
 - **As-needed (PRN) medications**: no schedule or alarms — a "Took one" button on the
   Today screen logs each dose at the exact time, with optional safety limits (minimum
   hours between doses, max doses per 24h) that show a warning dialog, never block.
-  A logged dose can be undone from the snackbar for a few seconds (deleting one later
-  from the History page comes with the planned History view)
+  A logged dose can be undone from the snackbar for a few seconds and deleted later
+  from the History page
+- **History page**: everything taken, newest first, grouped by day — scheduled doses
+  with status and actual time, and as-needed logs. Filter by medication; as-needed
+  entries can be deleted there
 - Medications and dose history stored locally in SQLite
 
 - Persistent notification for any dose still outstanding past its grace period,
@@ -55,7 +58,7 @@ See [dontkillmyapp.com](https://dontkillmyapp.com) for per-manufacturer steps.
   and restore from a backup file
 - Optional Android Google backup, off unless you turn it on
 
-Planned: a dose history view and the ability to pause a medication without deleting it. Editing medications is already supported.
+Planned: the ability to pause a medication without deleting it. Editing medications is already supported.
 
 ## Building
 
