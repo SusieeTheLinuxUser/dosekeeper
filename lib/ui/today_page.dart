@@ -29,6 +29,7 @@ class TodayPageState extends State<TodayPage> {
   bool _batteryOk = true;
   bool _notificationsOk = true;
   bool _fullScreenOk = true;
+  bool _alarmChannelOk = true;
   // Battery *level*, distinct from _batteryOk (the optimisation whitelist).
   bool _batteryLevelOk = true;
   bool _backupsOn = true;
@@ -71,6 +72,7 @@ class TodayPageState extends State<TodayPage> {
     final battery = await AlarmBridge.isIgnoringBatteryOptimizations();
     final notifications = await AlarmBridge.hasNotificationPermission();
     final fullScreen = await AlarmBridge.canUseFullScreenIntent();
+    final alarmChannelBlocked = await AlarmBridge.isAlarmChannelBlocked();
     final batteryLow = await AlarmBridge.isBatteryLow();
     // After sync, so the backup includes anything just drained from the alarm screen.
     final backup = await BackupService.instance.backUpQuietly();
@@ -91,6 +93,7 @@ class TodayPageState extends State<TodayPage> {
       _batteryOk = battery;
       _notificationsOk = notifications;
       _fullScreenOk = fullScreen;
+      _alarmChannelOk = !alarmChannelBlocked;
       _batteryLevelOk = !batteryLow;
       // A failed status read counts as "on": the failure itself is shown instead.
       _backupsOn = backup?.enabled ?? true;
@@ -185,6 +188,17 @@ class TodayPageState extends State<TodayPage> {
           actionLabel: 'Fix',
           onAction: () =>
               _fixThenRefresh(AlarmBridge.openFullScreenIntentSettings),
+        ),
+      // The channel itself can be off even with permission granted and the app-level
+      // full-screen switch on: the ringing notification (and the lockscreen takeover
+      // riding on it) is then silently dropped, so say so while it can still be fixed.
+      if (!_alarmChannelOk)
+        _Warning(
+          text: 'The "Medication alarms" channel is off. The alarm will ring but '
+              'won\'t take over the lockscreen.',
+          actionLabel: 'Fix',
+          onAction: () =>
+              _fixThenRefresh(AlarmBridge.openAlarmChannelSettings),
         ),
       // A refused alarm never rings, and nothing else would say so until the dose is
       // already missed.

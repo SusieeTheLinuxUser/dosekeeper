@@ -79,13 +79,6 @@ class AlarmService : Service() {
         return START_REDELIVER_INTENT
     }
 
-    private fun dueFrom(intent: Intent) = Due(
-        intent.getLongExtra(AlarmScheduler.EXTRA_DOSE_ID, -1L),
-        intent.getStringExtra(AlarmScheduler.EXTRA_MED_NAME) ?: "Medication",
-        intent.getStringExtra(AlarmScheduler.EXTRA_DOSAGE) ?: "",
-        intent.getLongExtra(AlarmScheduler.EXTRA_TRIGGER_AT, System.currentTimeMillis()),
-    )
-
     private fun startRinging(intent: Intent) {
         val due = dueFrom(intent)
         Log.i(TAG, "ringing dose=${due.id} med=${due.name}")
@@ -285,6 +278,20 @@ class AlarmService : Service() {
         private const val RAMP_STEP_MS = 1000L
         const val EXTRA_RING_ON_OPEN = "ring_on_open"
 
+        /**
+         * True when the user (or an OEM) switched the "Medication alarms" channel off:
+         * the ringing foreground-service notification -- and with it the full-screen
+         * intent that takes over the lockscreen -- is then silently dropped, while the
+         * audio still rings. A channel that doesn't exist yet can't be blocked (it is
+         * created on the first ring, allowed by default).
+         */
+        fun isChannelBlocked(context: Context): Boolean {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val channel = nm.getNotificationChannel(CHANNEL_ID) ?: return false
+            return channel.importance == NotificationManager.IMPORTANCE_NONE
+        }
+
         private fun createChannel(context: Context) {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
             val channel = NotificationChannel(
@@ -336,6 +343,14 @@ class AlarmService : Service() {
                 .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
                 .build()
         }
+
+        /** The dose an alarm/ring intent carries. Internal so AlarmReceiver records the same one. */
+        internal fun dueFrom(intent: Intent) = Due(
+            intent.getLongExtra(AlarmScheduler.EXTRA_DOSE_ID, -1L),
+            intent.getStringExtra(AlarmScheduler.EXTRA_MED_NAME) ?: "Medication",
+            intent.getStringExtra(AlarmScheduler.EXTRA_DOSAGE) ?: "",
+            intent.getLongExtra(AlarmScheduler.EXTRA_TRIGGER_AT, System.currentTimeMillis()),
+        )
 
         /** The doses as extras: the alarm screen's intent, and the fallback notification. */
         fun dosesBundle(doses: List<Due>) = Bundle().apply {

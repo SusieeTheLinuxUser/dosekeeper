@@ -175,13 +175,22 @@ class DoseScheduler {
       // An orphan whose cancel failed keeps its row for the next sync; it is
       // not part of the schedule, so it must not be armed again.
       if (med == null || dose.id == null || !med.coversSlot(dose.scheduledAt)) continue;
-      final armed = await AlarmBridge.scheduleDose(
-        doseId: dose.id!,
-        triggerAt: dose.scheduledAt,
-        medName: med.name,
-        dosage: med.dosage,
-      );
-      if (!armed) failed++;
+      // One channel-level failure must not abort the loop: every later dose would
+      // stay unarmed, and the fired-event and notification steps after this loop
+      // would never run. Count it like a refusal and keep going, the way the
+      // orphan loop above does.
+      try {
+        final armed = await AlarmBridge.scheduleDose(
+          doseId: dose.id!,
+          triggerAt: dose.scheduledAt,
+          medName: med.name,
+          dosage: med.dosage,
+        );
+        if (!armed) failed++;
+      } on PlatformException catch (e) {
+        debugPrint('Arming dose ${dose.id} failed: $e');
+        failed++;
+      }
     }
     unarmedAlarms = failed;
   }

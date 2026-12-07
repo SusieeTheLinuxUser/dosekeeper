@@ -20,9 +20,10 @@ object AlarmChannel {
                 val triggerAt = (call.argument<Number>("triggerAt")!!).toLong()
                 // Sync read this dose as upcoming, then its alarm fired while sync was
                 // still running: a fired record already exists for it. Arming the now-past
-                // time would ring it a second time at once -- so count it as done.
-                val fired = DeviceStorage.prefs(context, BootReceiver.PREFS)
-                    .contains("${AlarmReceiver.KEY_FIRED_PREFIX}$doseId")
+                // time would ring it a second time at once -- so count it as done. Both
+                // copies, like FiredAlarmEvents.read: a record surviving only in the
+                // retained credential copy must still stop the re-arm.
+                val fired = FiredAlarmEvents.hasFired(context, doseId)
                 result.success(
                     fired && triggerAt <= System.currentTimeMillis() ||
                         AlarmScheduler.schedule(
@@ -137,6 +138,12 @@ object AlarmChannel {
 
 /** Fired records stay native until the database confirms each one was saved. */
 internal object FiredAlarmEvents {
+    /** True if either prefs copy holds a fired record for [doseId]. */
+    fun hasFired(context: Context, doseId: Long): Boolean {
+        val key = "${AlarmReceiver.KEY_FIRED_PREFIX}$doseId"
+        return copies(context).any { it.contains(key) }
+    }
+
     fun read(context: Context): List<Map<String, Any>> {
         val latest = mutableMapOf<Long, Long>()
         copies(context).forEach { prefs ->

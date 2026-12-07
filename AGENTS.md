@@ -19,6 +19,34 @@ feature. Do not trade it away for elegance or convenience.
 
 ## Current state (2026-11-04)
 
+2026-12-07 (whole-app audit fixes, each finding first verified in the code; PR into
+`dev`, branch `fix/whole-app-audit`): **a missed-dose notification's Taken/Skip now
+commits** (was `apply()`, so a kill in its ~100 ms window lost the answer while the
+cancel committed -- the dose could be recorded missed although taken), with the same
+rollback-on-failed-commit as the alarm screen. **The alarm screen's own answers now
+write the answered marker too**, and the screen's answered filter also consults
+`pending_action_*` (at/after the ring's start, like `RingingDoseStore`), so a screen
+Android rebuilds from its first intent after a kill no longer re-lists a dose the
+screen itself answered -- Snooze there is a no-op for it instead of re-arming it.
+`dueAgain` now also clears a superseded SNOOZE record, so the snooze's own ring is
+never hidden by it. **Snooze keeps the dose's real ring start** (`ringStart =
+triggerAt`), so a reboot during a snooze counts the 2 h window from the dose.
+**The Today screen warns when the "Medication alarms" channel is off** (the ringing
+notification and the lockscreen takeover are silently dropped then), with a Fix button
+opening that channel's settings (`isAlarmChannelBlocked`/`openAlarmChannelSettings`).
+Lows: `fired_at_` commits; `scheduleDose`'s already-fired check reads both prefs
+copies (`FiredAlarmEvents.hasFired`); `_armAlarms` catches per-dose
+`PlatformException` into `unarmedAlarms` like the orphan loop; `AlarmReceiver` now
+writes the ringing store **before** `forget()` (a reboot in the old gap found the dose
+in neither store and lost the ring); backup `decode` rejects duplicate
+(medication, scheduledAt) slots; `Dose.fromRow` returns null on a NULL
+medication_id/scheduled_at row and the queries skip it; `BackgroundSync.finish()`
+guards `engine.destroy()` with try/finally so `running` can't stick true; backup
+timestamps keep sub-second digits when present. Dart tests cover each (rearm,
+backup, row, channel-warning files); Kotlin tests (AlarmActivityTest,
+AlarmPathFixesTest) run in CI -- `android/gradlew` is still generated-only, so they
+were not run locally. `flutter analyze` clean, `flutter test` green (Warsaw + Nuuk).
+
 2026-12-06 (bug hunt for 1.2.1, each finding checked in the code and probed under
 TZ=America/New_York and Europe/Warsaw): **a written backup could restore to a different
 schedule.** A hand-edited row can hold a time outside 00:00-23:59 (`Medication.fromRow`

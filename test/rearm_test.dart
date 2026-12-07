@@ -24,6 +24,7 @@ void main() {
   var firedAtWhenAck = <int, DateTime?>{};
   var failCancel = false; // every cancelDose throws, as a refused platform call
   var failCancelOnce = 0; // 1 = only the next cancelDose throws
+  var failSchedule = false; // every scheduleDose throws, as a channel-level failure
 
   setUpAll(() async {
     sqfliteFfiInit();
@@ -41,6 +42,7 @@ void main() {
         switch (call.method) {
           case 'scheduleDose':
             scheduleCalls++;
+            if (failSchedule) throw PlatformException(code: 'schedule_failed');
             armed[args['doseId'] as int] = (args['triggerAt'] as num).toInt();
             return true;
           case 'cancelDose':
@@ -90,6 +92,7 @@ void main() {
     firedEvents = [];
     firedAtWhenAck = {};
     failCancel = false;
+    failSchedule = false;
     // DoseDatabase is a singleton; isolate tests by clearing its rows instead
     // of re-opening at a new path.
     final conn = await DoseDatabase.instance.database;
@@ -597,6 +600,37 @@ void main() {
     failCancel = false;
     await scheduler.sync(now: DateTime(2026, 11, 9, 8, 31));
     expect(scheduler.uncancelledOrphans, 0);
+  });
+
+  test('a throwing scheduleDose does not abort arming the rest or the steps after',
+      () async {
+    final medA = await addMed(timesOfDay: [540]); // 09:00
+    await addMed(timesOfDay: [600]); // 10:00
+    final now = DateTime(2026, 11, 9, 8, 0);
+    // A fired event waiting to be drained, to prove the steps after _armAlarms run.
+    final firedId = await db.ensureDose(medA, DateTime(2026, 11, 9, 9, 0));
+    final firedAt = DateTime(2026, 11, 9, 9, 0, 2);
+    firedEvents = [
+      {'doseId': firedId, 'firedAt': ms(firedAt)},
+    ];
+    failSchedule = true;
+
+    await scheduler.sync(now: now); // must not throw
+
+    final upcoming = await db.upcomingPendingDoses(now, now.add(DoseScheduler.horizon));
+    expect(scheduleCalls, upcoming.length,
+        reason: 'every upcoming dose got a scheduleDose call, none aborted the loop');
+    expect(armed, isEmpty, reason: 'the mock armed nothing while failing');
+    expect(scheduler.unarmedAlarms, upcoming.length,
+        reason: 'each throw is counted like a refusal, so Today shows them');
+    expect((await db.dose(firedId!))?.firedAt, firedAt,
+        reason: 'the fired-event step after the arming loop still ran');
+    expect(firedEvents, isEmpty, reason: '...and acknowledged it');
+
+    failSchedule = false;
+    await scheduler.sync(now: now);
+    expect(scheduler.unarmedAlarms, 0, reason: 'the next sync arms everything again');
+    expect(armed.keys.toSet(), upcoming.map((d) => d.id).toSet());
   });
 
   test('cancelling a medication\'s alarms tries every dose, then reports the failure', () async {

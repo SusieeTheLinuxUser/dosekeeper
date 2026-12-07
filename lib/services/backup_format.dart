@@ -102,9 +102,17 @@ class Backup {
         for (final d in json['doses'] as List<dynamic>)
           _decodeDose(d as Map<String, dynamic>),
       ];
+      final slots = <(int, DateTime)>{};
       for (final d in doses) {
         if (!medIds.contains(d.medicationId)) {
           throw FormatException('a dose refers to missing medication ${d.medicationId}');
+        }
+        // replaceAll inserts with ConflictAlgorithm.ignore, so a duplicate
+        // (medicationId, scheduledAt) would restore silently short -- fewer dose
+        // records than the file claims, with no error. Reject the file instead.
+        if (!slots.add((d.medicationId, d.scheduledAt))) {
+          throw FormatException(
+              'two doses share medication ${d.medicationId} at ${formatTimestamp(d.scheduledAt)}');
         }
       }
 
@@ -185,12 +193,17 @@ class Backup {
   }
 
   /// Local wall-clock time plus its UTC offset, e.g. `2026-09-21T07:00:00+02:00`.
+  /// Sub-second digits are written only when there are any, so a millisecond-exact
+  /// timestamp round-trips byte-for-byte and second-precision ones stay as they were.
   static String formatTimestamp(DateTime t) {
     final local = t.toLocal();
     final offset = local.timeZoneOffset;
     final minutes = offset.inMinutes.abs();
     String two(int n) => n.toString().padLeft(2, '0');
-    return '${DateFormat("yyyy-MM-dd'T'HH:mm:ss").format(local)}'
+    final millis = local.millisecond == 0
+        ? ''
+        : '.${local.millisecond.toString().padLeft(3, '0')}';
+    return '${DateFormat("yyyy-MM-dd'T'HH:mm:ss").format(local)}$millis'
         '${offset.isNegative ? '-' : '+'}${two(minutes ~/ 60)}:${two(minutes % 60)}';
   }
 

@@ -129,7 +129,9 @@ class DoseDatabase {
       whereArgs: [from.millisecondsSinceEpoch, to.millisecondsSinceEpoch],
       orderBy: 'scheduled_at',
     );
-    return rows.map(Dose.fromRow).toList();
+    // fromRow is null on a hand-corrupted row (null medication_id/scheduled_at):
+    // skip it instead of throwing out of every query.
+    return rows.map(Dose.fromRow).whereType<Dose>().toList();
   }
 
   Future<Dose?> dose(int id) async {
@@ -177,7 +179,7 @@ class DoseDatabase {
   Future<List<Dose>> allDoses() async {
     final db = await database;
     final rows = await db.query('doses', orderBy: 'scheduled_at');
-    return rows.map(Dose.fromRow).toList();
+    return rows.map(Dose.fromRow).whereType<Dose>().toList();
   }
 
   /// Replaces all medications and doses with [meds] and [doses], atomically: either the
@@ -234,7 +236,7 @@ class DoseDatabase {
       whereArgs: [cutoff.millisecondsSinceEpoch, DoseStatus.pending.name],
       orderBy: 'scheduled_at',
     );
-    return rows.map(Dose.fromRow).toList();
+    return rows.map(Dose.fromRow).whereType<Dose>().toList();
   }
 
   /// Doses still in the future, used to arm native alarms.
@@ -250,7 +252,7 @@ class DoseDatabase {
       ],
       orderBy: 'scheduled_at',
     );
-    return rows.map(Dose.fromRow).toList();
+    return rows.map(Dose.fromRow).whereType<Dose>().toList();
   }
 
   /// Per-day taken/total counts, for the activity grid.

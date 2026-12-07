@@ -122,13 +122,21 @@ object BackgroundSync {
 
     /** Tears the run down: engine, timeout, and every pending broadcast result. */
     private fun finish() {
-        engine?.destroy()
-        engine = null
-        running = false
-        timeout?.let { handler.removeCallbacks(it) }
-        timeout = null
-        pendings.forEach { it.finish() }
-        pendings.clear()
+        try {
+            engine?.destroy()
+        } catch (e: Exception) {
+            // A throw here must not leave running = true: every later request would then
+            // just set again = true and never rerun -- background re-arming dead until
+            // the process restarts.
+            Log.e(TAG, "couldn't tear down the background sync engine", e)
+        } finally {
+            engine = null
+            running = false
+            timeout?.let { handler.removeCallbacks(it) }
+            timeout = null
+            pendings.forEach { it.finish() }
+            pendings.clear()
+        }
         if (again) {
             again = false
             // Rerun once. The triggering broadcasts' pending results are already

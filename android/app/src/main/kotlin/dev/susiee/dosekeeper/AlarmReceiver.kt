@@ -16,19 +16,7 @@ class AlarmReceiver : BroadcastReceiver() {
         val doseId = intent.getLongExtra(AlarmScheduler.EXTRA_DOSE_ID, -1L)
         Log.i(TAG, "alarm fired for dose $doseId")
 
-        // Record that the OS actually delivered this broadcast, before anything else
-        // that could go wrong (service start failing, ringing failing, the app crashing).
-        // This is the ground truth for "did the alarm really fire" -- without it, a dose
-        // that's still "skipped"/"missed" hours later is ambiguous: did the alarm never
-        // ring (a real bug, the exact failure mode this app exists to catch), or did it
-        // ring and get ignored/dealt with later (not a bug at all)? Recorded here, first,
-        // so the answer survives even if everything downstream fails.
-        DeviceStorage.prefs(context, BootReceiver.PREFS)
-            .edit()
-            .putLong("$KEY_FIRED_PREFIX$doseId", System.currentTimeMillis())
-            .apply()
-        AlarmScheduler.forget(context, doseId) // fired: nothing left to re-arm after a reboot
-        AlarmActivity.dueAgain(context, doseId) // due now: an alarm screen must list it
+        recordFired(context, intent)
 
         val serviceIntent = Intent(context, AlarmService::class.java).apply {
             action = AlarmService.ACTION_RING
@@ -64,5 +52,38 @@ class AlarmReceiver : BroadcastReceiver() {
         private const val TAG = "DoseKeeper/Receiver"
         private const val RING_FIRST_DELAY_MS = 3_000L
         const val KEY_FIRED_PREFIX = "fired_at_"
+
+        /**
+         * Everything the fire must leave behind durably, before the ring is started:
+         * the fired record, the ringing-store entry, then the registry removal last.
+         * A reboot or package replace landing anywhere in between finds the dose in the
+         * registry (until forget) or in the ringing store (after), so rearmAll re-arms it;
+         * forgetting first would leave a window where it is in neither and the ring is
+         * lost for good.
+         */
+        internal fun recordFired(context: Context, intent: Intent) {
+            val doseId = intent.getLongExtra(AlarmScheduler.EXTRA_DOSE_ID, -1L)
+
+            // Record that the OS actually delivered this broadcast, before anything else
+            // that could go wrong (service start failing, ringing failing, the app crashing).
+            // This is the ground truth for "did the alarm really fire" -- without it, a dose
+            // that's still "skipped"/"missed" hours later is ambiguous: did the alarm never
+            // ring (a real bug, the exact failure mode this app exists to catch), or did it
+            // ring and get ignored/dealt with later (not a bug at all)? Recorded here, first,
+            // so the answer survives even if everything downstream fails. commit, not apply:
+            // a kill within apply()'s ~100 ms write window would lose it.
+            val fired = DeviceStorage.prefs(context, BootReceiver.PREFS).edit()
+                .putLong("$KEY_FIRED_PREFIX$doseId", System.currentTimeMillis())
+            if (!fired.commit()) {
+                Log.e(TAG, "couldn't persist the fired record for dose $doseId")
+            }
+            AlarmActivity.dueAgain(context, doseId) // due now: an alarm screen must list it
+            // The ring's durable record lands before the registry entry goes (see above).
+            // readd, not add: a dose already answered for this ring, or past the missed
+            // grace, must not come back through a reboot. The service adds it again on
+            // start (same id), and notifyInstead does too on the fallback path.
+            RingingDoseStore(context).readd(AlarmService.dueFrom(intent))
+            AlarmScheduler.forget(context, doseId) // fired: nothing left to re-arm after a reboot
+        }
     }
 }

@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.util.Log
 import androidx.core.app.NotificationCompat
 
 /**
@@ -143,11 +144,31 @@ class OutstandingActionReceiver : BroadcastReceiver() {
         ) {
             return
         }
-        DeviceStorage.prefs(context, BootReceiver.PREFS)
-            .edit()
+        // commit, not apply: apply writes about 100 ms later, and the cancel below commits
+        // its registry removal right away -- a kill or power cut in that window would
+        // cancel the alarm but lose this record, and the next sync would record the dose
+        // missed although the user tapped Taken. Same rollback on failure as the alarm
+        // screen's finishWith: commit() changes the in-memory copy even when the disk
+        // write fails, so the unsaved record must be put back.
+        val actions = DeviceStorage.prefs(context, BootReceiver.PREFS)
+        val before = actions.all
+        val prefs = actions.edit()
             .putString("pending_action_$doseId", action)
             .putLong("pending_action_at_$doseId", System.currentTimeMillis())
-            .apply()
+        if (!prefs.commit()) {
+            actions.edit().apply {
+                for (key in listOf("pending_action_$doseId", "pending_action_at_$doseId")) {
+                    when (val old = before[key]) {
+                        is String -> putString(key, old)
+                        is Long -> putLong(key, old)
+                        else -> remove(key)
+                    }
+                }
+            }.apply()
+            Log.e("DoseKeeper/Outstanding", "couldn't persist the $action for dose $doseId")
+            // Fails safe either way: the dose stays pending (missed after its grace) and
+            // the notification comes back on the next sync, never a wrong record.
+        }
         // Anything still armed or ringing for the dose -- e.g. a snooze alarm set before
         // it became missed -- must not ring for a dose that's now resolved.
         AlarmScheduler.cancel(context, doseId)
