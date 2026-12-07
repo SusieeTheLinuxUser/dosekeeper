@@ -29,15 +29,31 @@ object OutstandingNotifier {
     const val ACTION_SKIPPED = "SKIPPED"
     private const val REQ_TAKEN = 1
     private const val REQ_SKIPPED = 2
+    // What was last posted, so a failed answer save can re-post it with a note
+    // (showSaveFailed) even from a fresh process.
+    private const val KEY_LAST_TITLE = "outstanding_last_title"
+    private const val KEY_LAST_TEXT = "outstanding_last_text"
+    private const val KEY_LAST_SHOWN_AT = "outstanding_last_shown_at"
+    private const val KEY_LAST_DOSE_ID = "outstanding_last_dose_id"
+    private const val SAVE_FAILED_NOTE = "Couldn't save that answer — tap Taken or Skip again."
 
     /**
      * [shownAt] is the moment the listed doses were worked out, so a swipe discards only those.
      * [doseId] is set only when the notification covers exactly one dose -- it then gets
      * Taken/Skip buttons. With several, one tap resolving them all is too easy to get
      * wrong for medication, so the tap just opens the app as before.
+     * [saveFailed] appends a "couldn't save" note to [text] (see showSaveFailed).
      */
-    fun show(context: Context, title: String, text: String, shownAt: Long, doseId: Long? = null) {
+    fun show(
+        context: Context,
+        title: String,
+        text: String,
+        shownAt: Long,
+        doseId: Long? = null,
+        saveFailed: Boolean = false,
+    ) {
         createChannel(context)
+        rememberLast(context, title, text, shownAt, doseId)
 
         val openApp = PendingIntent.getActivity(
             context,
@@ -61,7 +77,7 @@ object OutstandingNotifier {
         val builder = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_popup_reminder)
             .setContentTitle(title)
-            .setContentText(text)
+            .setContentText(if (saveFailed) "$text\n$SAVE_FAILED_NOTE" else text)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .setCategory(NotificationCompat.CATEGORY_REMINDER)
             .setAutoCancel(false)
@@ -100,6 +116,42 @@ object OutstandingNotifier {
     fun clear(context: Context) {
         (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
             .cancel(NOTIFICATION_ID)
+    }
+
+    /**
+     * Re-posts the last notification with a "couldn't save" note, after an answer failed
+     * to commit: the user must see the answer did not land, while the Taken/Skip buttons
+     * stay armed (same dose id) for a retry. Same [shownAt], so a swipe still discards
+     * exactly the doses it would have.
+     */
+    fun showSaveFailed(context: Context, doseId: Long) {
+        val prefs = DeviceStorage.prefs(context, BootReceiver.PREFS)
+        show(
+            context,
+            title = prefs.getString(KEY_LAST_TITLE, null) ?: "Missed dose",
+            text = prefs.getString(KEY_LAST_TEXT, null) ?: "",
+            shownAt = prefs.getLong(KEY_LAST_SHOWN_AT, System.currentTimeMillis()),
+            doseId = if (prefs.contains(KEY_LAST_DOSE_ID)) prefs.getLong(KEY_LAST_DOSE_ID, doseId) else doseId,
+            saveFailed = true,
+        )
+    }
+
+    /** Remembers what was last posted (raw values, without any failure note). */
+    private fun rememberLast(context: Context, title: String, text: String, shownAt: Long, doseId: Long?) {
+        // Not alarm-critical, so apply, and only when something changed: show() runs on
+        // every sync while doses are overdue, and commits would block the calling thread.
+        val prefs = DeviceStorage.prefs(context, BootReceiver.PREFS)
+        val edit = prefs.edit()
+        var changed = false
+        if (prefs.getString(KEY_LAST_TITLE, null) != title) { edit.putString(KEY_LAST_TITLE, title); changed = true }
+        if (prefs.getString(KEY_LAST_TEXT, null) != text) { edit.putString(KEY_LAST_TEXT, text); changed = true }
+        if (prefs.getLong(KEY_LAST_SHOWN_AT, -1L) != shownAt) { edit.putLong(KEY_LAST_SHOWN_AT, shownAt); changed = true }
+        val oldDoseId = if (prefs.contains(KEY_LAST_DOSE_ID)) prefs.getLong(KEY_LAST_DOSE_ID, -1L) else null
+        if (oldDoseId != doseId) {
+            if (doseId == null) edit.remove(KEY_LAST_DOSE_ID) else edit.putLong(KEY_LAST_DOSE_ID, doseId)
+            changed = true
+        }
+        if (changed) edit.apply()
     }
 
     private fun createChannel(context: Context) {
@@ -165,10 +217,12 @@ class OutstandingActionReceiver : BroadcastReceiver() {
                 }
             }.apply()
             Log.e("DoseKeeper/Outstanding", "couldn't persist the $action for dose $doseId")
-            // The answer is NOT saved: keep the notification up (its Taken/Skip buttons
-            // stay tappable for a retry) and leave the alarm alone -- cancelling and
-            // clearing here would drop the reminder with nothing on disk, the way the
-            // alarm screen keeps ringing when its own save fails.
+            // The answer is NOT saved: keep the notification up and say so -- re-post it
+            // with a "couldn't save, tap again" note, its Taken/Skip buttons still armed --
+            // and leave the alarm alone. Cancelling and clearing here would drop the
+            // reminder with nothing on disk, the way the alarm screen keeps ringing when
+            // its own save fails.
+            OutstandingNotifier.showSaveFailed(context, doseId)
             return
         }
         // Anything still armed or ringing for the dose -- e.g. a snooze alarm set before

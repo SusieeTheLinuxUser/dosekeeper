@@ -56,7 +56,9 @@ ring and answer -- the marker is durably cleared on every fire), with the ring-s
 time guard kept only for `pending_action_*`; a failed save on the missed-dose
 notification no longer cancels the alarm or clears the reminder (retry stays possible);
 the blocked-channel Robolectric test no longer delete+recreates a channel (the shadow
-restores deleted ones).
+restores deleted ones). Follow-up on the same thread: a failed Taken/Skip save on the
+missed-dose notification now re-posts it with a "Couldn't save that answer — tap Taken
+or Skip again." note (buttons still armed, same shownAt), instead of only logging.
 
 2026-12-06 (bug hunt for 1.2.1, each finding checked in the code and probed under
 TZ=America/New_York and Europe/Warsaw): **a written backup could restore to a different

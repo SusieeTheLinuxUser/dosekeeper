@@ -1,10 +1,13 @@
 package dev.susiee.dosekeeper
 
 import android.app.AlarmManager
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
+import android.content.SharedPreferences
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -101,5 +104,67 @@ class AlarmPathFixesTest {
             NotificationChannel(AlarmService.CHANNEL_ID, "Medication alarms", NotificationManager.IMPORTANCE_NONE),
         )
         assertTrue(AlarmService.isChannelBlocked(context))
+    }
+
+    @Test fun aFailedAnswerSaveKeepsTheAlarmAndRepostsTheNotificationWithARetryNote() {
+        val now = System.currentTimeMillis()
+        DeviceStorage.migrated.add(BootReceiver.PREFS) // skip the move; the raw prefs get wrapped below
+        assertTrue(AlarmScheduler.schedule(context, 7, now + 600_000, "Med", ""))
+        // Post the notification as Dart's sync would (one missed dose: Taken/Skip buttons).
+        OutstandingNotifier.show(context, "1 dose missed", "Med", now, doseId = 7L)
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        assertEquals(1, nm.activeNotifications.count { it.id == 4243 })
+
+        val failing = FailingCommitContext()
+        val intent = Intent(failing.context, OutstandingActionReceiver::class.java)
+            .putExtra(AlarmScheduler.EXTRA_DOSE_ID, 7L)
+            .putExtra(OutstandingNotifier.EXTRA_ACTION, OutstandingNotifier.ACTION_TAKEN)
+        OutstandingActionReceiver().onReceive(failing.context, intent)
+
+        // Nothing was saved: the alarm is still armed and no pending action was left...
+        assertEquals(1, shadowOf(context.getSystemService(AlarmManager::class.java)).scheduledAlarms.size)
+        assertFalse(DeviceStorage.prefs(context, BootReceiver.PREFS).contains("pending_action_7"))
+        // ...and the notification is still up, now saying the save failed, buttons intact.
+        val posted = nm.activeNotifications.first { it.id == 4243 }
+        val text = posted.notification.extras.getString(Notification.EXTRA_TEXT)!!
+        assertTrue(text.contains("Med"))
+        assertTrue(text.contains("Couldn't save"))
+        assertEquals(2, posted.notification.actions?.size ?: 0) // Taken + Skip, still retryable
+    }
+
+    /** A context whose device-protected BootReceiver.PREFS always fail commit(). */
+    private inner class FailingCommitContext {
+        private val device = context.createDeviceProtectedStorageContext()
+        private val real = device.getSharedPreferences(BootReceiver.PREFS, 0)
+        private val failing = object : SharedPreferences by real {
+            override fun edit(): SharedPreferences.Editor {
+                val editor = real.edit()
+                return object : SharedPreferences.Editor by editor {
+                    override fun putString(key: String?, value: String?): SharedPreferences.Editor {
+                        editor.putString(key, value)
+                        return this
+                    }
+                    override fun putLong(key: String?, value: Long): SharedPreferences.Editor {
+                        editor.putLong(key, value)
+                        return this
+                    }
+                    override fun remove(key: String?): SharedPreferences.Editor {
+                        editor.remove(key)
+                        return this
+                    }
+                    override fun commit(): Boolean {
+                        // Like a failed disk write: the in-memory copy changes anyway.
+                        editor.apply()
+                        return false
+                    }
+                }
+            }
+        }
+        val context = object : ContextWrapper(this@AlarmPathFixesTest.context) {
+            override fun createDeviceProtectedStorageContext() = object : ContextWrapper(device) {
+                override fun getSharedPreferences(name: String, mode: Int) =
+                    if (name == BootReceiver.PREFS) failing else super.getSharedPreferences(name, mode)
+            }
+        }
     }
 }
