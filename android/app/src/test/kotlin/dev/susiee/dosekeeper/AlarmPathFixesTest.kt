@@ -278,11 +278,11 @@ class AlarmPathFixesTest {
         assertEquals(0, posted.notification.actions?.size ?: 0)
     }
 
-    /** A context whose device-protected BootReceiver.PREFS always fail commit(). */
-    private inner class FailingCommitContext {
+    /** A context whose device-protected [prefsName] always fail commit(). */
+    private inner class FailingCommitContext(private val prefsName: String = BootReceiver.PREFS) {
         private val outer: Context = this@AlarmPathFixesTest.context
         private val device = outer.createDeviceProtectedStorageContext()
-        private val real = device.getSharedPreferences(BootReceiver.PREFS, 0)
+        private val real = device.getSharedPreferences(prefsName, 0)
         private val failing = object : SharedPreferences by real {
             override fun edit(): SharedPreferences.Editor {
                 val editor = real.edit()
@@ -308,10 +308,40 @@ class AlarmPathFixesTest {
             }
         }
         val wrapped: Context = object : ContextWrapper(outer) {
+            // RingingDoseStore works from context.applicationContext; without this the
+            // wrapper would be bypassed and the real (working) prefs used.
+            override fun getApplicationContext(): Context = this
             override fun createDeviceProtectedStorageContext() = object : ContextWrapper(device) {
                 override fun getSharedPreferences(name: String, mode: Int) =
-                    if (name == BootReceiver.PREFS) failing else super.getSharedPreferences(name, mode)
+                    if (name == prefsName) failing else super.getSharedPreferences(name, mode)
             }
         }
+    }
+
+    @Test fun aFailedRingingStoreWriteKeepsTheRegistryEntryForRebootRecovery() {
+        val now = System.currentTimeMillis()
+        DeviceStorage.migrated.addAll(
+            setOf(
+                "dosekeeper_armed_alarms", BootReceiver.PREFS, "dosekeeper_answered_doses",
+                "dosekeeper_settings", "dosekeeper_ringing_doses",
+            ),
+        ) // skip the move; the ringing-store prefs get wrapped below
+        assertTrue(AlarmScheduler.schedule(context, 7, now + 60_000, "Med", "1"))
+        val failing = FailingCommitContext("dosekeeper_ringing_doses").wrapped
+        val intent = Intent(failing, AlarmReceiver::class.java)
+            .putExtra(AlarmScheduler.EXTRA_DOSE_ID, 7L)
+            .putExtra(AlarmScheduler.EXTRA_MED_NAME, "Med")
+            .putExtra(AlarmScheduler.EXTRA_DOSAGE, "1")
+            .putExtra(AlarmScheduler.EXTRA_TRIGGER_AT, now - 1_000)
+
+        AlarmReceiver.recordFired(failing, intent)
+
+        // The fired record still landed (its own prefs commit works)...
+        assertTrue(DeviceStorage.prefs(context, BootReceiver.PREFS).contains("fired_at_7"))
+        // ...but the registry entry STAYS: a reboot or package replace before a later
+        // successful store write must still find the dose, so rearmAll can re-arm its
+        // ring. (With a successful write the entry goes -- covered by
+        // aFireIsRecordedInTheRingingStoreBeforeTheRegistryEntryGoes.)
+        assertTrue(devicePrefs("dosekeeper_armed_alarms").contains("7"))
     }
 }

@@ -111,7 +111,12 @@ separate reads can no longer get its fresh doses' alarms cancelled; `show()` str
 any existing failure note (`withoutFailureNote`) before appending it, so repeated
 failed retries on a pre-snapshot notification note the failure once; the
 again-rerun in `BackgroundSync.finish()` goes through a `startForTest` hook and the
-teardown-failure test asserts the rerun starts.
+teardown-failure test asserts the rerun starts. Sixth CodeRabbit round (1 finding,
+alarm path): `recordFired` now forgets the reboot-registry entry ONLY after the
+ringing-store write has committed (`RingingDoseStore.readdDurable` reports it), so a
+failed store write can't leave a fired dose in neither store -- a reboot or package
+replace before a later successful write still re-arms the ring via rearmAll. The
+service still starts either way: the ring now never waits on storage.
 
 2026-12-06 (bug hunt for 1.2.1, each finding checked in the code and probed under
 TZ=America/New_York and Europe/Warsaw): **a written backup could restore to a different

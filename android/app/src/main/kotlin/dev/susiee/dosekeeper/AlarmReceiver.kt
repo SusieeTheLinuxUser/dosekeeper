@@ -55,11 +55,12 @@ class AlarmReceiver : BroadcastReceiver() {
 
         /**
          * Everything the fire must leave behind durably, before the ring is started:
-         * the fired record, the ringing-store entry, then the registry removal last.
-         * A reboot or package replace landing anywhere in between finds the dose in the
-         * registry (until forget) or in the ringing store (after), so rearmAll re-arms it;
-         * forgetting first would leave a window where it is in neither and the ring is
-         * lost for good.
+         * the fired record, the ringing-store entry, then the registry removal last --
+         * and only once the store write has committed. A reboot or package replace
+         * landing anywhere in between finds the dose in the registry (until forget) or
+         * in the ringing store (after), so rearmAll re-arms it; forgetting after a FAILED
+         * store write would leave a window where it is in neither and the ring is lost
+         * for good.
          */
         internal fun recordFired(context: Context, intent: Intent) {
             val doseId = intent.getLongExtra(AlarmScheduler.EXTRA_DOSE_ID, -1L)
@@ -79,11 +80,17 @@ class AlarmReceiver : BroadcastReceiver() {
             }
             AlarmActivity.dueAgain(context, doseId) // due now: an alarm screen must list it
             // The ring's durable record lands before the registry entry goes (see above).
-            // readd, not add: a dose already answered for this ring, or past the missed
-            // grace, must not come back through a reboot. The service adds it again on
-            // start (same id), and notifyInstead does too on the fallback path.
-            RingingDoseStore(context).readd(AlarmService.dueFrom(intent))
-            AlarmScheduler.forget(context, doseId) // fired: nothing left to re-arm after a reboot
+            // readdDurable, not a plain readd: a dose already answered for this ring, or
+            // past the missed grace, must not come back through a reboot. If the store
+            // write FAILED, the registry entry stays -- a reboot before a later successful
+            // write must still find the dose there, so rearmAll can re-arm the ring.
+            // The service starts either way (onReceive below): the ring now never waits
+            // on storage.
+            if (RingingDoseStore(context).readdDurable(AlarmService.dueFrom(intent))) {
+                AlarmScheduler.forget(context, doseId) // fired: nothing left to re-arm after a reboot
+            } else {
+                Log.e(TAG, "ringing-store write failed for dose $doseId; keeping its registry entry so a reboot can still re-arm it")
+            }
         }
     }
 }

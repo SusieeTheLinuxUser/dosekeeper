@@ -28,14 +28,27 @@ internal class RingingDoseStore(context: Context) {
      * worst outcome. Only a dose answered since its ring began, or already missed, stays off.
      */
     fun readd(dose: AlarmService.Due, now: Long = System.currentTimeMillis()): List<AlarmService.Due> =
-        synchronized(lock) {
-            val active = restore(now)
-            if (active.any { it.id == dose.id } || wasAnsweredForThisRing(dose, now) || isMissed(dose, now)) {
-                active
-            } else {
-                add(dose)
-            }
+        synchronized(lock) { readdLocked(dose, now).first }
+
+    /**
+     * [readd] that also reports whether the durable write landed ([Pair.second]).
+     * AlarmReceiver.recordFired forgets the registry entry only when it did: a failed
+     * store write must not leave the dose in neither store, or a reboot before a later
+     * successful write loses the ring for good (rearmAll re-arms from the registry).
+     * A dose already in the store -- or deliberately suppressed (answered for this
+     * ring, or past the missed grace) -- needs no write and counts as durable.
+     */
+    fun readdDurable(dose: AlarmService.Due, now: Long = System.currentTimeMillis()): Boolean =
+        synchronized(lock) { readdLocked(dose, now).second }
+
+    private fun readdLocked(dose: AlarmService.Due, now: Long): Pair<List<AlarmService.Due>, Boolean> {
+        val active = restore(now)
+        if (active.any { it.id == dose.id } || wasAnsweredForThisRing(dose, now) || isMissed(dose, now)) {
+            return active to true
         }
+        val updated = active + dose
+        return updated to write(updated)
+    }
 
     /** Unknown ring time (0) never counts as missed or answered: it rings. */
     private fun isMissed(dose: AlarmService.Due, now: Long) =
@@ -76,7 +89,9 @@ internal class RingingDoseStore(context: Context) {
         }
     }
 
-    private fun write(doses: List<AlarmService.Due>) {
+    /** True when the write committed. Callers on the ring-now path ignore it: a
+     *  persistence failure must never delay or prevent the alarm from ringing. */
+    private fun write(doses: List<AlarmService.Due>): Boolean {
         val array = JSONArray()
         doses.forEach { dose ->
             array.put(
@@ -88,9 +103,10 @@ internal class RingingDoseStore(context: Context) {
             )
         }
         if (!prefs.edit().putString(KEY_ACTIVE, array.toString()).commit()) {
-            // Persistence failure must never delay or prevent the alarm from ringing.
             Log.e(TAG, "couldn't persist active ringing doses")
+            return false
         }
+        return true
     }
 
     private fun wasAnsweredForThisRing(dose: AlarmService.Due, now: Long): Boolean {
