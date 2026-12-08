@@ -116,7 +116,12 @@ alarm path): `recordFired` now forgets the reboot-registry entry ONLY after the
 ringing-store write has committed (`RingingDoseStore.readdDurable` reports it), so a
 failed store write can't leave a fired dose in neither store -- a reboot or package
 replace before a later successful write still re-arms the ring via rearmAll. The
-service still starts either way: the ring now never waits on storage.
+service still starts either way: the ring now never waits on storage. Follow-ups:
+`dueAgain` returns its commit result and `recordFired` keeps the registry entry when
+clearing the old answered marker failed (a stale marker on disk would reject the saved
+ring after a reboot), and `RingingDoseStore` tracks an uncommitted write process-wide
+and retries the commit before `readdDurable` reports success, so an in-memory-only
+ring is never mistaken for a durable one.
 
 2026-12-06 (bug hunt for 1.2.1, each finding checked in the code and probed under
 TZ=America/New_York and Europe/Warsaw): **a written backup could restore to a different

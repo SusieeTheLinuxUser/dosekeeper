@@ -286,14 +286,23 @@ class AlarmActivity : Activity() {
          * comes back. A record without a deadline -- a stale copy, e.g. in the credential
          * prefs, which can't be written while the device is locked -- never hides a ring.
          */
-        fun dueAgain(context: Context, doseId: Long) {
+        /**
+         * True when the removal committed. Callers on the fire path must treat false as
+         * "the old answered marker may still be on disk": SharedPreferences exposes the
+         * removal in memory even when the disk write failed, and after a reboot that
+         * stale marker would make the ringing store reject the ring. So a false result
+         * must keep the reboot-registry entry (see AlarmReceiver.recordFired).
+         */
+        fun dueAgain(context: Context, doseId: Long): Boolean {
             // commit, not apply: a kill before an apply() write lands would leave the old
             // answer on disk, and after a reboot the ringing store would drop the dose as
             // answered and rearmAll would not bring the ring back. AlarmReceiver calls
             // this before it starts the ring; the write is a few ms against a 10 s budget.
             if (!answered(context).edit().remove(doseId.toString()).commit()) {
                 android.util.Log.e("DoseKeeper/Activity", "couldn't clear the answered marker for dose $doseId")
+                return false
             }
+            return true
         }
 
         /**

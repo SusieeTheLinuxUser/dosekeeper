@@ -5,6 +5,13 @@ import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
 
+/**
+ * Process-wide flag: the last ringing-store write's commit failed, so the in-memory
+ * set is ahead of disk and a later read sees entries no reboot would. readdLocked
+ * retries the commit before reporting durable success. Internal so tests can reset it.
+ */
+internal var ringingStoreUncommitted = false
+
 /** Durable set of doses still ringing: in AlarmService, or on its fallback notification. */
 internal class RingingDoseStore(context: Context) {
     private val context = context.applicationContext
@@ -44,7 +51,12 @@ internal class RingingDoseStore(context: Context) {
     private fun readdLocked(dose: AlarmService.Due, now: Long): Pair<List<AlarmService.Due>, Boolean> {
         val active = restore(now)
         if (active.any { it.id == dose.id } || wasAnsweredForThisRing(dose, now) || isMissed(dose, now)) {
-            return active to true
+            // Already known (or deliberately off). But "in the in-memory set" is not
+            // "on disk": a previous write() may have failed its commit, leaving memory
+            // ahead of disk. Retry the commit of the current set before calling it
+            // durable -- otherwise recordFired would forget the registry entry and a
+            // reboot would find the dose in neither store.
+            return active to (if (ringingStoreUncommitted) write(active) else true)
         }
         val updated = active + dose
         return updated to write(updated)
@@ -89,8 +101,13 @@ internal class RingingDoseStore(context: Context) {
         }
     }
 
-    /** True when the write committed. Callers on the ring-now path ignore it: a
-     *  persistence failure must never delay or prevent the alarm from ringing. */
+    /**
+     * True when the write committed. Callers on the ring-now path ignore it: a
+     * persistence failure must never delay or prevent the alarm from ringing.
+     * [ringingStoreUncommitted] remembers a failed commit, because SharedPreferences
+     * still exposes the new value in memory -- a later "is it already stored?" check
+     * must not mistake that for a durable write (see readdLocked).
+     */
     private fun write(doses: List<AlarmService.Due>): Boolean {
         val array = JSONArray()
         doses.forEach { dose ->
@@ -104,8 +121,10 @@ internal class RingingDoseStore(context: Context) {
         }
         if (!prefs.edit().putString(KEY_ACTIVE, array.toString()).commit()) {
             Log.e(TAG, "couldn't persist active ringing doses")
+            ringingStoreUncommitted = true
             return false
         }
+        ringingStoreUncommitted = false
         return true
     }
 

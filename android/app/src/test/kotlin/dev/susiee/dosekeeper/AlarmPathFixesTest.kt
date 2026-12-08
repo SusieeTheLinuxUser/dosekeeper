@@ -33,6 +33,7 @@ class AlarmPathFixesTest {
     @Before fun setUp() {
         context = RuntimeEnvironment.getApplication()
         DeviceStorage.migrated.clear() // process-wide; a fresh install-update each test
+        ringingStoreUncommitted = false // process-wide like migrated
     }
 
     private fun devicePrefs(name: String) =
@@ -342,6 +343,57 @@ class AlarmPathFixesTest {
         // successful store write must still find the dose, so rearmAll can re-arm its
         // ring. (With a successful write the entry goes -- covered by
         // aFireIsRecordedInTheRingingStoreBeforeTheRegistryEntryGoes.)
+        assertTrue(devicePrefs("dosekeeper_armed_alarms").contains("7"))
+    }
+
+    @Test fun aFailedAnswerMarkerClearingKeepsTheRegistryEntryToo() {
+        val now = System.currentTimeMillis()
+        DeviceStorage.migrated.addAll(
+            setOf(
+                "dosekeeper_armed_alarms", BootReceiver.PREFS, "dosekeeper_answered_doses",
+                "dosekeeper_settings", "dosekeeper_ringing_doses",
+            ),
+        ) // skip the move; the answered prefs get wrapped below
+        assertTrue(AlarmScheduler.schedule(context, 7, now + 60_000, "Med", "1"))
+        // The ringing store writes fine; only clearing the answered marker fails.
+        val failing = FailingCommitContext("dosekeeper_answered_doses").wrapped
+        val intent = Intent(failing, AlarmReceiver::class.java)
+            .putExtra(AlarmScheduler.EXTRA_DOSE_ID, 7L)
+            .putExtra(AlarmScheduler.EXTRA_MED_NAME, "Med")
+            .putExtra(AlarmScheduler.EXTRA_DOSAGE, "1")
+            .putExtra(AlarmScheduler.EXTRA_TRIGGER_AT, now - 1_000)
+
+        AlarmReceiver.recordFired(failing, intent)
+
+        assertTrue(DeviceStorage.prefs(context, BootReceiver.PREFS).contains("fired_at_7"))
+        // The store write succeeded, but dueAgain's removal did not commit: the stale
+        // marker would still be on disk, so after a reboot it would reject the saved
+        // ring -- the registry entry must stay.
+        assertTrue(devicePrefs("dosekeeper_armed_alarms").contains("7"))
+    }
+
+    @Test fun aSecondFireWithStillFailingStoreWritesStillKeepsTheRegistryEntry() {
+        val now = System.currentTimeMillis()
+        DeviceStorage.migrated.addAll(
+            setOf(
+                "dosekeeper_armed_alarms", BootReceiver.PREFS, "dosekeeper_answered_doses",
+                "dosekeeper_settings", "dosekeeper_ringing_doses",
+            ),
+        )
+        assertTrue(AlarmScheduler.schedule(context, 7, now + 60_000, "Med", "1"))
+        val failing = FailingCommitContext("dosekeeper_ringing_doses").wrapped
+        val intent = Intent(failing, AlarmReceiver::class.java)
+            .putExtra(AlarmScheduler.EXTRA_DOSE_ID, 7L)
+            .putExtra(AlarmScheduler.EXTRA_MED_NAME, "Med")
+            .putExtra(AlarmScheduler.EXTRA_DOSAGE, "1")
+            .putExtra(AlarmScheduler.EXTRA_TRIGGER_AT, now - 1_000)
+
+        AlarmReceiver.recordFired(failing, intent) // write fails; entry kept
+        // A second fire (e.g. BOOT_COMPLETED re-armed the retained entry): the dose now
+        // reads as already in the in-memory set -- that must NOT count as durable while
+        // no commit ever succeeded. Retry fails again, entry still kept.
+        AlarmReceiver.recordFired(failing, intent)
+
         assertTrue(devicePrefs("dosekeeper_armed_alarms").contains("7"))
     }
 }
