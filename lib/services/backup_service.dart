@@ -54,21 +54,31 @@ class BackupService {
     if (!status.enabled) return status;
 
     final at = now ?? DateTime.now();
-    final snap = await snapshot(now: at);
-    if (snap.isEmpty) return status;
+    // One read of the dose rows: the parsed doses and the row count must come from the
+    // same snapshot -- a background sync inserting a valid dose between two separate
+    // queries would make the count larger and falsely report damaged rows.
+    final doseData = await _db.allDosesWithRowCount();
 
     // A damaged dose row (fromRow skips what it can't parse) would be silently omitted
     // from the snapshot: no encode/decode error, just a backup that lacks a stored dose.
     // That breaks the "a backup never misses data" contract, so refuse to replace
-    // today's file and say so, like an unrestorable row below. Display and scheduling
-    // queries keep skipping the damaged row.
-    final doseRows = await _db.doseRowCount();
-    if (snap.doses.length < doseRows) {
-      lastError = '${doseRows - snap.doses.length} damaged dose row(s) could not be '
-          "backed up. Today's backup file was left unchanged; the doses still show in "
-          'the app.';
+    // today's file and say so, like an unrestorable row below. Checked before the
+    // empty-snapshot return too: with no medications and only damaged dose rows the
+    // snapshot looks empty, but those rows are still stored doses a backup must not
+    // drop. Display and scheduling queries keep skipping the damaged row.
+    if (doseData.doses.length < doseData.rowCount) {
+      lastError = '${doseData.rowCount - doseData.doses.length} damaged dose row(s) could not be '
+          "backed up. Today's backup file was left unchanged. The rows stay in the "
+          'database, but are left out of backups and app lists.';
       throw FormatException(lastError!);
     }
+
+    final snap = Backup(
+      exportedAt: at,
+      medications: await _db.medications(includeDeleted: true),
+      doses: doseData.doses,
+    );
+    if (snap.isEmpty) return status;
 
     // A written backup must restore. A hand-edited row can read back with no
     // usable times or days (Medication.fromRow skips what it can't parse), and

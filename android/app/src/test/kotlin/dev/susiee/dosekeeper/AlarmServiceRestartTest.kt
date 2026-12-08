@@ -81,6 +81,53 @@ class AlarmServiceRestartTest {
         assertEquals(listOf(101L), store.restore().map { it.id })
     }
 
+    @Test fun aSnoozedRingIsDroppedFromTheStoreUntilItsDeadline() {
+        // The kill window in AlarmActivity.finishWith: the SNOOZE action committed with
+        // its deadline, the answered-marker write did not. The old ring entry is still in
+        // the store, but must stay off while the snooze is pending.
+        val store = RingingDoseStore(context)
+        store.add(AlarmService.Due(101, "First", "", t))
+        val deadline = t + 600_000
+        DeviceStorage.prefs(context, BootReceiver.PREFS).edit()
+            .putString("pending_action_101", "SNOOZE")
+            .putLong("pending_action_at_101", t + 1)
+            .putLong("pending_action_snooze_until_101", deadline)
+            .commit()
+
+        assertEquals(emptyList<Long>(), store.restore(now = t + 2).map { it.id })
+    }
+
+    @Test fun aRedeliveredRingDuringASnoozeStaysOffUntilTheDeadline() {
+        val store = RingingDoseStore(context)
+        val deadline = t + 600_000
+        DeviceStorage.prefs(context, BootReceiver.PREFS).edit()
+            .putString("pending_action_101", "SNOOZE")
+            .putLong("pending_action_at_101", t + 1)
+            .putLong("pending_action_snooze_until_101", deadline)
+            .commit()
+        val dose = AlarmService.Due(101, "First", "", t)
+
+        // The process died after the snooze committed: Android redelivers the old ring,
+        // but it must not resume ringing before the snooze deadline.
+        assertEquals(emptyList<Long>(), store.readd(dose, now = t + 2).map { it.id })
+        // The snooze fires at its deadline: the ring comes back then, not hidden by the
+        // stale SNOOZE record.
+        assertEquals(listOf(101L), store.readd(dose, now = deadline + 1).map { it.id })
+    }
+
+    @Test fun aSnoozeRecordWithoutADeadlineNeverHidesARing() {
+        // A SNOOZE record from before the deadline was saved with it (or a stale copy in
+        // the credential prefs): it must not suppress a ring.
+        val store = RingingDoseStore(context)
+        store.add(AlarmService.Due(101, "First", "", t))
+        DeviceStorage.prefs(context, BootReceiver.PREFS).edit()
+            .putString("pending_action_101", "SNOOZE")
+            .putLong("pending_action_at_101", t + 1)
+            .commit()
+
+        assertEquals(listOf(101L), store.restore(now = t + 2).map { it.id })
+    }
+
     @Test fun restartRingsTheRedeliveredDoseEvenIfTheStoreLostIt() {
         val last = ringIntent(202, "Last")
         val firstProcess = Robolectric.buildService(AlarmService::class.java).create()

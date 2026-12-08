@@ -186,13 +186,27 @@ class AlarmActivity : Activity() {
         for (dose in doses) {
             prefs.putString("pending_action_${dose.id}", action.name)
                 .putLong("pending_action_at_${dose.id}", now)
+            if (action == PendingAction.SNOOZE) {
+                // The snooze deadline, in the same commit as the action: the readers
+                // suppress only the ring this snooze replaced, and only until this time --
+                // the snooze's own ring must come back then. A kill between this commit and
+                // markAnswered below must not leave the old ring resumable meanwhile.
+                prefs.putLong(
+                    "pending_action_snooze_until_${dose.id}",
+                    now + snoozeMinutes * 60 * 1000L,
+                )
+            }
         }
         if (!prefs.commit()) {
             // commit() updates the in-memory prefs even when the disk write fails. Undo that,
             // or RingingDoseStore reads this unsaved action as an answer and drops the dose.
             actions.edit().apply {
                 for (dose in doses) {
-                    for (key in listOf("pending_action_${dose.id}", "pending_action_at_${dose.id}")) {
+                    for (key in listOf(
+                        "pending_action_${dose.id}",
+                        "pending_action_at_${dose.id}",
+                        "pending_action_snooze_until_${dose.id}",
+                    )) {
                         when (val old = before[key]) {
                             is String -> putString(key, old)
                             is Long -> putLong(key, old)
@@ -266,11 +280,11 @@ class AlarmActivity : Activity() {
         /**
          * The dose's alarm fired or is ringing (re-armed, a new dose reusing the id after a
          * restore, a ring Android restarted): it's due, so no screen may hide it. Only the
-         * answered marker is cleared here -- a SNOOZE record must never suppress a ring
-         * (the snooze's own ring has to show and, after a reboot, come back), and the
-         * readers below ignore SNOOZE records instead, so a stale copy of one -- e.g. in
-         * the credential prefs, which can't be written while the device is locked --
-         * can't hide a later ring either.
+         * answered marker is cleared here -- a SNOOZE record suppresses a ring only until
+         * the deadline saved with it, and this runs at/after that deadline (the snooze's
+         * own ring), so it no longer counts here: the ring shows and, after a reboot,
+         * comes back. A record without a deadline -- a stale copy, e.g. in the credential
+         * prefs, which can't be written while the device is locked -- never hides a ring.
          */
         fun dueAgain(context: Context, doseId: Long) {
             // commit, not apply: a kill before an apply() write lands would leave the old
@@ -289,28 +303,43 @@ class AlarmActivity : Activity() {
          * already means "answered since this dose last fired". Unknown ring start (0) is
          * still never hidden by a pending_action record alone.
          */
-        private fun isAnswered(context: Context, dose: AlarmService.Due): Boolean {
+        private fun isAnswered(
+            context: Context,
+            dose: AlarmService.Due,
+            now: Long = System.currentTimeMillis(),
+        ): Boolean {
             if (answered(context).contains(dose.id.toString())) return true
             // The screen's own answers too: finishWith commits pending_action_* first, and
             // a kill before its answered-marker write lands must not let a rebuilt screen
             // re-offer (and Snooze re-arm) a dose this screen already answered. Those
             // records survive fires until Dart acks them, so they need the ring-start
-            // comparison -- an action at/after this ring began answered this ring. A
-            // SNOOZE record never counts: a snooze re-arms the dose, so its later ring
-            // must stay visible even if a stale record lingers in the other prefs copy.
-            // Both copies are read, like RingingDoseStore.wasAnsweredForThisRing: a failed
-            // migration must not hide one.
+            // comparison -- an action at/after this ring began answered this ring.
+            // A SNOOZE record counts only until the deadline saved with it: it suppresses
+            // the ring it replaced while the snooze is pending (a kill between the two
+            // writes in finishWith), but the snooze's own ring must show once the deadline
+            // passes, and a record without a deadline -- from before it was saved, or a
+            // stale copy in the other prefs file -- never hides a ring. Both copies are
+            // read, like RingingDoseStore.wasAnsweredForThisRing: a failed migration must
+            // not hide one.
             if (dose.triggerAt <= 0) return false
             val actionKey = "pending_action_${dose.id}"
             val actionAtKey = "pending_action_at_${dose.id}"
+            val snoozeUntilKey = "pending_action_snooze_until_${dose.id}"
             val copies = mutableListOf(DeviceStorage.prefs(context, BootReceiver.PREFS))
             if (DeviceStorage.isUnlocked(context)) {
                 copies += context.getSharedPreferences(BootReceiver.PREFS, Context.MODE_PRIVATE)
             }
             return copies.any {
-                val action = it.getString(actionKey, null)
-                action != null && action != PendingAction.SNOOZE.name &&
-                    it.getLong(actionAtKey, Long.MIN_VALUE) >= dose.triggerAt
+                when (val action = it.getString(actionKey, null)) {
+                    null -> false
+                    PendingAction.SNOOZE.name -> {
+                        val until = it.getLong(snoozeUntilKey, Long.MIN_VALUE)
+                        until != Long.MIN_VALUE &&
+                            it.getLong(actionAtKey, Long.MIN_VALUE) >= dose.triggerAt &&
+                            now < until
+                    }
+                    else -> it.getLong(actionAtKey, Long.MIN_VALUE) >= dose.triggerAt
+                }
             }
         }
 

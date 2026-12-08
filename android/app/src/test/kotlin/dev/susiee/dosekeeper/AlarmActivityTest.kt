@@ -6,6 +6,7 @@ import android.content.Intent
 import android.widget.Button
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -61,6 +62,59 @@ class AlarmActivityTest {
         // answer) lists nothing and closes, instead of letting Snooze re-arm the dose.
         val rebuilt = Robolectric.buildActivity(AlarmActivity::class.java, intent).setup().get()
         assertTrue(rebuilt.isFinishing)
+    }
+
+    @Test fun snoozeSavesItsDeadlineWithTheAction() {
+        val context = RuntimeEnvironment.getApplication()
+        DeviceStorage.migrated.clear()
+        lockScreen(context)
+        val now = System.currentTimeMillis()
+        AlarmScheduler.schedule(context, 7, now + 60_000, "Med", "")
+        val intent = Intent(context, AlarmActivity::class.java)
+            .putExtras(AlarmService.dosesBundle(listOf(AlarmService.Due(7, "Med", "", now - 1_000))))
+        val screen = Robolectric.buildActivity(AlarmActivity::class.java, intent).setup().get()
+
+        screen.findViewById<Button>(R.id.alarm_snooze).performClick()
+
+        // The snooze deadline (default 10 min) is committed together with the action, so
+        // a kill before the answered-marker write still leaves the old ring suppressed
+        // until the deadline -- and the readers can tell it from a stale record.
+        val prefs = DeviceStorage.prefs(context, BootReceiver.PREFS)
+        assertEquals("SNOOZE", prefs.getString("pending_action_7", null))
+        val until = prefs.getLong("pending_action_snooze_until_7", Long.MIN_VALUE)
+        assertTrue(until != Long.MIN_VALUE)
+        assertTrue(until >= now + 600_000 && until <= System.currentTimeMillis() + 600_000)
+    }
+
+    @Test fun aScreenRebuiltAfterASnoozeKillClosesUntilTheSnoozeDeadline() {
+        val context = RuntimeEnvironment.getApplication()
+        DeviceStorage.migrated.clear()
+        lockScreen(context)
+        val now = System.currentTimeMillis()
+        val ringStart = now - 60_000
+        // Snooze armed its alarm, then the process died between the action commit and
+        // the answered-marker write: only the SNOOZE record with its deadline is on disk.
+        AlarmScheduler.schedule(context, 9, now + 600_000, "Med", "", ringStart = ringStart)
+        DeviceStorage.prefs(context, BootReceiver.PREFS).edit()
+            .putString("pending_action_9", "SNOOZE")
+            .putLong("pending_action_at_9", now)
+            .putLong("pending_action_snooze_until_9", now + 600_000)
+            .commit()
+        val intent = Intent(context, AlarmActivity::class.java)
+            .putExtras(AlarmService.dosesBundle(listOf(AlarmService.Due(9, "Med", "", ringStart))))
+
+        // Rebuilt from its first intent while the snooze is pending: the snoozed dose is
+        // not re-listed (and Snooze here could not re-arm it again).
+        val rebuilt = Robolectric.buildActivity(AlarmActivity::class.java, intent).setup().get()
+        assertTrue(rebuilt.isFinishing)
+
+        // Past the deadline the record no longer hides the ring: the snooze's own fire
+        // lists the dose again.
+        DeviceStorage.prefs(context, BootReceiver.PREFS).edit()
+            .putLong("pending_action_snooze_until_9", now - 1)
+            .commit()
+        val refired = Robolectric.buildActivity(AlarmActivity::class.java, intent).setup().get()
+        assertFalse(refired.isFinishing)
     }
 
     @Test fun snoozeOnARebuiltScreenSkipsTheAnsweredDoseAndKeepsItsOriginalRingStart() {

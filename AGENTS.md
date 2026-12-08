@@ -71,7 +71,24 @@ hook (teardown-failure regression tests) and rejects channel calls from a supers
 engine; the channel warning now covers importance below HIGH (full-screen intents
 need HIGH+), not just NONE; backups refuse to replace today's file when a damaged dose
 row would be silently omitted (doseRowCount vs allDoses); the restore toast reports
-refused alarms via unarmedAlarms instead of claiming "Alarms re-armed".
+refused alarms via unarmedAlarms instead of claiming "Alarms re-armed". Third CodeRabbit
+round (4 findings): **a SNOOZE now saves its deadline with the action**
+(`pending_action_snooze_until_<id>`, same commit), and both answered-readers
+(`AlarmActivity.isAnswered`, `RingingDoseStore.wasAnsweredForThisRing`) treat a SNOOZE
+record as an answer for its ring only until that deadline -- so a kill between the
+action commit and the answered-marker write no longer resumes the old ring early or
+re-lists the snoozed dose on a rebuilt screen, while a stale record (no deadline, or
+the credential-prefs copy) still never hides the snooze's own ring; `ackPendingAction`
+removes the deadline key too. **Backups read the dose rows once**
+(`allDosesWithRowCount`): the parsed list and the damaged-row count come from the same
+snapshot, so a background-sync insert between two queries can't falsely refuse a
+healthy backup; the damage guard now runs before the empty-snapshot return (no
+medications + only damaged dose rows still warns), and the error says the rows stay in
+the database but are left out of backups and app lists (they are not visible in
+Today). Kotlin tests: AlarmServiceRestartTest (snooze suppression window, redelivery,
+stale record) and AlarmActivityTest (deadline saved with the action, rebuilt screen
+closes until the deadline); Dart test for the all-damaged case in
+backup_unrestorable_test.dart.
 
 2026-12-06 (bug hunt for 1.2.1, each finding checked in the code and probed under
 TZ=America/New_York and Europe/Warsaw): **a written backup could restore to a different

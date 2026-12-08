@@ -17,7 +17,7 @@ internal class RingingDoseStore(context: Context) {
      */
     fun restore(now: Long = System.currentTimeMillis()): List<AlarmService.Due> = synchronized(lock) {
         val saved = read()
-        val active = saved.filterNot { wasAnsweredForThisRing(it) || isMissed(it, now) }
+        val active = saved.filterNot { wasAnsweredForThisRing(it, now) || isMissed(it, now) }
         if (active != saved) write(active)
         active
     }
@@ -30,7 +30,7 @@ internal class RingingDoseStore(context: Context) {
     fun readd(dose: AlarmService.Due, now: Long = System.currentTimeMillis()): List<AlarmService.Due> =
         synchronized(lock) {
             val active = restore(now)
-            if (active.any { it.id == dose.id } || wasAnsweredForThisRing(dose) || isMissed(dose, now)) {
+            if (active.any { it.id == dose.id } || wasAnsweredForThisRing(dose, now) || isMissed(dose, now)) {
                 active
             } else {
                 add(dose)
@@ -93,25 +93,35 @@ internal class RingingDoseStore(context: Context) {
         }
     }
 
-    private fun wasAnsweredForThisRing(dose: AlarmService.Due): Boolean {
+    private fun wasAnsweredForThisRing(dose: AlarmService.Due, now: Long): Boolean {
         if (dose.triggerAt <= 0) return false // unknown: any old answer would hide it
         val actionKey = "pending_action_${dose.id}"
         val actionAtKey = "pending_action_at_${dose.id}"
+        val snoozeUntilKey = "pending_action_snooze_until_${dose.id}"
         val actions = mutableListOf(DeviceStorage.prefs(context, BootReceiver.PREFS))
         if (DeviceStorage.isUnlocked(context)) {
             actions += context.getSharedPreferences(BootReceiver.PREFS, Context.MODE_PRIVATE)
         }
-        // A SNOOZE record never hides a ring: the snooze's own ring must come back after
-        // a reboot, and a stale record (e.g. left in the credential copy, which can't
-        // be written while locked) must not suppress it. Only a TAKEN/SKIPPED at or
-        // after this ring's start counts as an answer for it.
-        val latestAnswerAt = actions.mapNotNull { prefs ->
+        // A TAKEN/SKIPPED at or after this ring's start answered it. A SNOOZE record
+        // counts only until the deadline saved with it: it suppresses the ring it
+        // replaced while the snooze is pending (a kill between the action commit and
+        // the answered-marker write in AlarmActivity.finishWith), but the snooze's own
+        // ring must come back after the deadline -- and a record without a deadline
+        // (from before it was saved, or a stale copy in the credential prefs, which
+        // can't be written while locked) never hides a ring.
+        val answeredByAction = actions.any { prefs ->
             when (prefs.getString(actionKey, null)) {
-                null, "SNOOZE" -> null
-                else -> prefs.getLong(actionAtKey, Long.MIN_VALUE)
+                null -> false
+                "SNOOZE" -> {
+                    val until = prefs.getLong(snoozeUntilKey, Long.MIN_VALUE)
+                    until != Long.MIN_VALUE &&
+                        prefs.getLong(actionAtKey, Long.MIN_VALUE) >= dose.triggerAt &&
+                        now < until
+                }
+                else -> prefs.getLong(actionAtKey, Long.MIN_VALUE) >= dose.triggerAt
             }
-        }.maxOfOrNull { it } ?: Long.MIN_VALUE
-        if (latestAnswerAt >= dose.triggerAt) return true
+        }
+        if (answeredByAction) return true
 
         val answeredAt = DeviceStorage.prefs(context, ANSWERED_PREFS)
             .getLong(dose.id.toString(), Long.MIN_VALUE)

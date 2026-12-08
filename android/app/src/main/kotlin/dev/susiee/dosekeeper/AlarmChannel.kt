@@ -76,7 +76,11 @@ object AlarmChannel {
                 val prefs = DeviceStorage.prefs(context, BootReceiver.PREFS)
                 listOf(prefs, context.getSharedPreferences(BootReceiver.PREFS, Context.MODE_PRIVATE)).forEach { copy ->
                     if (copy.getLong("pending_action_at_$doseId", 0L) == at) {
-                        copy.edit().remove("pending_action_$doseId").remove("pending_action_at_$doseId").apply()
+                        copy.edit()
+                            .remove("pending_action_$doseId")
+                            .remove("pending_action_at_$doseId")
+                            .remove("pending_action_snooze_until_$doseId")
+                            .apply()
                     }
                 }
                 result.success(true)

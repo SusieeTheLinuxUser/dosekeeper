@@ -176,15 +176,25 @@ class DoseDatabase {
   }
 
   /// Every dose ever recorded, oldest first -- for backups.
-  Future<List<Dose>> allDoses() async {
+  Future<List<Dose>> allDoses() async => (await allDosesWithRowCount()).doses;
+
+  /// The parsed doses AND the raw row count, from ONE read of the doses table.
+  /// Backups compare the two to notice a stored row [Dose.fromRow] skipped (a
+  /// hand-corrupted row can hold a non-integer medication_id/scheduled_at). Two
+  /// separate queries could disagree when a background sync inserts a dose between
+  /// them, falsely reporting damaged rows and refusing a healthy backup.
+  Future<({List<Dose> doses, int rowCount})> allDosesWithRowCount() async {
     final db = await database;
     final rows = await db.query('doses', orderBy: 'scheduled_at');
-    return rows.map(Dose.fromRow).whereType<Dose>().toList();
+    return (
+      doses: rows.map(Dose.fromRow).whereType<Dose>().toList(),
+      rowCount: rows.length,
+    );
   }
 
-  /// Raw count of dose rows, including any too damaged for [Dose.fromRow] to read
-  /// (a hand-corrupted row can hold a non-integer medication_id/scheduled_at).
-  /// Backups compare it with [allDoses] to notice that a stored row would be omitted.
+  /// Raw count of dose rows, including any too damaged for [Dose.fromRow] to read.
+  /// Backups use [allDosesWithRowCount] instead, so the count and the parsed list
+  /// come from the same read; this stays for inspection and tests.
   Future<int> doseRowCount() async {
     final db = await database;
     final rows = await db.rawQuery('SELECT COUNT(*) AS n FROM doses');
