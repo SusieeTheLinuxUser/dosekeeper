@@ -735,4 +735,33 @@ void main() {
         reason: 'a deleted/paused medication\'s damaged rows must not ring either');
     expect(armed.containsKey(damagedId), isFalse);
   });
+
+  test('a sync after a restore cancels only unreadable rows, restored alarms stay armed',
+      () async {
+    // Guards the alarm path: orphan reconciliation reads the pending rows ONCE and
+    // derives parsed doses and unreadable ids from that result. A second, separate
+    // id query could straddle a restore's commit and return the restore's fresh
+    // ids, cancelling alarms of doses that were just restored and armed.
+    final backup = Backup(
+      exportedAt: DateTime(2026, 11, 9, 8, 0),
+      medications: const [
+        Medication(id: 1, name: 'Restored', timesOfDay: [600], daysOfWeek: Medication.everyDay),
+      ],
+      doses: const [],
+    );
+    await scheduler.restore(backup, now: DateTime(2026, 11, 9, 8, 30));
+    final restoredArmed = Set<int>.of(armed.keys);
+    expect(restoredArmed, isNotEmpty, reason: 'precondition: restore armed the schedule');
+    // A damaged upcoming row next to the restored healthy ones.
+    final damagedId = await addDamagedDose(scheduledAt: ms(DateTime(2026, 11, 10, 10, 0)));
+    armed[damagedId] = ms(DateTime(2026, 11, 10, 10, 0));
+    cancelled = [];
+
+    await scheduler.sync(now: DateTime(2026, 11, 9, 8, 31));
+
+    expect(cancelled, [damagedId], reason: 'only the unreadable row is cancelled');
+    expect(armed.keys.toSet(), containsAll(restoredArmed),
+        reason: 'every restored due dose keeps its alarm');
+    expect(armed.containsKey(damagedId), isFalse);
+  });
 }

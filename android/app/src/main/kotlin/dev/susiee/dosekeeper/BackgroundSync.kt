@@ -156,7 +156,11 @@ object BackgroundSync {
             again = false
             // Rerun once. The triggering broadcasts' pending results are already
             // finished, so the rerun needs no goAsync bookkeeping.
-            ctx?.let { start(it) }
+            val c = ctx
+            if (c != null) {
+                val hook = startForTest
+                if (hook != null) hook(c) else start(c)
+            }
         }
     }
 
@@ -166,6 +170,12 @@ object BackgroundSync {
      * the recovery. Null in production.
      */
     internal var destroyEngineForTest: (() -> Unit)? = null
+
+    /**
+     * Test hook replacing start() in the again-rerun branch (null in production), so a
+     * test can assert the rerun actually starts without booting a FlutterEngine.
+     */
+    internal var startForTest: ((Context) -> Unit)? = null
 
     /**
      * Tops the armed alarms up at least daily even when nothing else fires. A

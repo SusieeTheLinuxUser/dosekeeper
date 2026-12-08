@@ -146,6 +146,35 @@ class AlarmPathFixesTest {
         assertFalse(DeviceStorage.prefs(context, BootReceiver.PREFS).contains("outstanding_last_title"))
     }
 
+    @Test fun twoConsecutiveFailedSavesOnAPreSnapshotNotificationNoteTheFailureOnce() {
+        val now = System.currentTimeMillis()
+        DeviceStorage.migrated.add(BootReceiver.PREFS) // skip the move; the raw prefs get wrapped below
+        OutstandingNotifier.show(context, "1 dose missed", "Med", now, doseId = 7L)
+        // A notification posted before snapshots existed: no last_* keys at all, and
+        // the re-post writes none either, so every retry re-reads the posted text.
+        DeviceStorage.prefs(context, BootReceiver.PREFS).edit()
+            .remove("outstanding_last_title").remove("outstanding_last_text")
+            .remove("outstanding_last_shown_at").remove("outstanding_last_dose_id")
+            .commit()
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val failing = FailingCommitContext().wrapped
+        val intent = Intent(failing, OutstandingActionReceiver::class.java)
+            .putExtra(AlarmScheduler.EXTRA_DOSE_ID, 7L)
+            .putExtra(OutstandingNotifier.EXTRA_ACTION, OutstandingNotifier.ACTION_TAKEN)
+
+        OutstandingActionReceiver().onReceive(failing, intent)
+        OutstandingActionReceiver().onReceive(failing, intent) // the retry fails again
+
+        val posted = nm.activeNotifications.first { it.id == 4243 }
+        val text = posted.notification.extras.getString(Notification.EXTRA_TEXT)!!
+        assertEquals(1, text.split("Couldn't save that answer").size - 1) // the note appears once
+        assertTrue(text.contains("tap Taken or Skip again"))
+        assertEquals(2, posted.notification.actions?.size ?: 0) // Taken + Skip still armed
+        // The original delete intent is still preserved across both retries.
+        val deleteIntent = shadowOf(posted.notification.deleteIntent).savedIntent
+        assertEquals(now, deleteIntent.getLongExtra(OutstandingNotifier.KEY_DISMISSED_THROUGH, -1L))
+    }
+
     @Test fun theRingingEntryIsOnDiskBeforeTheRegistryEntryIsRemoved() {
         val now = System.currentTimeMillis()
         assertTrue(AlarmScheduler.schedule(context, 7, now + 60_000, "Med", "1"))

@@ -104,6 +104,14 @@ count comes from that same read; backup `decode` keys duplicate slots on
 `showSaveFailed` on a pre-snapshot notification now reuses the ORIGINAL delete intent
 (never advances the dismissal cutoff) and writes no snapshot; `BackgroundSync`'s
 superseded-engine guard is extracted to `onChannelCall` with a regression test.
+Fifth CodeRabbit round (3 findings): orphan reconciliation reads the pending rows
+ONCE (`pendingDoseRowsBetween`) and derives both the parsed doses and the
+unreadable rows' ids from that single result, so a restore committing between two
+separate reads can no longer get its fresh doses' alarms cancelled; `show()` strips
+any existing failure note (`withoutFailureNote`) before appending it, so repeated
+failed retries on a pre-snapshot notification note the failure once; the
+again-rerun in `BackgroundSync.finish()` goes through a `startForTest` hook and the
+teardown-failure test asserts the rerun starts.
 
 2026-12-06 (bug hunt for 1.2.1, each finding checked in the code and probed under
 TZ=America/New_York and Europe/Warsaw): **a written backup could restore to a different

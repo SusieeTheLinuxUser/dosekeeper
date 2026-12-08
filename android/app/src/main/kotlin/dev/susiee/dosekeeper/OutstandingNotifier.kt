@@ -86,8 +86,10 @@ object OutstandingNotifier {
             .setContentText(
                 if (saveFailed) {
                     // The note must match the buttons: a buttonless (multi-dose)
-                    // notification can't offer Taken/Skip.
-                    "$text\n${if (doseId != null) SAVE_FAILED_RETRY else SAVE_FAILED_OPEN_APP}"
+                    // notification can't offer Taken/Skip. A retry re-reads the posted
+                    // text (no snapshot case), which may already carry the note --
+                    // strip any generated note first so it never stacks up.
+                    "${withoutFailureNote(text)}\n${if (doseId != null) SAVE_FAILED_RETRY else SAVE_FAILED_OPEN_APP}"
                 } else text,
             )
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
@@ -178,6 +180,12 @@ object OutstandingNotifier {
             saveFailed = true,
         )
     }
+
+    /** [text] without any generated failure note lines, so re-adding one never stacks. */
+    private fun withoutFailureNote(text: String) = text
+        .split("\n")
+        .filter { line -> line != SAVE_FAILED_RETRY && line != SAVE_FAILED_OPEN_APP }
+        .joinToString("\n")
 
     /** Remembers what was last posted (raw values, without any failure note). */
     private fun rememberLast(context: Context, title: String, text: String, shownAt: Long, doseId: Long?) {

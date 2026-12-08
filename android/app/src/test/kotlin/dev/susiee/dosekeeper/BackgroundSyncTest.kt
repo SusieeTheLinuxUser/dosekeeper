@@ -95,14 +95,20 @@ class BackgroundSyncTest {
 
     @Test fun anAgainRequestIsStillConsumedAfterATeardownFailure() {
         setRunState(running = true, again = true)
+        var reruns = 0
         BackgroundSync.destroyEngineForTest = { throw RuntimeException("simulated") }
+        BackgroundSync.startForTest = { reruns++ }
         try {
             BackgroundSync.finish()
         } finally {
             BackgroundSync.destroyEngineForTest = null
+            BackgroundSync.startForTest = null
         }
 
         assertFalse(field("again").getBoolean(BackgroundSync)) // the rerun branch ran
+        // ...and the rerun actually started: removing the start(ctx) call in finish()
+        // leaves reruns at 0 and fails this.
+        assertEquals(1, reruns)
     }
 
     /** A FlutterEngine instance without its constructor -- only its identity is used. */

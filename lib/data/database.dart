@@ -222,21 +222,6 @@ class DoseDatabase {
     return [for (final r in rows) r['id']].whereType<int>().toList();
   }
 
-  /// Same, windowed to upcoming [from, to): the orphan-reconciliation path cancels
-  /// only upcoming doses' alarms.
-  Future<List<int>> pendingDoseIdsBetween(DateTime from, DateTime to) async {
-    final db = await database;
-    final rows = await db.query('doses',
-        columns: ['id'],
-        where: 'scheduled_at >= ? AND scheduled_at < ? AND status = ?',
-        whereArgs: [
-          from.millisecondsSinceEpoch,
-          to.millisecondsSinceEpoch,
-          DoseStatus.pending.name,
-        ]);
-    return [for (final r in rows) r['id']].whereType<int>().toList();
-  }
-
   /// Same, for one medication at any time: a snoozed dose keeps its passed
   /// scheduled time while its alarm is still armed, so the window can't start now.
   Future<List<int>> pendingDoseIdsForMedication(int medicationId) async {
@@ -326,19 +311,29 @@ class DoseDatabase {
   }
 
   /// Doses still in the future, used to arm native alarms.
-  Future<List<Dose>> upcomingPendingDoses(DateTime now, DateTime until) async {
+  Future<List<Dose>> upcomingPendingDoses(DateTime now, DateTime until) async =>
+      (await pendingDoseRowsBetween(now, until))
+          .map(Dose.fromRow)
+          .whereType<Dose>()
+          .toList();
+
+  /// Raw pending dose rows in [from, to), ONE query. Callers that need BOTH the
+  /// parsed doses and the unreadable rows' ids (orphan reconciliation) must derive
+  /// them from this single result: two separate queries can straddle a concurrent
+  /// restore's commit and disagree -- the id-only read would then return the
+  /// restore's fresh ids and their alarms would be cancelled.
+  Future<List<Map<String, Object?>>> pendingDoseRowsBetween(DateTime from, DateTime to) async {
     final db = await database;
-    final rows = await db.query(
+    return db.query(
       'doses',
       where: 'scheduled_at >= ? AND scheduled_at < ? AND status = ?',
       whereArgs: [
-        now.millisecondsSinceEpoch,
-        until.millisecondsSinceEpoch,
+        from.millisecondsSinceEpoch,
+        to.millisecondsSinceEpoch,
         DoseStatus.pending.name,
       ],
       orderBy: 'scheduled_at',
     );
-    return rows.map(Dose.fromRow).whereType<Dose>().toList();
   }
 
   /// Per-day taken/total counts, for the activity grid.

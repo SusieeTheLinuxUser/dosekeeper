@@ -64,13 +64,27 @@ class DoseScheduler {
   Future<void> _reconcileOrphanedDoses(DateTime now) async {
     var failed = 0;
     final allMeds = {for (final m in await _db.medications()) m.id: m};
-    final upcoming = await _db.upcomingPendingDoses(now, now.add(horizon));
+    // ONE read of the pending rows: a concurrent restore committing between two
+    // separate queries could make the id-only read return the restore's FRESH ids,
+    // whose alarms this loop would then cancel -- a restored due dose left without
+    // an alarm. Derive both the parsed doses and the unreadable rows' ids from the
+    // same result.
+    final rows = await _db.pendingDoseRowsBetween(now, now.add(horizon));
+    final upcoming = <Dose>[];
+    final unreadableIds = <int>[];
+    for (final row in rows) {
+      final dose = Dose.fromRow(row);
+      if (dose == null) {
+        final id = row['id'];
+        if (id is int) unreadableIds.add(id);
+      } else {
+        upcoming.add(dose);
+      }
+    }
     // Damaged rows (fromRow rejects them) are invisible to the loop below, but their
     // alarms may still be armed: cancel those like any orphan. The rows stay -- only
     // the parsed path knows enough to delete a dose.
-    final parsedIds = {for (final d in upcoming) d.id};
-    for (final id in await _db.pendingDoseIdsBetween(now, now.add(horizon))) {
-      if (parsedIds.contains(id)) continue;
+    for (final id in unreadableIds) {
       try {
         await AlarmBridge.cancelDose(id);
       } on PlatformException catch (e) {
