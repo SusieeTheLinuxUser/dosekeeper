@@ -180,7 +180,13 @@ object AlarmScheduler {
             // triggerAt for both, which is what they always were.
             val triggerAt = entry?.optLong("triggerAt", 0L) ?: 0L
             val armedAt = entry?.optLong("armedAt", triggerAt) ?: triggerAt
-            if (doseId == null || entry == null || triggerAt < now - LATE_RING_WINDOW_MS) {
+            // Past the grace the dose is missed and the missed-dose notification takes
+            // over -- but only once the armed deadline has also passed: a snooze whose
+            // deadline is still ahead must still ring after a reboot (without one it
+            // would have), so keep the entry while armedAt is in the future.
+            if (doseId == null || entry == null ||
+                (triggerAt < now - LATE_RING_WINDOW_MS && armedAt < now)
+            ) {
                 stale.add(key)
                 continue
             }

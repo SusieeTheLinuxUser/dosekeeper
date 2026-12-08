@@ -60,8 +60,18 @@ restores deleted ones). Follow-up on the same thread: a failed Taken/Skip save o
 missed-dose notification now re-posts it with a "Couldn't save that answer — tap Taken
 or Skip again." note (buttons still armed, same shownAt), instead of only logging;
 the buttons are kept only when the stored snapshot is that same single-dose
-notification, so a newer multi-dose notification stays buttonless (its note says to
-open the app).
+notification (or none exists, i.e. a pre-snapshot notification across an update), so
+a newer multi-dose notification stays buttonless (its note says to open the app).
+Second CodeRabbit round (9 findings, all fixed): SNOOZE pending_action records never
+hide a ring anymore (screen filter and RingingDoseStore both ignore them, so a stale
+copy in the credential prefs can't suppress a snooze's ring); rearmAll keeps an entry
+while its armedAt deadline is still ahead even past the 2 h grace (a snooze rings
+after a reboot then too); BackgroundSync.finish() is internal with a destroyEngineForTest
+hook (teardown-failure regression tests) and rejects channel calls from a superseded
+engine; the channel warning now covers importance below HIGH (full-screen intents
+need HIGH+), not just NONE; backups refuse to replace today's file when a damaged dose
+row would be silently omitted (doseRowCount vs allDoses); the restore toast reports
+refused alarms via unarmedAlarms instead of claiming "Alarms re-armed".
 
 2026-12-06 (bug hunt for 1.2.1, each finding checked in the code and probed under
 TZ=America/New_York and Europe/Warsaw): **a written backup could restore to a different

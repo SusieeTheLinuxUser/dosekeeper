@@ -265,12 +265,12 @@ class AlarmActivity : Activity() {
 
         /**
          * The dose's alarm fired or is ringing (re-armed, a new dose reusing the id after a
-         * restore, a ring Android restarted): it's due, so no screen may hide it.
-         * A SNOOZE record saved for the dose is cleared too: the ring starting now is the
-         * snooze's own, and with the record kept, the screen filter and the ringing store
-         * would treat the snoozed dose as answered and hide the very ring that is starting
-         * (after a reboot mid-snooze it would not come back at all). Dart ignores SNOOZE
-         * records -- the dose stays pending on purpose -- so losing one here is safe.
+         * restore, a ring Android restarted): it's due, so no screen may hide it. Only the
+         * answered marker is cleared here -- a SNOOZE record must never suppress a ring
+         * (the snooze's own ring has to show and, after a reboot, come back), and the
+         * readers below ignore SNOOZE records instead, so a stale copy of one -- e.g. in
+         * the credential prefs, which can't be written while the device is locked --
+         * can't hide a later ring either.
          */
         fun dueAgain(context: Context, doseId: Long) {
             // commit, not apply: a kill before an apply() write lands would leave the old
@@ -279,19 +279,6 @@ class AlarmActivity : Activity() {
             // this before it starts the ring; the write is a few ms against a 10 s budget.
             if (!answered(context).edit().remove(doseId.toString()).commit()) {
                 android.util.Log.e("DoseKeeper/Activity", "couldn't clear the answered marker for dose $doseId")
-            }
-            val actionKey = "pending_action_$doseId"
-            val actionAtKey = "pending_action_at_$doseId"
-            val copies = mutableListOf(DeviceStorage.prefs(context, BootReceiver.PREFS))
-            if (DeviceStorage.isUnlocked(context)) {
-                copies += context.getSharedPreferences(BootReceiver.PREFS, Context.MODE_PRIVATE)
-            }
-            for (prefs in copies) {
-                if (prefs.getString(actionKey, null) == PendingAction.SNOOZE.name) {
-                    if (!prefs.edit().remove(actionKey).remove(actionAtKey).commit()) {
-                        android.util.Log.e("DoseKeeper/Activity", "couldn't clear the snooze record for dose $doseId")
-                    }
-                }
             }
         }
 
@@ -308,9 +295,11 @@ class AlarmActivity : Activity() {
             // a kill before its answered-marker write lands must not let a rebuilt screen
             // re-offer (and Snooze re-arm) a dose this screen already answered. Those
             // records survive fires until Dart acks them, so they need the ring-start
-            // comparison -- an action at/after this ring began answered this ring. Both
-            // copies, like RingingDoseStore.wasAnsweredForThisRing: a failed migration
-            // must not hide one.
+            // comparison -- an action at/after this ring began answered this ring. A
+            // SNOOZE record never counts: a snooze re-arms the dose, so its later ring
+            // must stay visible even if a stale record lingers in the other prefs copy.
+            // Both copies are read, like RingingDoseStore.wasAnsweredForThisRing: a failed
+            // migration must not hide one.
             if (dose.triggerAt <= 0) return false
             val actionKey = "pending_action_${dose.id}"
             val actionAtKey = "pending_action_at_${dose.id}"
@@ -319,7 +308,9 @@ class AlarmActivity : Activity() {
                 copies += context.getSharedPreferences(BootReceiver.PREFS, Context.MODE_PRIVATE)
             }
             return copies.any {
-                it.contains(actionKey) && it.getLong(actionAtKey, Long.MIN_VALUE) >= dose.triggerAt
+                val action = it.getString(actionKey, null)
+                action != null && action != PendingAction.SNOOZE.name &&
+                    it.getLong(actionAtKey, Long.MIN_VALUE) >= dose.triggerAt
             }
         }
 

@@ -106,6 +106,94 @@ class AlarmPathFixesTest {
         assertTrue(AlarmService.isChannelBlocked(context))
     }
 
+    @Test fun aLoweredAlarmChannelIsAlsoReported() {
+        // Full-screen intents launch only from a HIGH+ channel: LOW/DEFAULT still rings
+        // the audio but never takes over the lockscreen, so it must warn too.
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.createNotificationChannel(
+            NotificationChannel(AlarmService.CHANNEL_ID, "Medication alarms", NotificationManager.IMPORTANCE_LOW),
+        )
+        assertTrue(AlarmService.isChannelBlocked(context))
+    }
+
+    @Test fun aFailedSaveWithNoStoredSnapshotKeepsTheTappedDosesButtons() {
+        val now = System.currentTimeMillis()
+        DeviceStorage.migrated.add(BootReceiver.PREFS) // skip the move; the raw prefs get wrapped below
+        OutstandingNotifier.show(context, "1 dose missed", "Med", now, doseId = 7L)
+        // A notification posted before snapshots existed: no last_* keys at all.
+        DeviceStorage.prefs(context, BootReceiver.PREFS).edit()
+            .remove("outstanding_last_title").remove("outstanding_last_text")
+            .remove("outstanding_last_shown_at").remove("outstanding_last_dose_id")
+            .commit()
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+
+        val failing = FailingCommitContext().wrapped
+        val intent = Intent(failing, OutstandingActionReceiver::class.java)
+            .putExtra(AlarmScheduler.EXTRA_DOSE_ID, 7L)
+            .putExtra(OutstandingNotifier.EXTRA_ACTION, OutstandingNotifier.ACTION_TAKEN)
+        OutstandingActionReceiver().onReceive(failing, intent)
+
+        val posted = nm.activeNotifications.first { it.id == 4243 }
+        val text = posted.notification.extras.getString(Notification.EXTRA_TEXT)!!
+        assertTrue(text.contains("Couldn't save"))
+        assertTrue(text.contains("Taken or Skip")) // the retry note, not the open-the-app one
+        assertEquals(2, posted.notification.actions?.size ?: 0) // Taken + Skip kept
+    }
+
+    @Test fun theRingingEntryIsOnDiskBeforeTheRegistryEntryIsRemoved() {
+        val now = System.currentTimeMillis()
+        assertTrue(AlarmScheduler.schedule(context, 7, now + 60_000, "Med", "1"))
+        DeviceStorage.migrated.add(BootReceiver.PREFS) // skip the move; the registry gets wrapped below
+        var ringingHadDoseAtRemoval: Boolean? = null
+        val observer = RegistryRemovalObserver {
+            ringingHadDoseAtRemoval = RingingDoseStore(context).restore(now).any { it.id == 7L }
+        }
+        val intent = Intent(observer.context, AlarmReceiver::class.java)
+            .putExtra(AlarmScheduler.EXTRA_DOSE_ID, 7L)
+            .putExtra(AlarmScheduler.EXTRA_MED_NAME, "Med")
+            .putExtra(AlarmScheduler.EXTRA_DOSAGE, "1")
+            .putExtra(AlarmScheduler.EXTRA_TRIGGER_AT, now - 1_000)
+
+        AlarmReceiver.recordFired(observer.context, intent)
+
+        // At the moment forget() removes the registry entry, the ring is already durable:
+        // a reboot in between finds it in the ringing store and rearmAll re-arms it.
+        assertEquals(true, ringingHadDoseAtRemoval)
+        // Final state, as before.
+        assertTrue(DeviceStorage.prefs(context, BootReceiver.PREFS).contains("fired_at_7"))
+        assertFalse(devicePrefs("dosekeeper_armed_alarms").contains("7"))
+        assertEquals(listOf(7L), RingingDoseStore(context).restore(now).map { it.id })
+    }
+
+    /** Wraps the armed-alarms registry so a removal of dose 7 runs [onRemove] first. */
+    private inner class RegistryRemovalObserver(private val onRemove: () -> Unit) {
+        private val outer: Context = this@AlarmPathFixesTest.context
+        private val device = outer.createDeviceProtectedStorageContext()
+        private val real = device.getSharedPreferences("dosekeeper_armed_alarms", 0)
+        private val observed = object : SharedPreferences by real {
+            override fun edit(): SharedPreferences.Editor {
+                val editor = real.edit()
+                return object : SharedPreferences.Editor by editor {
+                    override fun putString(key: String?, value: String?): SharedPreferences.Editor {
+                        editor.putString(key, value)
+                        return this
+                    }
+                    override fun remove(key: String?): SharedPreferences.Editor {
+                        if (key == "7") onRemove()
+                        editor.remove(key)
+                        return this
+                    }
+                }
+            }
+        }
+        val context: Context = object : ContextWrapper(outer) {
+            override fun createDeviceProtectedStorageContext() = object : ContextWrapper(device) {
+                override fun getSharedPreferences(name: String, mode: Int) =
+                    if (name == "dosekeeper_armed_alarms") observed else super.getSharedPreferences(name, mode)
+            }
+        }
+    }
+
     @Test fun aFailedAnswerSaveKeepsTheAlarmAndRepostsTheNotificationWithARetryNote() {
         val now = System.currentTimeMillis()
         DeviceStorage.migrated.add(BootReceiver.PREFS) // skip the move; the raw prefs get wrapped below

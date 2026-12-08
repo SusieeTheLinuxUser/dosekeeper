@@ -101,9 +101,17 @@ internal class RingingDoseStore(context: Context) {
         if (DeviceStorage.isUnlocked(context)) {
             actions += context.getSharedPreferences(BootReceiver.PREFS, Context.MODE_PRIVATE)
         }
-        val latestActionAt = actions.maxOfOrNull { it.getLong(actionAtKey, Long.MIN_VALUE) }
-            ?: Long.MIN_VALUE
-        if (actions.any { it.contains(actionKey) } && latestActionAt >= dose.triggerAt) return true
+        // A SNOOZE record never hides a ring: the snooze's own ring must come back after
+        // a reboot, and a stale record (e.g. left in the credential copy, which can't
+        // be written while locked) must not suppress it. Only a TAKEN/SKIPPED at or
+        // after this ring's start counts as an answer for it.
+        val latestAnswerAt = actions.mapNotNull { prefs ->
+            when (prefs.getString(actionKey, null)) {
+                null, "SNOOZE" -> null
+                else -> prefs.getLong(actionAtKey, Long.MIN_VALUE)
+            }
+        }.maxOfOrNull { it } ?: Long.MIN_VALUE
+        if (latestAnswerAt >= dose.triggerAt) return true
 
         val answeredAt = DeviceStorage.prefs(context, ANSWERED_PREFS)
             .getLong(dose.id.toString(), Long.MIN_VALUE)

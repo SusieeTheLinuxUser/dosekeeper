@@ -102,6 +102,13 @@ object BackgroundSync {
             engine = e
             MethodChannel(e.dartExecutor.binaryMessenger, "dev.susiee.dosekeeper/alarms")
                 .setMethodCallHandler { call, result ->
+                    if (engine !== e) {
+                        // This engine was superseded (its teardown failed to detach it, so
+                        // its isolate can still be running): its calls must not update
+                        // alarms after the replacement run's own updates.
+                        result.error("superseded", "this background sync run was superseded", null)
+                        return@setMethodCallHandler
+                    }
                     if (call.method == "backgroundSyncDone") {
                         result.success(true)
                         // Posted: not from inside the engine's own callback. Checked: if the
@@ -121,16 +128,17 @@ object BackgroundSync {
     }
 
     /** Tears the run down: engine, timeout, and every pending broadcast result. */
-    private fun finish() {
+    internal fun finish() {
+        val e = engine
+        engine = null
         try {
-            engine?.destroy()
-        } catch (e: Exception) {
+            if (destroyEngineForTest != null) destroyEngineForTest!!.invoke() else e?.destroy()
+        } catch (ex: Exception) {
             // A throw here must not leave running = true: every later request would then
             // just set again = true and never rerun -- background re-arming dead until
             // the process restarts.
-            Log.e(TAG, "couldn't tear down the background sync engine", e)
+            Log.e(TAG, "couldn't tear down the background sync engine", ex)
         } finally {
-            engine = null
             running = false
             timeout?.let { handler.removeCallbacks(it) }
             timeout = null
@@ -144,6 +152,13 @@ object BackgroundSync {
             ctx?.let { start(it) }
         }
     }
+
+    /**
+     * Test hook replacing the engine's destroy() (same role as
+     * DeviceStorage.movePreferencesForTest): lets a test make teardown throw and check
+     * the recovery. Null in production.
+     */
+    internal var destroyEngineForTest: (() -> Unit)? = null
 
     /**
      * Tops the armed alarms up at least daily even when nothing else fires. A

@@ -252,6 +252,20 @@ class AlarmRegistryTest {
         assertFalse(deviceRegistry().contains("5"))
     }
 
+    @Test fun aSnoozeWhoseDeadlineIsStillAheadSurvivesRebootEvenPastTheGrace() {
+        val now = System.currentTimeMillis()
+        val ringStart = now - 2 * 60 * 60 * 1000L - 60_000 // past the 2 h grace
+        val snoozeDeadline = now + 5 * 60 * 1000L // but the snooze deadline is ahead
+        AlarmScheduler.schedule(context, 6, snoozeDeadline, "Snoozed", "", ringStart = ringStart)
+        reboot()
+
+        AlarmScheduler.rearmAll(context, now)
+
+        // Kept and re-armed at the deadline: without the reboot the snooze rings then too.
+        assertEquals(listOf(snoozeDeadline), armed())
+        assertEquals(ringStart, entry(6).getLong("triggerAt")) // grace still counts from the dose
+    }
+
     @Test fun rearmWorksBeforeTheFirstUnlock() {
         val now = System.currentTimeMillis()
         AlarmScheduler.schedule(context, 88, now + 60_000, "M", "")

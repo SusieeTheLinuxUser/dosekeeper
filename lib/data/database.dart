@@ -182,6 +182,15 @@ class DoseDatabase {
     return rows.map(Dose.fromRow).whereType<Dose>().toList();
   }
 
+  /// Raw count of dose rows, including any too damaged for [Dose.fromRow] to read
+  /// (a hand-corrupted row can hold a non-integer medication_id/scheduled_at).
+  /// Backups compare it with [allDoses] to notice that a stored row would be omitted.
+  Future<int> doseRowCount() async {
+    final db = await database;
+    final rows = await db.rawQuery('SELECT COUNT(*) AS n FROM doses');
+    return (rows.first['n'] as num).toInt();
+  }
+
   /// Replaces all medications and doses with [meds] and [doses], atomically: either the
   /// restore lands completely or the old data is left exactly as it was.
   ///

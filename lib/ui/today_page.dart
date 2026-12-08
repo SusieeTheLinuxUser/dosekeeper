@@ -189,13 +189,13 @@ class TodayPageState extends State<TodayPage> {
           onAction: () =>
               _fixThenRefresh(AlarmBridge.openFullScreenIntentSettings),
         ),
-      // The channel itself can be off even with permission granted and the app-level
-      // full-screen switch on: the ringing notification (and the lockscreen takeover
-      // riding on it) is then silently dropped, so say so while it can still be fixed.
+      // The channel itself can be off or lowered even with permission granted and the
+      // app-level full-screen switch on: the ringing notification (and the lockscreen
+      // takeover riding on it) is then silently dropped, so say so while it can be fixed.
       if (!_alarmChannelOk)
         _Warning(
-          text: 'The "Medication alarms" channel is off. The alarm will ring but '
-              'won\'t take over the lockscreen.',
+          text: 'The "Medication alarms" channel is off or too low. The alarm will '
+              'ring but won\'t take over the lockscreen.',
           actionLabel: 'Fix',
           onAction: () =>
               _fixThenRefresh(AlarmBridge.openAlarmChannelSettings),

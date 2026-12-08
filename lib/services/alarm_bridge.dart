@@ -58,8 +58,9 @@ class AlarmBridge {
   static Future<void> openFullScreenIntentSettings() =>
       _channel.invokeMethod('openFullScreenIntentSettings');
 
-  /// True when the "Medication alarms" notification channel itself is switched off:
-  /// the ringing notification (and with it the lockscreen takeover) is then silently
+  /// True when the "Medication alarms" notification channel is off or lowered below
+  /// high importance: full-screen intents launch only from a high-importance channel,
+  /// so the ringing notification (and with it the lockscreen takeover) is then silently
   /// dropped, while the alarm audio still rings. A channel that doesn't exist yet
   /// can't be blocked. Always false below Android 8.
   static Future<bool> isAlarmChannelBlocked() async =>

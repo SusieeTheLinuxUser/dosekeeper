@@ -57,6 +57,19 @@ class BackupService {
     final snap = await snapshot(now: at);
     if (snap.isEmpty) return status;
 
+    // A damaged dose row (fromRow skips what it can't parse) would be silently omitted
+    // from the snapshot: no encode/decode error, just a backup that lacks a stored dose.
+    // That breaks the "a backup never misses data" contract, so refuse to replace
+    // today's file and say so, like an unrestorable row below. Display and scheduling
+    // queries keep skipping the damaged row.
+    final doseRows = await _db.doseRowCount();
+    if (snap.doses.length < doseRows) {
+      lastError = '${doseRows - snap.doses.length} damaged dose row(s) could not be '
+          "backed up. Today's backup file was left unchanged; the doses still show in "
+          'the app.';
+      throw FormatException(lastError!);
+    }
+
     // A written backup must restore. A hand-edited row can read back with no
     // usable times or days (Medication.fromRow skips what it can't parse), and
     // restore rejects that file whole -- so check before overwriting today's

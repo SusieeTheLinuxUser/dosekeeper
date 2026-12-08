@@ -279,17 +279,17 @@ class AlarmService : Service() {
         const val EXTRA_RING_ON_OPEN = "ring_on_open"
 
         /**
-         * True when the user (or an OEM) switched the "Medication alarms" channel off:
-         * the ringing foreground-service notification -- and with it the full-screen
-         * intent that takes over the lockscreen -- is then silently dropped, while the
-         * audio still rings. A channel that doesn't exist yet can't be blocked (it is
-         * created on the first ring, allowed by default).
+         * True when the "Medication alarms" channel can't carry the full-screen intent:
+         * full-screen intents launch only from a channel at IMPORTANCE_HIGH or higher, so
+         * a channel the user (or an OEM) switched off OR lowered (LOW/DEFAULT) still lets
+         * the audio ring but silently drops the lockscreen takeover. A channel that doesn't
+         * exist yet can't be blocked (it is created on the first ring at HIGH).
          */
         fun isChannelBlocked(context: Context): Boolean {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             val channel = nm.getNotificationChannel(CHANNEL_ID) ?: return false
-            return channel.importance == NotificationManager.IMPORTANCE_NONE
+            return channel.importance < NotificationManager.IMPORTANCE_HIGH
         }
 
         private fun createChannel(context: Context) {

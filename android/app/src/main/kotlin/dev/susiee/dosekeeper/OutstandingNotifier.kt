@@ -128,20 +128,28 @@ object OutstandingNotifier {
     /**
      * Re-posts the last notification with a "couldn't save" note, after an answer failed
      * to commit: the user must see the answer did not land. Taken/Skip buttons are kept
-     * only when the stored snapshot is the single-dose notification for the tapped dose
-     * -- a newer multi-dose notification must stay buttonless (its tap opens the app),
-     * so the note then says to open the app instead. Same [shownAt], so a swipe still
-     * discards exactly the doses it would have.
+     * when the stored snapshot is the single-dose notification for the tapped dose -- or
+     * when there is no snapshot at all (a notification posted before snapshots existed,
+     * still visible across an app update): its actions are the tapped dose's, so the
+     * retry keeps them. A stored multi-dose snapshot keeps the re-post buttonless (its
+     * tap opens the app), so the note then says to open the app instead. Same [shownAt],
+     * so a swipe still discards exactly the doses it would have.
      */
     fun showSaveFailed(context: Context, doseId: Long) {
         val prefs = DeviceStorage.prefs(context, BootReceiver.PREFS)
+        val hasSnapshot = prefs.contains(KEY_LAST_TITLE)
         val storedDoseId = if (prefs.contains(KEY_LAST_DOSE_ID)) prefs.getLong(KEY_LAST_DOSE_ID, -1L) else null
+        val retryDoseId = when {
+            !hasSnapshot -> doseId // pre-snapshot notification: keep the tapped dose's buttons
+            storedDoseId == doseId -> doseId
+            else -> null // a newer multi-dose notification: no answer buttons
+        }
         show(
             context,
             title = prefs.getString(KEY_LAST_TITLE, null) ?: "Missed dose",
             text = prefs.getString(KEY_LAST_TEXT, null) ?: "",
             shownAt = prefs.getLong(KEY_LAST_SHOWN_AT, System.currentTimeMillis()),
-            doseId = if (storedDoseId == doseId) doseId else null,
+            doseId = retryDoseId,
             saveFailed = true,
         )
     }
