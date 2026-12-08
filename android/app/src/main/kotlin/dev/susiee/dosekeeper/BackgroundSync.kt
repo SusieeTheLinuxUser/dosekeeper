@@ -11,6 +11,7 @@ import android.util.Log
 import io.flutter.FlutterInjector
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.embedding.engine.dart.DartExecutor
+import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 
 /**
@@ -101,29 +102,35 @@ object BackgroundSync {
             val e = FlutterEngine(ctx) // plugins auto-register; sqflite needs that
             engine = e
             MethodChannel(e.dartExecutor.binaryMessenger, "dev.susiee.dosekeeper/alarms")
-                .setMethodCallHandler { call, result ->
-                    if (engine !== e) {
-                        // This engine was superseded (its teardown failed to detach it, so
-                        // its isolate can still be running): its calls must not update
-                        // alarms after the replacement run's own updates.
-                        result.error("superseded", "this background sync run was superseded", null)
-                        return@setMethodCallHandler
-                    }
-                    if (call.method == "backgroundSyncDone") {
-                        result.success(true)
-                        // Posted: not from inside the engine's own callback. Checked: if the
-                        // timeout got in first, this must not end a rerun started since.
-                        handler.post { if (engine === e) finish() }
-                    } else if (!AlarmChannel.handle(ctx, call, result)) {
-                        result.notImplemented()
-                    }
-                }
+                .setMethodCallHandler { call, result -> onChannelCall(e, ctx, call, result) }
             e.dartExecutor.executeDartEntrypoint(
                 DartExecutor.DartEntrypoint(bundlePath, "backgroundSync"),
             )
         } catch (e: Exception) {
             Log.e(TAG, "couldn't start the background sync engine", e)
             finish()
+        }
+    }
+
+    /**
+     * One method-channel call from a background engine. Internal so a test can drive
+     * it directly. A superseded engine (its teardown failed to detach it, so its
+     * isolate can still be running, or a replacement run started since) gets
+     * "superseded" and must not reach AlarmChannel: its calls could undo the
+     * replacement run's own alarm updates.
+     */
+    internal fun onChannelCall(owner: FlutterEngine, ctx: Context, call: MethodCall, result: MethodChannel.Result) {
+        if (engine !== owner) {
+            result.error("superseded", "this background sync run was superseded", null)
+            return
+        }
+        if (call.method == "backgroundSyncDone") {
+            result.success(true)
+            // Posted: not from inside the engine's own callback. Checked: if the
+            // timeout got in first, this must not end a rerun started since.
+            handler.post { if (engine === owner) finish() }
+        } else if (!AlarmChannel.handle(ctx, call, result)) {
+            result.notImplemented()
         }
     }
 

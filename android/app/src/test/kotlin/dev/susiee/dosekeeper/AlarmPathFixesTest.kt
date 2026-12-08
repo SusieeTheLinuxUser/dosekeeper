@@ -138,6 +138,12 @@ class AlarmPathFixesTest {
         assertTrue(text.contains("Couldn't save"))
         assertTrue(text.contains("Taken or Skip")) // the retry note, not the open-the-app one
         assertEquals(2, posted.notification.actions?.size ?: 0) // Taken + Skip kept
+        // The re-post keeps the ORIGINAL delete intent, so a swipe still discards only
+        // what the original notification listed -- not doses missed since it was posted.
+        val deleteIntent = shadowOf(posted.notification.deleteIntent).savedIntent
+        assertEquals(now, deleteIntent.getLongExtra(OutstandingNotifier.KEY_DISMISSED_THROUGH, -1L))
+        // ...and it does not write a snapshot with a substituted shownAt.
+        assertFalse(DeviceStorage.prefs(context, BootReceiver.PREFS).contains("outstanding_last_title"))
     }
 
     @Test fun theRingingEntryIsOnDiskBeforeTheRegistryEntryIsRemoved() {

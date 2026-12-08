@@ -28,8 +28,11 @@ write the answered marker too**, and the screen's answered filter also consults
 `pending_action_*` (at/after the ring's start, like `RingingDoseStore`), so a screen
 Android rebuilds from its first intent after a kill no longer re-lists a dose the
 screen itself answered -- Snooze there is a no-op for it instead of re-arming it.
-`dueAgain` now also clears a superseded SNOOZE record, so the snooze's own ring is
-never hidden by it. **Snooze keeps the dose's real ring start** (`ringStart =
+`dueAgain` clears only the answered marker -- a SNOOZE record is removed by
+`ackPendingAction` once Dart has stored the outcome, and until then the readers treat
+it as an answer for its ring only until the deadline saved with it
+(`pending_action_snooze_until_<id>`), so the snooze's own ring is never hidden by a
+stale record. **Snooze keeps the dose's real ring start** (`ringStart =
 triggerAt`), so a reboot during a snooze counts the 2 h window from the dose.
 **The Today screen warns when the "Medication alarms" channel is off** (the ringing
 notification and the lockscreen takeover are silently dropped then), with a Fix button
@@ -88,7 +91,19 @@ the database but are left out of backups and app lists (they are not visible in
 Today). Kotlin tests: AlarmServiceRestartTest (snooze suppression window, redelivery,
 stale record) and AlarmActivityTest (deadline saved with the action, rebuilt screen
 closes until the deadline); Dart test for the all-damaged case in
-backup_unrestorable_test.dart.
+backup_unrestorable_test.dart. Fourth CodeRabbit round (7 findings): cancellation and
+answer paths no longer trust parsed dose rows -- `pendingDoseIds`/`pendingDoseIdsBetween`/
+`pendingDoseIdsForMedication` return raw pending ids (restore, orphan reconciliation and
+medication cancel now reach damaged rows' armed alarms; orphan cancellation keeps the
+row, only the parsed path deletes), and `applyPendingAlarmActions` checks
+`doseRowExists` (no parsing) so a Taken/Skip on a damaged row is applied by id instead
+of being acked away lost; `readSnapshot()` reads medications and dose rows in ONE
+transaction so a restore can't interleave into a mixed backup, and the damaged-row
+count comes from that same read; backup `decode` keys duplicate slots on
+`(medicationId, millisecondsSinceEpoch)`, not DateTime microseconds;
+`showSaveFailed` on a pre-snapshot notification now reuses the ORIGINAL delete intent
+(never advances the dismissal cutoff) and writes no snapshot; `BackgroundSync`'s
+superseded-engine guard is extracted to `onChannelCall` with a regression test.
 
 2026-12-06 (bug hunt for 1.2.1, each finding checked in the code and probed under
 TZ=America/New_York and Europe/Warsaw): **a written backup could restore to a different

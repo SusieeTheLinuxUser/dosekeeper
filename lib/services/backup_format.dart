@@ -102,15 +102,16 @@ class Backup {
         for (final d in json['doses'] as List<dynamic>)
           _decodeDose(d as Map<String, dynamic>),
       ];
-      final slots = <(int, DateTime)>{};
+      // Keyed at database precision: Dose.toRow stores millisecondsSinceEpoch, and
+      // replaceAll inserts with ConflictAlgorithm.ignore, so two timestamps that
+      // differ only below the millisecond would restore silently short -- fewer
+      // dose records than the file claims, with no error. Reject the file instead.
+      final slots = <(int, int)>{};
       for (final d in doses) {
         if (!medIds.contains(d.medicationId)) {
           throw FormatException('a dose refers to missing medication ${d.medicationId}');
         }
-        // replaceAll inserts with ConflictAlgorithm.ignore, so a duplicate
-        // (medicationId, scheduledAt) would restore silently short -- fewer dose
-        // records than the file claims, with no error. Reject the file instead.
-        if (!slots.add((d.medicationId, d.scheduledAt))) {
+        if (!slots.add((d.medicationId, d.scheduledAt.millisecondsSinceEpoch))) {
           throw FormatException(
               'two doses share medication ${d.medicationId} at ${formatTimestamp(d.scheduledAt)}');
         }

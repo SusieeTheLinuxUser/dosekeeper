@@ -44,6 +44,9 @@ object OutstandingNotifier {
      * Taken/Skip buttons. With several, one tap resolving them all is too easy to get
      * wrong for medication, so the tap just opens the app as before.
      * [saveFailed] appends a "couldn't save" note to [text] (see showSaveFailed).
+     * [preservedDeleteIntent] reuses an existing swipe handler instead of building one
+     * from [shownAt] (showSaveFailed's pre-snapshot case, which must not advance the
+     * dismissal cutoff); [remember] skips the snapshot write for that same re-post.
      */
     fun show(
         context: Context,
@@ -52,9 +55,11 @@ object OutstandingNotifier {
         shownAt: Long,
         doseId: Long? = null,
         saveFailed: Boolean = false,
+        preservedDeleteIntent: PendingIntent? = null,
+        remember: Boolean = true,
     ) {
         createChannel(context)
-        rememberLast(context, title, text, shownAt, doseId)
+        if (remember) rememberLast(context, title, text, shownAt, doseId)
 
         val openApp = PendingIntent.getActivity(
             context,
@@ -66,7 +71,7 @@ object OutstandingNotifier {
         // Fires on a user swipe or "clear all", never on our own cancel(). Unique data per
         // update: otherwise this one PendingIntent changes just before the notification
         // does, and a swipe in that gap would discard doses the user never saw listed.
-        val dismissed = PendingIntent.getBroadcast(
+        val dismissed = preservedDeleteIntent ?: PendingIntent.getBroadcast(
             context,
             0,
             Intent(context, OutstandingDismissedReceiver::class.java)
@@ -134,16 +139,36 @@ object OutstandingNotifier {
      * retry keeps them. A stored multi-dose snapshot keeps the re-post buttonless (its
      * tap opens the app), so the note then says to open the app instead. Same [shownAt],
      * so a swipe still discards exactly the doses it would have.
+     *
+     * No snapshot at all: the re-post also keeps the ORIGINAL notification's delete
+     * intent, whose cutoff is its original shownAt. Substituting the current time here
+     * would let a swipe of the retry notification discard doses that became missed after
+     * the original was posted but were never listed in it. The snapshot is not written
+     * from this re-post either (its shownAt is not the original's).
      */
     fun showSaveFailed(context: Context, doseId: Long) {
         val prefs = DeviceStorage.prefs(context, BootReceiver.PREFS)
-        val hasSnapshot = prefs.contains(KEY_LAST_TITLE)
-        val storedDoseId = if (prefs.contains(KEY_LAST_DOSE_ID)) prefs.getLong(KEY_LAST_DOSE_ID, -1L) else null
-        val retryDoseId = when {
-            !hasSnapshot -> doseId // pre-snapshot notification: keep the tapped dose's buttons
-            storedDoseId == doseId -> doseId
-            else -> null // a newer multi-dose notification: no answer buttons
+        if (!prefs.contains(KEY_LAST_TITLE)) {
+            // A notification posted before snapshots existed, still visible across an
+            // app update: re-post what is on screen with the retry note and the tapped
+            // dose's Taken/Skip buttons, preserving its original delete intent.
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val current = nm.activeNotifications.firstOrNull { it.id == NOTIFICATION_ID }?.notification
+            show(
+                context,
+                title = current?.extras?.getString(android.app.Notification.EXTRA_TITLE) ?: "Missed dose",
+                text = current?.extras?.getString(android.app.Notification.EXTRA_TEXT) ?: "",
+                // Never ahead of the stored cutoff: only used if no delete intent exists.
+                shownAt = prefs.getLong(KEY_DISMISSED_THROUGH, 0L),
+                doseId = doseId,
+                saveFailed = true,
+                preservedDeleteIntent = current?.deleteIntent,
+                remember = false,
+            )
+            return
         }
+        val storedDoseId = if (prefs.contains(KEY_LAST_DOSE_ID)) prefs.getLong(KEY_LAST_DOSE_ID, -1L) else null
+        val retryDoseId = if (storedDoseId == doseId) doseId else null // a newer multi-dose snapshot: no answer buttons
         show(
             context,
             title = prefs.getString(KEY_LAST_TITLE, null) ?: "Missed dose",

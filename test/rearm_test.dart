@@ -648,4 +648,91 @@ void main() {
     expect(cancelled, hasLength(ids.length - 1),
         reason: 'one refused cancel must not stop the rest');
   });
+
+  /// Inserts a hand-corrupted pending dose row and returns its id. [Dose.fromRow]
+  /// rejects the row, but the id exists and its native alarm may be armed.
+  Future<int> addDamagedDose(
+      {Object medicationId = 'corrupt', Object scheduledAt = 1700000000000}) async {
+    final conn = await db.database;
+    await conn.execute('PRAGMA foreign_keys = OFF'); // the dangling id needs it
+    final id = await conn.rawInsert(
+        "INSERT INTO doses (medication_id, scheduled_at, status) VALUES (?, ?, 'pending')",
+        [medicationId, scheduledAt]);
+    await conn.execute('PRAGMA foreign_keys = ON');
+    addTearDown(() async {
+      await conn.execute('PRAGMA foreign_keys = OFF');
+      await conn.delete('doses', where: 'id = ?', whereArgs: [id]);
+      await conn.execute('PRAGMA foreign_keys = ON');
+    });
+    return id;
+  }
+
+  test('a Taken for a damaged dose row is applied to the row, not lost', () async {
+    final damagedId = await addDamagedDose();
+    pendingActions = [
+      {'doseId': damagedId, 'action': 'TAKEN', 'at': ms(DateTime(2026, 11, 9, 9, 0))},
+    ];
+
+    await scheduler.sync(now: DateTime(2026, 11, 9, 10, 0));
+
+    final conn = await db.database;
+    final row = await conn.query('doses', where: 'id = ?', whereArgs: [damagedId]);
+    expect(row.single['status'], 'taken',
+        reason: 'fromRow cannot read the row, but the answer applies to it by id -- '
+            'skipping it while acking would lose the Taken with no retry');
+    expect(row.single['actioned_at'], ms(DateTime(2026, 11, 9, 9, 0)));
+    expect(pendingActions, isEmpty, reason: 'acked only after the row has it');
+  });
+
+  test('restore cancels the alarm of a damaged pending dose too', () async {
+    await addMed();
+    await scheduler.sync(now: DateTime(2026, 11, 9, 8, 0));
+    final oldIds = List<int>.of(armed.keys);
+    expect(oldIds, isNotEmpty, reason: 'precondition: the old schedule was armed');
+    // A pending dose row too damaged for fromRow, but its native alarm is armed.
+    final damagedId = await addDamagedDose(scheduledAt: ms(DateTime(2026, 11, 10, 9, 0)));
+    armed[damagedId] = ms(DateTime(2026, 11, 10, 9, 0));
+
+    final backup = Backup(
+      exportedAt: DateTime(2026, 11, 9, 8, 0),
+      medications: const [
+        Medication(id: 1, name: 'Restored', timesOfDay: [600], daysOfWeek: Medication.everyDay),
+      ],
+      doses: const [],
+    );
+    await scheduler.restore(backup, now: DateTime(2026, 11, 9, 8, 30));
+
+    expect(cancelled, containsAll([...oldIds, damagedId]),
+        reason: 'the damaged row is unreadable by fromRow, but its armed alarm must '
+            'not ring for a dose replaceAll deleted');
+    expect(armed.containsKey(damagedId), isFalse);
+  });
+
+  test('an armed damaged upcoming dose is cancelled as an orphan, row kept', () async {
+    await addMed();
+    final damagedId = await addDamagedDose(scheduledAt: ms(DateTime(2026, 11, 10, 9, 0)));
+    armed[damagedId] = ms(DateTime(2026, 11, 10, 9, 0)); // armed before the row was corrupted
+
+    await scheduler.sync(now: DateTime(2026, 11, 9, 8, 0));
+
+    expect(cancelled, contains(damagedId));
+    expect(armed.containsKey(damagedId), isFalse);
+    final conn = await db.database;
+    expect(await conn.query('doses', where: 'id = ?', whereArgs: [damagedId]), isNotEmpty,
+        reason: 'the row stays -- only the parsed path knows enough to delete an orphan');
+  });
+
+  test('cancelling a medication\'s alarms also reaches a row with a damaged time', () async {
+    final medId = await addMed();
+    // Valid medication_id but a corrupted scheduled_at: the parsed windowed query
+    // can't read it, the raw per-medication id query can.
+    final damagedId = await addDamagedDose(medicationId: medId, scheduledAt: 'corrupt');
+    armed[damagedId] = ms(DateTime(2026, 11, 10, 9, 0));
+
+    await scheduler.cancelFutureAlarmsFor(medId, now: DateTime(2026, 11, 9, 12, 0));
+
+    expect(cancelled, contains(damagedId),
+        reason: 'a deleted/paused medication\'s damaged rows must not ring either');
+    expect(armed.containsKey(damagedId), isFalse);
+  });
 }

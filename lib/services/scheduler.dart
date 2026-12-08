@@ -65,6 +65,19 @@ class DoseScheduler {
     var failed = 0;
     final allMeds = {for (final m in await _db.medications()) m.id: m};
     final upcoming = await _db.upcomingPendingDoses(now, now.add(horizon));
+    // Damaged rows (fromRow rejects them) are invisible to the loop below, but their
+    // alarms may still be armed: cancel those like any orphan. The rows stay -- only
+    // the parsed path knows enough to delete a dose.
+    final parsedIds = {for (final d in upcoming) d.id};
+    for (final id in await _db.pendingDoseIdsBetween(now, now.add(horizon))) {
+      if (parsedIds.contains(id)) continue;
+      try {
+        await AlarmBridge.cancelDose(id);
+      } on PlatformException catch (e) {
+        debugPrint('Cancelling unreadable dose $id failed: $e');
+        failed++;
+      }
+    }
     for (final dose in upcoming) {
       final med = allMeds[dose.medicationId];
       if (dose.id == null) continue;
@@ -200,7 +213,11 @@ class DoseScheduler {
   Future<void> applyPendingAlarmActions() async {
     final pending = await AlarmBridge.readPendingActions();
     for (final action in pending) {
-      if (await _db.dose(action.doseId) != null) {
+      // Row existence WITHOUT parsing: Dose.fromRow returns null for a damaged row,
+      // but the answer still applies to it (setDoseStatus updates by id) -- keying
+      // this on the parsed dose() would skip the update yet still ack below, losing
+      // a Taken/Skip with no retry. Genuinely missing ids are still acked.
+      if (await _db.doseRowExists(action.doseId)) {
         if (action.isTaken) {
           await _db.setDoseStatus(action.doseId, DoseStatus.taken, at: action.at);
         } else if (action.isSkipped) {
@@ -223,8 +240,11 @@ class DoseScheduler {
   Future<void> restore(Backup backup, {DateTime? now}) async {
     await applyPendingAlarmActions();
     await _applyFiredAlarmEvents();
-    for (final dose in await _db.pendingDosesBefore(DateTime(9999))) {
-      if (dose.id != null) await AlarmBridge.cancelDose(dose.id!);
+    // Raw pending ids, not the parsed list: a damaged row (Dose.fromRow rejects it)
+    // can still have an armed alarm, and it would ring for a dose replaceAll is
+    // about to delete.
+    for (final id in await _db.pendingDoseIds()) {
+      await AlarmBridge.cancelDose(id);
     }
     await _db.replaceAll(backup.medications, backup.doses);
     await sync(now: now);
@@ -237,19 +257,16 @@ class DoseScheduler {
       _db.setDoseStatus(doseId, DoseStatus.skipped);
 
   /// Cancels alarms for a medication's pending doses (e.g. when it's deleted/paused).
-  /// Starts a day back: a snoozed dose keeps its passed time while its alarm is still
-  /// armed, so it would otherwise ring for a deleted or paused medication.
+  /// All pending rows of the medication, any scheduled time: a snoozed dose keeps
+  /// its passed time while its alarm is still armed, so a window starting "now" (or
+  /// a day back) can miss it -- and the parsed query would miss a damaged row too.
   Future<void> cancelFutureAlarmsFor(int medicationId, {DateTime? now}) async {
-    final start = now ?? DateTime.now();
-    final upcoming = await _db.upcomingPendingDoses(
-        start.subtract(const Duration(days: 1)), start.add(horizon));
     // One refused cancel must not leave the rest armed: try every dose, then
     // report the first failure.
     PlatformException? failure;
-    for (final dose in upcoming.where((d) => d.medicationId == medicationId)) {
-      if (dose.id == null) continue;
+    for (final id in await _db.pendingDoseIdsForMedication(medicationId)) {
       try {
-        await AlarmBridge.cancelDose(dose.id!);
+        await AlarmBridge.cancelDose(id);
       } on PlatformException catch (e) {
         failure ??= e;
       }

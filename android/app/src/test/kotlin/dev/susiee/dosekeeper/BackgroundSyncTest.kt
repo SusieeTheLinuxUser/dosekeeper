@@ -1,7 +1,12 @@
 package dev.susiee.dosekeeper
 
+import android.app.AlarmManager
 import android.content.BroadcastReceiver
 import android.content.Context
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodCall
+import io.flutter.plugin.common.MethodChannel
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -98,5 +103,75 @@ class BackgroundSyncTest {
         }
 
         assertFalse(field("again").getBoolean(BackgroundSync)) // the rerun branch ran
+    }
+
+    /** A FlutterEngine instance without its constructor -- only its identity is used. */
+    private fun fakeEngine(): FlutterEngine {
+        val unsafeClass = Class.forName("sun.misc.Unsafe")
+        val theUnsafe = unsafeClass.getDeclaredField("theUnsafe").apply { isAccessible = true }.get(null)
+        return unsafeClass.getMethod("allocateInstance", Class::class.java)
+            .invoke(theUnsafe, FlutterEngine::class.java) as FlutterEngine
+    }
+
+    private class RecordingResult : MethodChannel.Result {
+        var succeeded: Any? = null
+        var errorCode: String? = null
+        var notImplementedCalled = false
+        override fun success(result: Any?) { succeeded = result }
+        override fun error(errorCode: String, errorMessage: String?, errorDetails: Any?) {
+            this.errorCode = errorCode
+        }
+        override fun notImplemented() { notImplementedCalled = true }
+    }
+
+    @Test fun aSupersededEngineIsRejectedAndMakesNoAlarmChanges() {
+        val oldEngine = fakeEngine()
+        val newEngine = fakeEngine()
+        val alarms = shadowOf(context.getSystemService(AlarmManager::class.java))
+        val schedule7 = MethodCall(
+            "scheduleDose",
+            mapOf(
+                "doseId" to 7,
+                "triggerAt" to System.currentTimeMillis() + 60_000,
+                "medName" to "Med",
+                "dosage" to "",
+            ),
+        )
+
+        // After a teardown (engine == null) the old engine's call is rejected and
+        // reaches no alarm update.
+        field("engine").set(BackgroundSync, null)
+        val tornDown = RecordingResult()
+        BackgroundSync.onChannelCall(oldEngine, context, schedule7, tornDown)
+        assertEquals("superseded", tornDown.errorCode)
+        assertEquals(0, alarms.scheduledAlarms.size)
+
+        // After a replacement run started, the old handler is still rejected while
+        // the current handler reaches AlarmChannel and arms normally.
+        field("engine").set(BackgroundSync, newEngine)
+        val superseded = RecordingResult()
+        BackgroundSync.onChannelCall(oldEngine, context, schedule7, superseded)
+        assertEquals("superseded", superseded.errorCode)
+        assertEquals(0, alarms.scheduledAlarms.size)
+
+        val current = RecordingResult()
+        BackgroundSync.onChannelCall(
+            newEngine,
+            context,
+            MethodCall(
+                "scheduleDose",
+                mapOf(
+                    "doseId" to 8,
+                    "triggerAt" to System.currentTimeMillis() + 60_000,
+                    "medName" to "Med",
+                    "dosage" to "",
+                ),
+            ),
+            current,
+        )
+        assertNull(current.errorCode)
+        assertEquals(true, current.succeeded)
+        assertEquals(1, alarms.scheduledAlarms.size)
+        field("engine").set(BackgroundSync, null)
     }
 }

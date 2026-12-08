@@ -201,6 +201,73 @@ class DoseDatabase {
     return (rows.first['n'] as num).toInt();
   }
 
+  /// Whether a dose row exists, WITHOUT parsing it: [Dose.fromRow] returns null for a
+  /// damaged row, but answers and status updates apply to the row by id, so callers
+  /// that key off existence must not use the parsed [dose].
+  Future<bool> doseRowExists(int id) async {
+    final db = await database;
+    final rows = await db.query('doses',
+        columns: ['id'], where: 'id = ?', whereArgs: [id], limit: 1);
+    return rows.isNotEmpty;
+  }
+
+  /// Ids of ALL still-pending dose rows, without parsing them. [Dose.fromRow]
+  /// rejects a damaged row, but its native alarm may still be armed, and the
+  /// cancellation paths (restore) must see the id. Display and scheduling lists
+  /// keep using the parsed queries.
+  Future<List<int>> pendingDoseIds() async {
+    final db = await database;
+    final rows = await db.query('doses',
+        columns: ['id'], where: 'status = ?', whereArgs: [DoseStatus.pending.name]);
+    return [for (final r in rows) r['id']].whereType<int>().toList();
+  }
+
+  /// Same, windowed to upcoming [from, to): the orphan-reconciliation path cancels
+  /// only upcoming doses' alarms.
+  Future<List<int>> pendingDoseIdsBetween(DateTime from, DateTime to) async {
+    final db = await database;
+    final rows = await db.query('doses',
+        columns: ['id'],
+        where: 'scheduled_at >= ? AND scheduled_at < ? AND status = ?',
+        whereArgs: [
+          from.millisecondsSinceEpoch,
+          to.millisecondsSinceEpoch,
+          DoseStatus.pending.name,
+        ]);
+    return [for (final r in rows) r['id']].whereType<int>().toList();
+  }
+
+  /// Same, for one medication at any time: a snoozed dose keeps its passed
+  /// scheduled time while its alarm is still armed, so the window can't start now.
+  Future<List<int>> pendingDoseIdsForMedication(int medicationId) async {
+    final db = await database;
+    final rows = await db.query('doses',
+        columns: ['id'],
+        where: 'medication_id = ? AND status = ?',
+        whereArgs: [medicationId, DoseStatus.pending.name]);
+    return [for (final r in rows) r['id']].whereType<int>().toList();
+  }
+
+  /// Medications (including deleted) and ALL dose rows, read in ONE transaction:
+  /// a restore committing between two separate reads would give a mixed snapshot
+  /// (restored medications with the old doses), which must never be written as a
+  /// backup. The raw dose row count comes from the same read, so the damaged-row
+  /// check compares counts from the same snapshot too.
+  Future<({List<Medication> medications, List<Dose> doses, int doseRowCount})>
+      readSnapshot() async {
+    final db = await database;
+    return db.transaction((txn) async {
+      final medRows =
+          await txn.query('medications', orderBy: 'name COLLATE NOCASE');
+      final doseRows = await txn.query('doses', orderBy: 'scheduled_at');
+      return (
+        medications: medRows.map(Medication.fromRow).toList(),
+        doses: doseRows.map(Dose.fromRow).whereType<Dose>().toList(),
+        doseRowCount: doseRows.length,
+      );
+    });
+  }
+
   /// Replaces all medications and doses with [meds] and [doses], atomically: either the
   /// restore lands completely or the old data is left exactly as it was.
   ///
