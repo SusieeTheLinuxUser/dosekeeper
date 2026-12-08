@@ -49,12 +49,24 @@ class TodayPageState extends State<TodayPage> {
   /// they don't go stale while the app stays open (the tap itself re-checks with
   /// fresh data; only the displayed summary ages).
   Timer? _minuteTicker;
+  // The calendar day _items/_prn/_adherence were loaded for. A tick that crosses
+  // midnight reloads instead of rebuilding with yesterday's date-bounded data.
+  DateTime? _loadedDay;
 
   @override
   void initState() {
     super.initState();
     _minuteTicker = Timer.periodic(const Duration(minutes: 1), (_) {
-      if (mounted) setState(() {});
+      if (!mounted) return;
+      final now = DateTime.now();
+      final day = DateTime(now.year, now.month, now.day);
+      if (_loadedDay != null && day != _loadedDay) {
+        // The page stayed open across midnight: the dose list, PRN section and
+        // adherence grid were queried with the previous day's bounds.
+        refresh();
+      } else {
+        setState(() {});
+      }
     });
     refresh();
   }
@@ -112,6 +124,7 @@ class TodayPageState extends State<TodayPage> {
 
     if (!mounted) return;
     setState(() {
+      _loadedDay = DateTime(now.year, now.month, now.day);
       _items = [
         for (final d in doses)
           // As-needed meds have no schedule: even a leftover pending row (e.g.

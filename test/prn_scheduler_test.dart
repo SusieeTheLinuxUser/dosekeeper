@@ -20,6 +20,9 @@ void main() {
   var scheduleCalls = 0;
   var pendingActions = <Map<String, dynamic>>[];
   var drainCalls = 0;
+  // doseId -> at millis: when cancelDose runs for that dose, the native side
+  // commits a Taken answer mid-cancel (visible only to the NEXT drain).
+  var takenOnCancel = <int, int>{};
 
   setUpAll(() async {
     sqfliteFfiInit();
@@ -42,6 +45,11 @@ void main() {
             final id = args['doseId'] as int;
             armed.remove(id);
             cancelled.add(id);
+            final at = takenOnCancel[id];
+            if (at != null) {
+              pendingActions.add(
+                  {'doseId': id, 'action': 'TAKEN', 'at': at});
+            }
             return null;
           case 'readPendingActions':
             drainCalls++;
@@ -65,6 +73,7 @@ void main() {
     scheduleCalls = 0;
     pendingActions = [];
     drainCalls = 0;
+    takenOnCancel = {};
     // DoseDatabase is a singleton; isolate tests by clearing its rows.
     final conn = await DoseDatabase.instance.database;
     await conn.delete('prn_logs');
@@ -209,6 +218,37 @@ void main() {
     expect(d, isNotNull,
         reason: 'an answered dose is history and must not be deleted by the '
             'conversion cleanup, even if the answer arrived mid-sync');
+    expect(d!.status, DoseStatus.taken);
+  });
+
+  test('a Taken committed during the cancel is drained before the row is deleted',
+      () async {
+    final medId = await db.upsertMedication(const Medication(
+      name: 'Was scheduled',
+      timesOfDay: [540],
+      daysOfWeek: Medication.everyDay,
+    ));
+    await scheduler.sync(now: monday);
+    final overdueId = (await db.ensureDose(
+        medId, monday.subtract(const Duration(minutes: 90))))!; // inside the 2h grace
+    final med = (await db.medications()).single;
+    await db.upsertMedication(med.copyWith(
+      asNeeded: true,
+      timesOfDay: const [],
+      daysOfWeek: const {},
+    ));
+    // The alarm screen commits Taken WHILE the cancel for this dose is in
+    // flight: after the top-of-sync drain, visible only to the drain that runs
+    // after all cancels. The row must survive as taken, not be deleted.
+    takenOnCancel[overdueId] = monday.millisecondsSinceEpoch;
+    drainCalls = 0;
+    await scheduler.sync(now: monday);
+
+    expect(cancelled, contains(overdueId));
+    final d = await db.dose(overdueId);
+    expect(d, isNotNull,
+        reason: 'an answer committed before the cancel must be drained and '
+            'stored; deleting the still-pending row would lose it forever');
     expect(d!.status, DoseStatus.taken);
   });
 

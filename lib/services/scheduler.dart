@@ -46,7 +46,7 @@ class DoseScheduler {
     final meds = await _db.medications(activeOnly: true);
 
     await _materialiseDoses(meds, start);
-    await _reconcileOrphanedDoses(start);
+    await _reconcileOrphanedDoses(start, injectedNow: now);
     await _armAlarms(meds, start);
     await _applyFiredAlarmEvents();
     await _updateOutstandingNotification(start);
@@ -72,7 +72,7 @@ class DoseScheduler {
   /// grid keeps showing it. Today's dose list and the missed-dose notification
   /// already skip PRN meds, so leftover rows can't surface there. Actioned
   /// (taken/skipped) rows are never touched anywhere.
-  Future<void> _reconcileOrphanedDoses(DateTime now) async {
+  Future<void> _reconcileOrphanedDoses(DateTime now, {DateTime? injectedNow}) async {
     var failed = 0;
     final allMeds = {for (final m in await _db.medications()) m.id: m};
     final pendingById = <int, Dose>{};
@@ -96,12 +96,10 @@ class DoseScheduler {
     // and must survive -- cancel only a recent snooze alarm, never delete.
     // Classify with a clock read taken AFTER the medication snapshot above: a dose
     // that crosses its 2 h grace boundary in between must not be treated as
-    // in-grace and deleted. (sync() passes its start time as `now`; in production
-    // that is milliseconds old, so the fresh read is used, while tests pass a fake
-    // `now` days away from the real clock and keep theirs.)
-    final realNow = DateTime.now();
-    final classifyAt =
-        realNow.difference(now).abs() < const Duration(minutes: 1) ? realNow : now;
+    // in-grace and deleted, even if the work before this line stalled for minutes.
+    // Production passes no injected clock, so the live read is used; tests pass a
+    // fake `now` and keep theirs.
+    final classifyAt = injectedNow ?? DateTime.now();
     for (final d in await _db.pendingDosesBefore(now)) {
       if (allMeds[d.medicationId]?.asNeeded != true || d.id == null) continue;
       if (d.effectiveStatus(classifyAt) != DoseStatus.missed) {
@@ -116,20 +114,17 @@ class DoseScheduler {
       }
     }
     final pending = pendingById.values.toList();
-    // Apply any alarm-screen/notification answers recorded since the drain at the
-    // top of sync() BEFORE deleting anything: an answered dose is no longer pending,
-    // and the pending-only delete below then leaves its history alone. Cancelling
-    // the alarm first also drops the dose from any open alarm screen, so no answer
-    // can arrive after the row is gone.
-    await applyPendingAlarmActions();
+    // Stop native input for every orphan FIRST: cancelDose drops the dose from any
+    // open alarm screen, so once all cancels below are done no new answer can be
+    // produced for these doses. One orphan whose cancel fails must not stop the
+    // rest of sync: every later sync would hit it again before _armAlarms, and no
+    // other medication would get an alarm. Its row stays, so the next sync
+    // retries; until then it may ring (the safe side).
+    final orphanIds = <int>[];
     for (final dose in pending) {
       final med = allMeds[dose.medicationId];
       if (dose.id == null) continue;
       if (med == null || !med.coversSlot(dose.scheduledAt)) {
-        // One orphan whose cancel fails must not stop the rest of sync: every
-        // later sync would hit it again before _armAlarms, and no other
-        // medication would get an alarm. Its row stays, so the next sync
-        // retries; until then it may ring (the safe side).
         try {
           await AlarmBridge.cancelDose(dose.id!);
         } on PlatformException catch (e) {
@@ -137,10 +132,17 @@ class DoseScheduler {
           failed++;
           continue;
         }
-        // Atomic on status = pending: a dose that became taken/skipped between the
-        // selection above and here is NOT deleted -- its answer is history.
-        await _db.deleteDoseIfPending(dose.id!);
+        orphanIds.add(dose.id!);
       }
+    }
+    // Only now drain answers: one that committed before its cancel (after the drain
+    // at the top of sync()) is applied here, so the dose is no longer pending and
+    // the pending-only delete below leaves its history alone.
+    await applyPendingAlarmActions();
+    for (final id in orphanIds) {
+      // Atomic on status = pending: a dose that became taken/skipped in the drain
+      // above is NOT deleted -- its answer is history.
+      await _db.deleteDoseIfPending(id);
     }
     uncancelledOrphans = failed;
   }
