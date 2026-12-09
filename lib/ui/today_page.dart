@@ -101,7 +101,6 @@ class TodayPageState extends State<TodayPage> {
     final start = DateTime(now.year, now.month, now.day);
     final tomorrow = DateTime(now.year, now.month, now.day + 1);
     final doses = await _db.dosesBetween(start, tomorrow);
-    final meds = {for (final m in await _db.medications()) m.id: m};
 
     final exact = await AlarmBridge.canScheduleExact();
     final battery = await AlarmBridge.isIgnoringBatteryOptimizations();
@@ -114,11 +113,16 @@ class TodayPageState extends State<TodayPage> {
       DateTime(now.year, now.month, now.day - 26 * 7),
       tomorrow,
     );
+    // One medication read AFTER the backup await: the scheduled filter below and
+    // the as-needed list must not disagree about a medication that changed while
+    // the backup was running (both sections would render it in the same frame).
+    // medications() already excludes deleted meds; activeOnly adds active = 1.
+    final meds = {for (final m in await _db.medications()) m.id: m};
     // As-needed medications are loaded with their logs: the section shows when
     // each was last taken and how many were taken in the last 24h.
     final prn = <({Medication med, List<PrnLog> logs})>[];
-    for (final m in await _db.medications(activeOnly: true)) {
-      if (!m.asNeeded || m.id == null) continue;
+    for (final m in meds.values) {
+      if (!m.active || !m.asNeeded || m.id == null) continue;
       prn.add((med: m, logs: await _db.prnLogsForMedication(m.id!)));
     }
 

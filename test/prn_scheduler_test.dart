@@ -252,6 +252,35 @@ void main() {
     expect(d!.status, DoseStatus.taken);
   });
 
+  test('a PRN row that became missed during a sync stall is kept as history',
+      () async {
+    final medId = await db.upsertMedication(const Medication(
+      name: 'Was scheduled',
+      timesOfDay: [540],
+      daysOfWeek: Medication.everyDay,
+    ));
+    // A dose 30 min in the FUTURE at sync start, so the selection queries pick it
+    // up as an upcoming/PRN-future row, not via the overdue query.
+    final futureId = (await db.ensureDose(
+        medId, monday.add(const Duration(minutes: 30))))!;
+    final med = (await db.medications()).single;
+    await db.upsertMedication(med.copyWith(
+      asNeeded: true,
+      timesOfDay: const [],
+      daysOfWeek: const {},
+    ));
+    // The sync stalls ~3h: at the classify clock the dose is past its 2h grace,
+    // i.e. a real missed dose. It must survive as history, not be deleted.
+    final classifyAt = monday.add(const Duration(hours: 3));
+    await scheduler.sync(now: monday, classifyAt: classifyAt);
+
+    final d = await db.dose(futureId);
+    expect(d, isNotNull,
+        reason: 'a row already missed at the classify clock must not be deleted, '
+            'even when it was selected as a future row at sync start');
+    expect(d!.effectiveStatus(classifyAt), DoseStatus.missed);
+  });
+
   test('deleteDoseIfPending only deletes still-pending rows', () async {
     final medId = await db.upsertMedication(const Medication(
       name: 'Test med',
