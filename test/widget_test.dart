@@ -529,6 +529,10 @@ void main() {
     }
 
     Future<void> deselectEveryDay(WidgetTester tester) async {
+      // The Days row can sit below the fold (the as-needed toggle sits above it),
+      // so scroll the first day chip into view before tapping by position.
+      await tester.ensureVisible(find.byType(ChoiceChip).first);
+      await tester.pump();
       // Tapping .first repeatedly would just toggle Monday; deselect by position.
       for (var i = 0; i < 7; i++) {
         await tester.tap(find.byType(ChoiceChip).at(i));
@@ -628,7 +632,10 @@ void main() {
           days_of_week TEXT NOT NULL,
           active INTEGER NOT NULL DEFAULT 1,
           notes TEXT NOT NULL DEFAULT '',
-          deleted INTEGER NOT NULL DEFAULT 0
+          deleted INTEGER NOT NULL DEFAULT 0,
+          as_needed INTEGER NOT NULL DEFAULT 0,
+          min_gap_minutes INTEGER,
+          max_per_24h INTEGER
         )
       ''');
       await DoseDatabase.instance.upsertMedication(const Medication(

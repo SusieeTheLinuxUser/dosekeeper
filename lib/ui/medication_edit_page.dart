@@ -22,16 +22,27 @@ class _MedicationEditPageState extends State<MedicationEditPage> {
       TextEditingController(text: widget.existing?.dosage ?? '');
   late final TextEditingController _notes =
       TextEditingController(text: widget.existing?.notes ?? '');
+  late final TextEditingController _minGapHours = TextEditingController(
+    text: widget.existing?.minGapMinutes == null
+        ? ''
+        : (widget.existing!.minGapMinutes! / 60).toString(),
+  );
+  late final TextEditingController _maxPer24h = TextEditingController(
+    text: widget.existing?.maxDosesPer24h?.toString() ?? '',
+  );
   late List<int> _times = [...?widget.existing?.timesOfDay];
   late Set<int> _days = {...?widget.existing?.daysOfWeek} .isEmpty
       ? {...Medication.everyDay}
       : {...widget.existing!.daysOfWeek};
+  late bool _asNeeded = widget.existing?.asNeeded ?? false;
 
   @override
   void dispose() {
     _name.dispose();
     _dosage.dispose();
     _notes.dispose();
+    _minGapHours.dispose();
+    _maxPer24h.dispose();
     super.dispose();
   }
 
@@ -50,13 +61,58 @@ class _MedicationEditPageState extends State<MedicationEditPage> {
 
   Future<void> _save() async {
     if (!_formKey.currentState!.validate()) return;
-    if (_times.isEmpty) {
+    // Optional safety limits for as-needed medications. Empty = no limit; a
+    // filled field must parse to something sane, or nothing is saved.
+    int? minGapMinutes;
+    int? maxPer24h;
+    if (_asNeeded) {
+      final gapText = _minGapHours.text.trim();
+      if (gapText.isNotEmpty) {
+        // Comma-decimal locales (e.g. Polish keyboards) type "1,5": accept the
+        // comma as the decimal separator instead of refusing it with a message
+        // that doesn't say what's wrong.
+        final hours = double.tryParse(gapText.replaceAll(',', '.'));
+        // NaN parses fine but fails both range comparisons, and NaN.round()
+        // would then throw uncaught -- reject non-finite values explicitly.
+        if (hours == null || !hours.isFinite || hours <= 0 || hours > 168) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+                content: Text('Minimum gap must be more than 0 and at most 168 hours')),
+          );
+          return;
+        }
+        minGapMinutes = (hours * 60).round();
+        // 0.001h passes the range check but rounds to 0 minutes, which would be
+        // stored as a "limit" that never warns (and then rejected on reopening
+        // the editor). The supported precision is whole minutes.
+        if (minGapMinutes < 1) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+                content: Text('Minimum gap must be at least 1 minute')),
+          );
+          return;
+        }
+      }
+      final maxText = _maxPer24h.text.trim();
+      if (maxText.isNotEmpty) {
+        final max = int.tryParse(maxText);
+        if (max == null || max < 1 || max > 99) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+                content: Text('Maximum per 24h must be a whole number 1-99')),
+          );
+          return;
+        }
+        maxPer24h = max;
+      }
+    }
+    if (!_asNeeded && _times.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Add at least one time of day')),
       );
       return;
     }
-    if (_days.isEmpty) {
+    if (!_asNeeded && _days.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Pick at least one day')),
       );
@@ -69,8 +125,13 @@ class _MedicationEditPageState extends State<MedicationEditPage> {
       name: _name.text.trim(),
       dosage: _dosage.text.trim(),
       notes: _notes.text.trim(),
-      timesOfDay: _times,
-      daysOfWeek: _days,
+      // An as-needed medication has no schedule: times and days are cleared, so
+      // nothing can ever be materialised or armed for it.
+      timesOfDay: _asNeeded ? const [] : _times,
+      daysOfWeek: _asNeeded ? const {} : _days,
+      asNeeded: _asNeeded,
+      minGapMinutes: minGapMinutes,
+      maxDosesPer24h: maxPer24h,
     );
     setState(() => _saving = true);
     try {
@@ -149,49 +210,90 @@ class _MedicationEditPageState extends State<MedicationEditPage> {
               ),
             ),
             const SizedBox(height: 28),
-            Text('Times of day', style: Theme.of(context).textTheme.titleMedium),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                for (final m in _times)
-                  InputChip(
-                    label: Text(Medication.formatTime(m)),
-                    onDeleted: () => setState(() => _times = [..._times]..remove(m)),
-                  ),
-                ActionChip(
-                  avatar: const Icon(Icons.add, size: 18),
-                  label: const Text('Add time'),
-                  onPressed: _addTime,
-                ),
-              ],
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('As needed (PRN)'),
+              subtitle: const Text(
+                'No times, no alarms. You log each dose yourself from the '
+                'Today screen.',
+              ),
+              value: _asNeeded,
+              onChanged: (on) => setState(() => _asNeeded = on),
             ),
-            const SizedBox(height: 28),
-            Text('Days', style: Theme.of(context).textTheme.titleMedium),
-            const SizedBox(height: 8),
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
+            if (_asNeeded) ...[
+              const SizedBox(height: 16),
+              TextFormField(
+                controller: _minGapHours,
+                keyboardType:
+                    const TextInputType.numberWithOptions(decimal: true),
+                decoration: const InputDecoration(
+                  labelText: 'Minimum hours between doses (optional)',
+                  hintText: 'e.g. 4',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 16),
+              TextFormField(
+                controller: _maxPer24h,
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(
+                  labelText: 'Maximum doses per 24h (optional)',
+                  hintText: 'e.g. 3',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                'These only show a warning before logging -- they never block '
+                'a dose, and they are not medical advice.',
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+            ] else ...[
+              const SizedBox(height: 28),
+              Text('Times of day', style: Theme.of(context).textTheme.titleMedium),
+              const SizedBox(height: 8),
+              Wrap(
                 spacing: 8,
+                runSpacing: 8,
                 children: [
-                  for (var d = 1; d <= 7; d++)
-                    ChoiceChip(
-                      label: Text(dayLabels[d - 1],
-                          semanticsLabel: dayNames[d - 1]),
-                      selected: _days.contains(d),
-                      onSelected: (sel) => setState(() {
-                        sel ? _days.add(d) : _days.remove(d);
-                      }),
+                  for (final m in _times)
+                    InputChip(
+                      label: Text(Medication.formatTime(m)),
+                      onDeleted: () => setState(() => _times = [..._times]..remove(m)),
                     ),
+                  ActionChip(
+                    avatar: const Icon(Icons.add, size: 18),
+                    label: const Text('Add time'),
+                    onPressed: _addTime,
+                  ),
                 ],
               ),
-            ),
-            const SizedBox(height: 12),
-            TextButton(
-              onPressed: () => setState(() => _days = {...Medication.everyDay}),
-              child: const Text('Every day'),
-            ),
+              const SizedBox(height: 28),
+              Text('Days', style: Theme.of(context).textTheme.titleMedium),
+              const SizedBox(height: 8),
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  spacing: 8,
+                  children: [
+                    for (var d = 1; d <= 7; d++)
+                      ChoiceChip(
+                        label: Text(dayLabels[d - 1],
+                            semanticsLabel: dayNames[d - 1]),
+                        selected: _days.contains(d),
+                        onSelected: (sel) => setState(() {
+                          sel ? _days.add(d) : _days.remove(d);
+                        }),
+                      ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextButton(
+                onPressed: () => setState(() => _days = {...Medication.everyDay}),
+                child: const Text('Every day'),
+              ),
+            ],
           ],
         ),
       )),

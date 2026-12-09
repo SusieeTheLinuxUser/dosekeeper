@@ -20,19 +20,26 @@ class Backup {
     required this.exportedAt,
     required this.medications,
     required this.doses,
+    this.prnLogs = const [],
   });
 
   final DateTime exportedAt;
 
-  /// Ids here are the backup's own and only meaningful inside it (doses point at
-  /// medications by them). A restore assigns fresh ids.
+  /// Ids here are the backup's own and only meaningful inside it (doses and PRN
+  /// logs point at medications by them). A restore assigns fresh ids.
   final List<Medication> medications;
   final List<Dose> doses;
 
-  static const appTag = 'dosekeeper';
-  static const formatVersion = 1;
+  /// Hand-logged doses of as-needed medications. Absent (empty) in format-1 files.
+  final List<PrnLog> prnLogs;
 
-  bool get isEmpty => medications.isEmpty && doses.isEmpty;
+  static const appTag = 'dosekeeper';
+  // 2 adds as-needed medications (asNeeded, minGapMinutes, maxPer24h) and prnLogs.
+  // Format-1 files still decode: every new field defaults (see _decodeMedication
+  // and the prnLogs read in decode).
+  static const formatVersion = 2;
+
+  bool get isEmpty => medications.isEmpty && doses.isEmpty && prnLogs.isEmpty;
 
   String encode() => const JsonEncoder.withIndent('  ').convert({
         'app': appTag,
@@ -49,6 +56,9 @@ class Backup {
               'active': m.active,
               'notes': m.notes,
               'deleted': m.deleted,
+              'asNeeded': m.asNeeded,
+              'minGapMinutes': m.minGapMinutes,
+              'maxPer24h': m.maxDosesPer24h,
             },
         ],
         'doses': [
@@ -59,6 +69,13 @@ class Backup {
               'status': d.status.name,
               'actionedAt': d.actionedAt == null ? null : formatTimestamp(d.actionedAt!),
               'firedAt': d.firedAt == null ? null : formatTimestamp(d.firedAt!),
+            },
+        ],
+        'prnLogs': [
+          for (final l in prnLogs)
+            {
+              'medicationId': l.medicationId,
+              'takenAt': formatTimestamp(l.takenAt),
             },
         ],
       });
@@ -117,10 +134,24 @@ class Backup {
         }
       }
 
+      // Absent in format-1 files (before PRN existed): those restores simply
+      // have no as-needed logs.
+      final prnLogs = [
+        for (final l in (json['prnLogs'] as List<dynamic>? ?? const []))
+          _decodePrnLog(l as Map<String, dynamic>),
+      ];
+      for (final l in prnLogs) {
+        if (!medIds.contains(l.medicationId)) {
+          throw FormatException(
+              'an as-needed log refers to missing medication ${l.medicationId}');
+        }
+      }
+
       return Backup(
         exportedAt: parseTimestamp(json['exportedAt'] as String),
         medications: meds,
         doses: doses,
+        prnLogs: prnLogs,
       );
     } on FormatException catch (e) {
       throw FormatException('This backup file is damaged: ${e.message}');
@@ -148,8 +179,14 @@ class Backup {
     final times = [for (final t in m['times'] as List<dynamic>) _parseTime(t as String)]
       ..sort();
     final days = {for (final d in m['days'] as List<dynamic>) d as int};
-    if (times.isEmpty) throw const FormatException('a medication has no times');
-    if (days.isEmpty || days.any((d) => d < 1 || d > 7)) {
+    // `?? false` so backup files from before the flag existed still load.
+    final asNeeded = m['asNeeded'] as bool? ?? false;
+    // An as-needed medication has no schedule, so empty times/days are valid for
+    // it; a scheduled one must keep both, as before.
+    if (times.isEmpty && !asNeeded) {
+      throw const FormatException('a medication has no times');
+    }
+    if (!asNeeded && (days.isEmpty || days.any((d) => d < 1 || d > 7))) {
       throw const FormatException('a medication has invalid days');
     }
     return Medication(
@@ -162,8 +199,28 @@ class Backup {
       notes: m['notes'] as String? ?? '',
       // `?? false` so backup files from before the flag existed still load.
       deleted: m['deleted'] as bool? ?? false,
+      asNeeded: asNeeded,
+      // Null/absent = no limit (format-1 files). Present values must be whole
+      // numbers in the editor's range: a hand-edited file with minGapMinutes -60
+      // or maxPer24h 2.9 would otherwise become a persistent "limit" that never
+      // warns (or truncates), bypassing the editor's validation.
+      minGapMinutes: _decodeLimit(m['minGapMinutes'], 'minGapMinutes', 1, 168 * 60),
+      maxDosesPer24h: _decodeLimit(m['maxPer24h'], 'maxPer24h', 1, 99),
     );
   }
+
+  static int? _decodeLimit(Object? raw, String key, int min, int max) {
+    if (raw == null) return null;
+    if (raw is! int || raw < min || raw > max) {
+      throw FormatException('a medication has an invalid $key ($raw)');
+    }
+    return raw;
+  }
+
+  static PrnLog _decodePrnLog(Map<String, dynamic> l) => PrnLog(
+        medicationId: l['medicationId'] as int,
+        takenAt: parseTimestamp(l['takenAt'] as String),
+      );
 
   static Dose _decodeDose(Map<String, dynamic> d) {
     final statusName = d['status'] as String;
@@ -194,17 +251,19 @@ class Backup {
   }
 
   /// Local wall-clock time plus its UTC offset, e.g. `2026-09-21T07:00:00+02:00`.
-  /// Sub-second digits are written only when there are any, so a millisecond-exact
-  /// timestamp round-trips byte-for-byte and second-precision ones stay as they were.
+  /// Milliseconds are included when non-zero: PRN logs store epoch milliseconds,
+  /// and writing whole seconds would shift a restored log by up to 999 ms (which
+  /// can matter next to a minimum-gap limit). Whole-second timestamps stay in the
+  /// old shape, so existing backup files and tests are unaffected; parseTimestamp
+  /// reads both.
   static String formatTimestamp(DateTime t) {
     final local = t.toLocal();
     final offset = local.timeZoneOffset;
     final minutes = offset.inMinutes.abs();
     String two(int n) => n.toString().padLeft(2, '0');
-    final millis = local.millisecond == 0
-        ? ''
-        : '.${local.millisecond.toString().padLeft(3, '0')}';
-    return '${DateFormat("yyyy-MM-dd'T'HH:mm:ss").format(local)}$millis'
+    final millis = local.millisecond == 0 ? '' : '.${local.millisecond.toString().padLeft(3, '0')}';
+    return '${DateFormat("yyyy-MM-dd'T'HH:mm:ss").format(local)}'
+        '$millis'
         '${offset.isNegative ? '-' : '+'}${two(minutes ~/ 60)}:${two(minutes % 60)}';
   }
 

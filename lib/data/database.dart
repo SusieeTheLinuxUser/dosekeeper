@@ -16,7 +16,7 @@ class DoseDatabase {
     final path = p.join(await getDatabasesPath(), 'dosekeeper.db');
     return openDatabase(
       path,
-      version: 3,
+      version: 4,
       onCreate: (db, _) async {
         await db.execute('''
           CREATE TABLE medications (
@@ -27,7 +27,10 @@ class DoseDatabase {
             days_of_week TEXT NOT NULL,
             active INTEGER NOT NULL DEFAULT 1,
             notes TEXT NOT NULL DEFAULT '',
-            deleted INTEGER NOT NULL DEFAULT 0
+            deleted INTEGER NOT NULL DEFAULT 0,
+            as_needed INTEGER NOT NULL DEFAULT 0,
+            min_gap_minutes INTEGER,
+            max_per_24h INTEGER
           )
         ''');
         await db.execute('''
@@ -45,6 +48,20 @@ class DoseDatabase {
         await db.execute(
           'CREATE INDEX idx_doses_scheduled ON doses (scheduled_at)',
         );
+        await db.execute('''
+          CREATE TABLE prn_logs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            medication_id INTEGER NOT NULL,
+            taken_at INTEGER NOT NULL,
+            FOREIGN KEY (medication_id) REFERENCES medications (id) ON DELETE CASCADE
+          )
+        ''');
+        await db.execute(
+          'CREATE INDEX idx_prn_logs_taken ON prn_logs (taken_at)',
+        );
+        await db.execute(
+          'CREATE INDEX idx_prn_logs_med_taken ON prn_logs (medication_id, taken_at)',
+        );
       },
       onUpgrade: (db, oldVersion, newVersion) async {
         // v1 -> v2: fired_at records when an alarm actually rang, independent of what
@@ -59,6 +76,34 @@ class DoseDatabase {
         if (oldVersion < 3) {
           await db.execute(
             'ALTER TABLE medications ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0',
+          );
+        }
+        // v3 -> v4: as-needed (PRN) medications. Additive only: new columns with
+        // defaults and a new table for hand-logged PRN doses. Existing rows read
+        // as plain scheduled medications with no limits, and prn_logs starts empty.
+        if (oldVersion < 4) {
+          await db.execute(
+            'ALTER TABLE medications ADD COLUMN as_needed INTEGER NOT NULL DEFAULT 0',
+          );
+          await db.execute(
+            'ALTER TABLE medications ADD COLUMN min_gap_minutes INTEGER',
+          );
+          await db.execute(
+            'ALTER TABLE medications ADD COLUMN max_per_24h INTEGER',
+          );
+          await db.execute('''
+            CREATE TABLE prn_logs (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              medication_id INTEGER NOT NULL,
+              taken_at INTEGER NOT NULL,
+              FOREIGN KEY (medication_id) REFERENCES medications (id) ON DELETE CASCADE
+            )
+          ''');
+          await db.execute(
+            'CREATE INDEX idx_prn_logs_taken ON prn_logs (taken_at)',
+          );
+          await db.execute(
+            'CREATE INDEX idx_prn_logs_med_taken ON prn_logs (medication_id, taken_at)',
           );
         }
       },
@@ -140,12 +185,34 @@ class DoseDatabase {
     return rows.isEmpty ? null : Dose.fromRow(rows.first);
   }
 
+  Future<Medication?> medication(int id) async {
+    final db = await database;
+    final rows =
+        await db.query('medications', where: 'id = ?', whereArgs: [id]);
+    return rows.isEmpty ? null : Medication.fromRow(rows.first);
+  }
+
   /// Removes a dose row outright, rather than marking it skipped -- for a dose that
   /// should never have existed in the first place (its medication's schedule no longer
   /// includes that time/day), not one a real decision was made about.
   Future<void> deleteDose(int id) async {
     final db = await database;
     await db.delete('doses', where: 'id = ?', whereArgs: [id]);
+  }
+
+  /// Deletes a dose row ONLY while it is still pending, atomically: if the dose was
+  /// actioned (taken/skipped) after the caller selected it -- a concurrent sync can
+  /// apply an alarm-screen answer between the selection and this delete -- the
+  /// delete is a no-op and the actioned history survives. A separate re-read before
+  /// deleting would still leave that race; the status predicate in the same
+  /// statement closes it.
+  Future<int> deleteDoseIfPending(int id) async {
+    final db = await database;
+    return db.delete(
+      'doses',
+      where: 'id = ? AND status = ?',
+      whereArgs: [id, DoseStatus.pending.name],
+    );
   }
 
   Future<void> setDoseStatus(int doseId, DoseStatus status,
@@ -253,15 +320,88 @@ class DoseDatabase {
     });
   }
 
-  /// Replaces all medications and doses with [meds] and [doses], atomically: either the
-  /// restore lands completely or the old data is left exactly as it was.
+  // --- as-needed (PRN) logs ---
+
+  /// Records one hand-logged dose of an as-needed medication at [takenAt] (the
+  /// exact time, not a slot). Returns the new row's id, for undo.
+  Future<int> insertPrnLog(int medicationId, DateTime takenAt) async {
+    final db = await database;
+    return db.insert(
+      'prn_logs',
+      PrnLog(medicationId: medicationId, takenAt: takenAt).toRow(),
+    );
+  }
+
+  /// Removes a hand-logged dose (undo from the Today snackbar, or deleting a wrong
+  /// entry from the History page).
+  Future<void> deletePrnLog(int id) async {
+    final db = await database;
+    await db.delete('prn_logs', where: 'id = ?', whereArgs: [id]);
+  }
+
+  /// All logs of one as-needed medication, newest first. [since] limits the query
+  /// to a window (e.g. the last 24h) without loading older history.
+  Future<List<PrnLog>> prnLogsForMedication(int medicationId,
+      {DateTime? since}) async {
+    final db = await database;
+    final rows = await db.query(
+      'prn_logs',
+      where: since == null
+          ? 'medication_id = ?'
+          : 'medication_id = ? AND taken_at >= ?',
+      whereArgs: since == null
+          ? [medicationId]
+          : [medicationId, since.millisecondsSinceEpoch],
+      orderBy: 'taken_at DESC',
+    );
+    return rows.map(PrnLog.fromRow).toList();
+  }
+
+  /// Every PRN log ever recorded, newest first -- for backups and the History page.
+  Future<List<PrnLog>> allPrnLogs() async {
+    final db = await database;
+    final rows = await db.query('prn_logs', orderBy: 'taken_at DESC');
+    return rows.map(PrnLog.fromRow).toList();
+  }
+
+  /// Medications (deleted included), all doses and all PRN logs read in ONE
+  /// transaction, so a backup snapshot is one consistent state: a PRN log written
+  /// while the snapshot runs can never end up referencing a medication the same
+  /// snapshot didn't read (which encode/decode would reject, failing the backup).
+  Future<({List<Medication> medications, List<Dose> doses, List<PrnLog> prnLogs})>
+      consistentSnapshot() async {
+    final db = await database;
+    return db.transaction((txn) async {
+      final meds = (await txn.query('medications', orderBy: 'name COLLATE NOCASE'))
+          .map(Medication.fromRow)
+          .toList();
+      final doses = (await txn.query('doses', orderBy: 'scheduled_at'))
+          .map(Dose.fromRow)
+          .whereType<Dose>()
+          .toList();
+      final logs = (await txn.query('prn_logs', orderBy: 'taken_at DESC'))
+          .map(PrnLog.fromRow)
+          .toList();
+      return (medications: meds, doses: doses, prnLogs: logs);
+    });
+  }
+
+  /// Replaces all medications, doses and PRN logs with [meds], [doses] and
+  /// [prnLogs], atomically: either the restore lands completely or the old data
+  /// is left exactly as it was.
   ///
-  /// Everything gets a fresh id (doses are re-pointed at their medication's new id).
-  /// AUTOINCREMENT never reuses an id, so nothing restored can collide with a native
-  /// alarm or an undrained alarm-screen outcome still keyed by an old dose id.
-  Future<void> replaceAll(List<Medication> meds, List<Dose> doses) async {
+  /// Everything gets a fresh id (doses and PRN logs are re-pointed at their
+  /// medication's new id). AUTOINCREMENT never reuses an id, so nothing restored
+  /// can collide with a native alarm or an undrained alarm-screen outcome still
+  /// keyed by an old dose id.
+  Future<void> replaceAll(
+    List<Medication> meds,
+    List<Dose> doses,
+    List<PrnLog> prnLogs,
+  ) async {
     final db = await database;
     await db.transaction((txn) async {
+      await txn.delete('prn_logs');
       await txn.delete('doses');
       await txn.delete('medications');
       final newIds = <int?, int>{};
@@ -276,6 +416,9 @@ class DoseDatabase {
             active: m.active,
             notes: m.notes,
             deleted: m.deleted,
+            asNeeded: m.asNeeded,
+            minGapMinutes: m.minGapMinutes,
+            maxDosesPer24h: m.maxDosesPer24h,
           ).toRow(),
         );
       }
@@ -294,6 +437,14 @@ class DoseDatabase {
           conflictAlgorithm: ConflictAlgorithm.ignore,
         );
       }
+      for (final log in prnLogs) {
+        final medId = newIds[log.medicationId];
+        if (medId == null) continue;
+        await txn.insert(
+          'prn_logs',
+          PrnLog(medicationId: medId, takenAt: log.takenAt).toRow(),
+        );
+      }
     });
   }
 
@@ -305,6 +456,20 @@ class DoseDatabase {
       'doses',
       where: 'scheduled_at < ? AND status = ?',
       whereArgs: [cutoff.millisecondsSinceEpoch, DoseStatus.pending.name],
+      orderBy: 'scheduled_at',
+    );
+    return rows.map(Dose.fromRow).whereType<Dose>().toList();
+  }
+
+  /// Every pending dose of one medication, any time -- used to reconcile a
+  /// medication that became as-needed: ALL its pending rows must go, not just
+  /// the ones inside the current horizon window.
+  Future<List<Dose>> pendingDosesForMedication(int medicationId) async {
+    final db = await database;
+    final rows = await db.query(
+      'doses',
+      where: 'medication_id = ? AND status = ?',
+      whereArgs: [medicationId, DoseStatus.pending.name],
       orderBy: 'scheduled_at',
     );
     return rows.map(Dose.fromRow).whereType<Dose>().toList();

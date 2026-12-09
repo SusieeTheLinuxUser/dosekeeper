@@ -1,6 +1,7 @@
 import 'package:intl/intl.dart';
 
-/// A medication the user takes on a repeating schedule.
+/// A medication the user takes on a repeating schedule, or -- when [asNeeded] --
+/// one they take ad hoc and log by hand.
 class Medication {
   const Medication({
     this.id,
@@ -11,20 +12,33 @@ class Medication {
     this.active = true,
     this.notes = '',
     this.deleted = false,
+    this.asNeeded = false,
+    this.minGapMinutes,
+    this.maxDosesPer24h,
   });
 
   final int? id;
   final String name;
   final String dosage;
 
-  /// Minutes past midnight, e.g. 8:30 -> 510. Sorted ascending.
+  /// Minutes past midnight, e.g. 8:30 -> 510. Sorted ascending. Empty for an
+  /// as-needed medication: it has no schedule.
   final List<int> timesOfDay;
 
-  /// ISO weekdays: 1 = Monday ... 7 = Sunday.
+  /// ISO weekdays: 1 = Monday ... 7 = Sunday. Empty for an as-needed medication.
   final Set<int> daysOfWeek;
 
   final bool active;
   final String notes;
+
+  /// True for a PRN ("as needed") medication: no times, no weekdays, no alarms,
+  /// never materialised as scheduled doses. Doses are logged by hand instead.
+  final bool asNeeded;
+
+  /// Optional safety limits for an as-needed medication. Null = no limit.
+  /// A limit is a warning before logging, never a block.
+  final int? minGapMinutes;
+  final int? maxDosesPer24h;
 
   /// Soft delete: the row stays so its dose history survives. `deleteMedication`
   /// sets this instead of removing the row -- a hard delete cascaded and took the
@@ -48,6 +62,9 @@ class Medication {
   /// 23:30 slot lands on the next calendar day.
   bool coversSlot(DateTime scheduledAt) =>
       active &&
+      // An as-needed medication never covers a scheduled slot: it has no schedule,
+      // so any still-pending dose row of it is an orphan and gets reconciled away.
+      !asNeeded &&
       [0, 1].any((back) {
         final day = DateTime(scheduledAt.year, scheduledAt.month, scheduledAt.day - back);
         return occursOn(day) &&
@@ -58,6 +75,12 @@ class Medication {
   static String formatTime(int minutes) =>
       DateFormat('HH:mm').format(DateTime(2000, 1, 1, 0, minutes));
 
+  /// Sentinel for [copyWith]: an omitted nullable argument keeps the current
+  /// value, an explicit null clears it. The PRN limits are nullable, and the
+  /// editor must be able to clear a stored limit back to "no limit" -- with a
+  /// plain `?? this.x` fallback, passing null would keep the old limit.
+  static const _unset = Object();
+
   Medication copyWith({
     int? id,
     String? name,
@@ -67,6 +90,9 @@ class Medication {
     bool? active,
     String? notes,
     bool? deleted,
+    bool? asNeeded,
+    Object? minGapMinutes = _unset,
+    Object? maxDosesPer24h = _unset,
   }) =>
       Medication(
         id: id ?? this.id,
@@ -77,6 +103,13 @@ class Medication {
         active: active ?? this.active,
         notes: notes ?? this.notes,
         deleted: deleted ?? this.deleted,
+        asNeeded: asNeeded ?? this.asNeeded,
+        minGapMinutes: minGapMinutes == _unset
+            ? this.minGapMinutes
+            : minGapMinutes as int?,
+        maxDosesPer24h: maxDosesPer24h == _unset
+            ? this.maxDosesPer24h
+            : maxDosesPer24h as int?,
       );
 
   Map<String, Object?> toRow() => {
@@ -88,6 +121,9 @@ class Medication {
         'active': active ? 1 : 0,
         'notes': notes,
         'deleted': deleted ? 1 : 0,
+        'as_needed': asNeeded ? 1 : 0,
+        'min_gap_minutes': minGapMinutes,
+        'max_per_24h': maxDosesPer24h,
       };
 
   static Medication fromRow(Map<String, Object?> row) => Medication(
@@ -108,6 +144,11 @@ class Medication {
         notes: (row['notes'] as String?) ?? '',
         // `?? 0` so rows from before the column existed read as not deleted.
         deleted: (row['deleted'] as int? ?? 0) == 1,
+        // Same for the v4 columns: a row from before them reads as a plain
+        // scheduled medication with no limits.
+        asNeeded: (row['as_needed'] as int? ?? 0) == 1,
+        minGapMinutes: row['min_gap_minutes'] as int?,
+        maxDosesPer24h: row['max_per_24h'] as int?,
       );
 
   /// Times are minutes past midnight, days are ISO weekdays; both arrive as
@@ -191,5 +232,101 @@ class Dose {
           ? null
           : DateTime.fromMillisecondsSinceEpoch(row['fired_at'] as int),
     );
+  }
+}
+
+/// One hand-logged dose of an as-needed (PRN) medication, at the exact time it
+/// was taken. Lives in its own table: a PRN dose is not a scheduled occurrence,
+/// so it never enters `doses` (nothing about it can be missed, armed or graded).
+class PrnLog {
+  const PrnLog({
+    this.id,
+    required this.medicationId,
+    required this.takenAt,
+  });
+
+  final int? id;
+  final int medicationId;
+  final DateTime takenAt;
+
+  Map<String, Object?> toRow() => {
+        if (id != null) 'id': id,
+        'medication_id': medicationId,
+        'taken_at': takenAt.millisecondsSinceEpoch,
+      };
+
+  static PrnLog fromRow(Map<String, Object?> row) => PrnLog(
+        id: row['id'] as int?,
+        medicationId: row['medication_id'] as int,
+        takenAt: DateTime.fromMillisecondsSinceEpoch(row['taken_at'] as int),
+      );
+}
+
+/// Pure checks for an as-needed medication's optional safety limits, kept out of
+/// the UI and the database so they can be unit-tested on their own.
+///
+/// A limit is a warning shown before logging, never a block: the user can always
+/// log anyway. This is not medical advice -- it only repeats the limits the user
+/// set on the medication themselves.
+class PrnLimits {
+  /// The warning to show before logging a dose at [now], given the times already
+  /// logged ([takenAts], any order). Null when no limit would be exceeded.
+  static String? warningFor(
+    Medication med,
+    List<DateTime> takenAts,
+    DateTime now,
+  ) {
+    final parts = <String>[];
+    final gapMinutes = med.minGapMinutes;
+    if (gapMinutes != null && takenAts.isNotEmpty) {
+      final last = takenAts.reduce((a, b) => a.isAfter(b) ? a : b);
+      final sinceLast = now.difference(last);
+      // A clock that moved back (or a restored timestamp ahead of the current
+      // clock) gives a negative elapsed time; it still counts as "just taken",
+      // so clamp for the comparison and say so in the wording.
+      if (sinceLast < Duration(minutes: gapMinutes)) {
+        final elapsed = sinceLast.isNegative
+            ? 'just now (clock moved back?)'
+            : '${formatDuration(sinceLast)} ago';
+        parts.add('Last dose was $elapsed, '
+            'the minimum gap is ${formatDuration(Duration(minutes: gapMinutes))}');
+      }
+    }
+    final maxPer24h = med.maxDosesPer24h;
+    if (maxPer24h != null) {
+      final windowStart = now.subtract(const Duration(hours: 24));
+      final inWindow =
+          takenAts.where((t) => !t.isBefore(windowStart)).length;
+      if (inWindow >= maxPer24h) {
+        parts.add('$inWindow in the last 24h, the limit is $maxPer24h');
+      }
+    }
+    if (parts.isEmpty) return null;
+    return '${parts.join('. ')}.';
+  }
+
+  /// "last taken 3h ago · 2 in last 24h", or "never taken".
+  static String usageSummary(List<DateTime> takenAts, DateTime now) {
+    if (takenAts.isEmpty) return 'never taken';
+    final last = takenAts.reduce((a, b) => a.isAfter(b) ? a : b);
+    final elapsed = now.difference(last);
+    final windowStart = now.subtract(const Duration(hours: 24));
+    final inWindow = takenAts.where((t) => !t.isBefore(windowStart)).length;
+    // A stored timestamp later than the current clock (clock moved back since
+    // logging, or a restored backup) would format as "-60m ago" -- say what
+    // actually happened instead.
+    final lastText = elapsed.isNegative
+        ? '${DateFormat('HH:mm').format(last)} (clock moved back?)'
+        : '${formatDuration(elapsed)} ago';
+    return 'last taken $lastText · $inWindow in last 24h';
+  }
+
+  /// Compact "3h" / "45m" / "1h 30m", matching how the Today screen talks about gaps.
+  static String formatDuration(Duration d) {
+    if (d.inHours >= 1) {
+      final minutes = d.inMinutes % 60;
+      return minutes == 0 ? '${d.inHours}h' : '${d.inHours}h ${minutes}m';
+    }
+    return '${d.inMinutes}m';
   }
 }

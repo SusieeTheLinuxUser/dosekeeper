@@ -38,7 +38,11 @@ class DoseScheduler {
 
   /// Regenerates upcoming doses and re-arms alarms. Safe to call repeatedly --
   /// dose creation is idempotent on (medication, scheduled_at).
-  Future<void> sync({DateTime? now}) async {
+  /// [now] and [classifyAt] are test seams: production passes neither and both
+  /// clock reads are live. Tests pass a fake [now] for the selection window and
+  /// optionally a later [classifyAt] to simulate a sync that stalled past a dose's
+  /// 2 h grace.
+  Future<void> sync({DateTime? now, DateTime? classifyAt}) async {
     final start = now ?? DateTime.now();
     // First, so a dose answered natively (alarm screen, or Taken/Skip on the missed-dose
     // notification) is never re-listed as missed by the notification update below.
@@ -46,13 +50,13 @@ class DoseScheduler {
     final meds = await _db.medications(activeOnly: true);
 
     await _materialiseDoses(meds, start);
-    await _reconcileOrphanedDoses(start);
+    await _reconcileOrphanedDoses(start, injectedNow: now, classifyAt: classifyAt);
     await _armAlarms(meds, start);
     await _applyFiredAlarmEvents();
     await _updateOutstandingNotification(start);
   }
 
-  /// Cancels and deletes future pending doses that no longer match any medication's
+  /// Cancels and deletes pending doses that no longer match any medication's
   /// *current* schedule -- e.g. a time that was removed from a medication after doses
   /// for it were already materialised. Without this, editing a medication's schedule
   /// down to fewer times/days leaves the old doses (and their real, armed alarms)
@@ -61,24 +65,66 @@ class DoseScheduler {
   /// on schedule regardless. Checked against *all* medications, not just active ones,
   /// so a dose isn't wrongly treated as an orphan just because its medication was
   /// fetched in a different query.
-  Future<void> _reconcileOrphanedDoses(DateTime now) async {
+  ///
+  /// Future pending doses are reconciled as before. For a medication that became
+  /// as-needed, ALL its FUTURE pending rows go too (also beyond the horizon
+  /// window) -- it has no schedule anymore. Its OVERDUE rows are history and are
+  /// NEVER deleted: only rows still inside the 2 h grace (not yet "missed") are
+  /// reconciled away, and for older ones at most a still-armed snooze alarm (within
+  /// the last day, the same window cancelFutureAlarmsFor uses) is cancelled; the
+  /// row itself stays exactly as it was -- missed stays missed, and the adherence
+  /// grid keeps showing it. Today's dose list and the missed-dose notification
+  /// already skip PRN meds, so leftover rows can't surface there. Actioned
+  /// (taken/skipped) rows are never touched anywhere.
+  Future<void> _reconcileOrphanedDoses(DateTime now,
+      {DateTime? injectedNow, DateTime? classifyAt}) async {
     var failed = 0;
     final allMeds = {for (final m in await _db.medications()) m.id: m};
-    // ONE read of the pending rows: a concurrent restore committing between two
-    // separate queries could make the id-only read return the restore's FRESH ids,
-    // whose alarms this loop would then cancel -- a restored due dose left without
-    // an alarm. Derive both the parsed doses and the unreadable rows' ids from the
-    // same result.
+    // Classify with a clock read taken AFTER the medication snapshot above: a dose
+    // that crosses its 2 h grace boundary during this sync (e.g. the app stalled
+    // mid-sync for hours) must not be treated as in-grace and deleted. Production
+    // passes no injected clock, so the live read is used; tests pass a fake `now`
+    // and keep theirs (or an explicit `classifyAt` to simulate the stall).
+    final effectiveClassifyAt = classifyAt ?? injectedNow ?? DateTime.now();
+    // An as-needed row already missed at classifyAt is history: never deleted, at
+    // most a still-armed recent snooze alarm is cancelled. The check applies to
+    // rows from EVERY query below at the same clock read, so a stall cannot turn a
+    // missed row into a deletion candidate.
+    bool missedPrnHistory(Dose d) =>
+        d.id != null &&
+        allMeds[d.medicationId]?.asNeeded == true &&
+        d.effectiveStatus(effectiveClassifyAt) == DoseStatus.missed;
+
+    Future<void> cancelRecentSnooze(Dose d) async {
+      if (d.scheduledAt.isAfter(now.subtract(const Duration(days: 1)))) {
+        try {
+          await AlarmBridge.cancelDose(d.id!);
+        } on PlatformException catch (e) {
+          debugPrint('Cancelling a missed PRN dose alarm ${d.id} failed: $e');
+          failed++;
+        }
+      }
+    }
+
+    final pendingById = <int, Dose>{};
+    // ONE read of the upcoming pending rows: a concurrent restore committing between
+    // two separate queries could make the id-only read return the restore's FRESH
+    // ids, whose alarms this loop would then cancel -- a restored due dose left
+    // without an alarm. Derive both the parsed doses and the unreadable rows' ids
+    // from the same result.
     final rows = await _db.pendingDoseRowsBetween(now, now.add(horizon));
-    final upcoming = <Dose>[];
     final unreadableIds = <int>[];
     for (final row in rows) {
       final dose = Dose.fromRow(row);
       if (dose == null) {
         final id = row['id'];
         if (id is int) unreadableIds.add(id);
-      } else {
-        upcoming.add(dose);
+      } else if (dose.id != null) {
+        if (missedPrnHistory(dose)) {
+          await cancelRecentSnooze(dose);
+        } else {
+          pendingById[dose.id!] = dose;
+        }
       }
     }
     // Damaged rows (fromRow rejects them) are invisible to the loop below, but their
@@ -92,14 +138,44 @@ class DoseScheduler {
         failed++;
       }
     }
-    for (final dose in upcoming) {
+    // A medication that became as-needed must lose all its FUTURE pending rows,
+    // not just the ones inside the horizon window: doses materialised for a
+    // later day can sit beyond now+horizon.
+    for (final m in allMeds.values) {
+      if (m.asNeeded && m.id != null) {
+        for (final d in await _db.pendingDosesForMedication(m.id!)) {
+          if (d.id == null || d.scheduledAt.isBefore(now)) continue;
+          if (missedPrnHistory(d)) {
+            await cancelRecentSnooze(d);
+          } else {
+            pendingById[d.id!] = d;
+          }
+        }
+      }
+    }
+    // Overdue pending rows of as-needed meds: inside the 2 h grace they are not
+    // history yet, so reconcile them away; past it, the row is a real missed dose
+    // and must survive -- cancel only a recent snooze alarm, never delete.
+    for (final d in await _db.pendingDosesBefore(now)) {
+      if (d.id == null) continue;
+      if (missedPrnHistory(d)) {
+        await cancelRecentSnooze(d);
+      } else if (allMeds[d.medicationId]?.asNeeded == true) {
+        pendingById[d.id!] = d;
+      }
+    }
+    final pending = pendingById.values.toList();
+    // Stop native input for every orphan FIRST: cancelDose drops the dose from any
+    // open alarm screen, so once all cancels below are done no new answer can be
+    // produced for these doses. One orphan whose cancel fails must not stop the
+    // rest of sync: every later sync would hit it again before _armAlarms, and no
+    // other medication would get an alarm. Its row stays, so the next sync
+    // retries; until then it may ring (the safe side).
+    final orphanIds = <int>[];
+    for (final dose in pending) {
       final med = allMeds[dose.medicationId];
       if (dose.id == null) continue;
       if (med == null || !med.coversSlot(dose.scheduledAt)) {
-        // One orphan whose cancel fails must not stop the rest of sync: every
-        // later sync would hit it again before _armAlarms, and no other
-        // medication would get an alarm. Its row stays, so the next sync
-        // retries; until then it may ring (the safe side).
         try {
           await AlarmBridge.cancelDose(dose.id!);
         } on PlatformException catch (e) {
@@ -107,8 +183,17 @@ class DoseScheduler {
           failed++;
           continue;
         }
-        await _db.deleteDose(dose.id!);
+        orphanIds.add(dose.id!);
       }
+    }
+    // Only now drain answers: one that committed before its cancel (after the drain
+    // at the top of sync()) is applied here, so the dose is no longer pending and
+    // the pending-only delete below leaves its history alone.
+    await applyPendingAlarmActions();
+    for (final id in orphanIds) {
+      // Atomic on status = pending: a dose that became taken/skipped in the drain
+      // above is NOT deleted -- its answer is history.
+      await _db.deleteDoseIfPending(id);
     }
     uncancelledOrphans = failed;
   }
@@ -151,10 +236,13 @@ class DoseScheduler {
   Future<void> _updateOutstandingNotification(DateTime now) async {
     // Deleted meds are left out: their missed doses stay in the history, but the
     // Today screen hides them, so a notification about them could never be cleared.
+    // As-needed meds are left out too: they have no schedule, so nothing of theirs
+    // can be missed (their pending rows are reconciled away on every sync).
     final meds = {for (final m in await _db.medications()) m.id: m};
     final overdue = undiscardedMissed(
       (await _db.pendingDosesBefore(now))
-          .where((d) => meds.containsKey(d.medicationId))
+          .where((d) =>
+              meds.containsKey(d.medicationId) && !meds[d.medicationId]!.asNeeded)
           .toList(),
       now,
       await AlarmBridge.outstandingDismissedThrough(),
@@ -182,7 +270,10 @@ class DoseScheduler {
     for (var dayOffset = 0; dayOffset <= horizon.inDays; dayOffset++) {
       final day = DateTime(now.year, now.month, now.day + dayOffset);
       for (final med in meds) {
-        if (med.id == null || !med.occursOn(day)) continue;
+        // An as-needed medication is never materialised as scheduled doses: it
+        // has no times, so nothing to create -- and nothing that could be missed
+        // or armed as an alarm.
+        if (med.id == null || med.asNeeded || !med.occursOn(day)) continue;
         for (final minutes in med.timesOfDay) {
           final at = slot(day, minutes);
           // Don't create doses for times that already passed before the med existed.
@@ -260,7 +351,7 @@ class DoseScheduler {
     for (final id in await _db.pendingDoseIds()) {
       await AlarmBridge.cancelDose(id);
     }
-    await _db.replaceAll(backup.medications, backup.doses);
+    await _db.replaceAll(backup.medications, backup.doses, backup.prnLogs);
     await sync(now: now);
   }
 
@@ -269,6 +360,15 @@ class DoseScheduler {
 
   Future<void> markSkipped(int doseId) =>
       _db.setDoseStatus(doseId, DoseStatus.skipped);
+
+  /// Logs one dose of an as-needed medication at [at] (the exact time). Returns
+  /// the new log row's id so the caller can offer undo. No alarm is involved:
+  /// a PRN dose is a record, not a scheduled occurrence.
+  Future<int> logAsNeeded(int medicationId, {DateTime? at}) =>
+      _db.insertPrnLog(medicationId, at ?? DateTime.now());
+
+  /// Undoes a [logAsNeeded] (Today snackbar) or deletes a wrong entry (History).
+  Future<void> undoPrnLog(int logId) => _db.deletePrnLog(logId);
 
   /// Cancels alarms for a medication's pending doses (e.g. when it's deleted/paused).
   /// All pending rows of the medication, any scheduled time: a snoozed dose keeps

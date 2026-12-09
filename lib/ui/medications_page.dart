@@ -207,6 +207,18 @@ class MedicationsPageState extends State<MedicationsPage> {
   }
 
   static String _describe(Medication med) {
+    if (med.asNeeded) {
+      final limits = <String>[
+        if (med.minGapMinutes != null)
+          'min ${PrnLimits.formatDuration(Duration(minutes: med.minGapMinutes!))} between doses',
+        if (med.maxDosesPer24h != null) 'max ${med.maxDosesPer24h}/24h',
+      ];
+      return [
+        'As needed',
+        ...limits,
+        if (med.notes.isNotEmpty) med.notes,
+      ].join('  ·  ');
+    }
     final times = med.timesOfDay.map(Medication.formatTime).join(', ');
     final everyDay = med.daysOfWeek.length == 7;
     const names = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];

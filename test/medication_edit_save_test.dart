@@ -106,7 +106,10 @@ void main() {
           days_of_week TEXT NOT NULL,
           active INTEGER NOT NULL DEFAULT 1,
           notes TEXT NOT NULL DEFAULT '',
-          deleted INTEGER NOT NULL DEFAULT 0
+          deleted INTEGER NOT NULL DEFAULT 0,
+          as_needed INTEGER NOT NULL DEFAULT 0,
+          min_gap_minutes INTEGER,
+          max_per_24h INTEGER
         )
       ''');
     });

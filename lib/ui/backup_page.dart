@@ -186,7 +186,8 @@ class _BackupPageState extends State<BackupPage> {
         content: Text(
           'Backup from ${DateFormat('d MMM yyyy, HH:mm').format(backup.exportedAt)}:\n'
           '${backup.medications.length} medication(s), '
-          '${backup.doses.length} dose record(s), $taken taken.\n\n'
+          '${backup.doses.length} dose record(s), $taken taken, '
+          '${backup.prnLogs.length} as-needed log(s).\n\n'
           'All medications and history currently on this phone will be replaced.',
         ),
         actions: [

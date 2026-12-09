@@ -105,8 +105,8 @@ class _FlakyScheduler extends DoseScheduler {
   bool failNextSync = false;
 
   @override
-  Future<void> sync({DateTime? now}) async {
+  Future<void> sync({DateTime? now, DateTime? classifyAt}) async {
     if (failNextSync) throw Exception('simulated sqflite failure');
-    return super.sync(now: now);
+    return super.sync(now: now, classifyAt: classifyAt);
   }
 }
