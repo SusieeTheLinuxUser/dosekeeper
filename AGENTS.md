@@ -613,6 +613,9 @@ the user's phone. `master` is branch-protected — see "Git workflow" below.
   (`DoseScheduler._materialiseDoses` skips them, `Medication.coversSlot` is false for
   them), and their FUTURE pending rows are reconciled away on every sync (including
   rows beyond the horizon window), plus overdue rows still inside the 2h grace.
+  Removal happens only after the alarm cancel succeeds: if the cancel fails, the
+  pending row is kept and retried on a later sync, and its alarm may still ring
+  until then (the safe side).
   Past rows that are already missed are history and are NEVER deleted (missed stays
   missed, the adherence grid keeps them); Today's dose list and the outstanding-
   notification pass both skip PRN meds, so leftover rows can't surface. The Today
