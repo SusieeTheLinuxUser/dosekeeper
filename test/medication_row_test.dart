@@ -70,7 +70,21 @@ void main() {
       'scheduled_at': DateTime(2026, 11, 29).millisecondsSinceEpoch,
       'status': 'weird',
     });
-    expect(dose.status, DoseStatus.pending);
+    expect(dose?.status, DoseStatus.pending);
+  });
+
+  test('a null medication_id or scheduled_at reads as no dose, not a crash', () {
+    // The schema marks both NOT NULL, but a hand-corrupted row can hold null, and
+    // one throw here used to kill every load, backup and sync. fromRow returns
+    // null and the database queries skip the row.
+    final at = DateTime(2026, 11, 29).millisecondsSinceEpoch;
+    expect(Dose.fromRow({'medication_id': null, 'scheduled_at': at}), isNull);
+    expect(Dose.fromRow({'medication_id': 1, 'scheduled_at': null}), isNull);
+    expect(Dose.fromRow({'medication_id': 'x', 'scheduled_at': at}), isNull);
+    expect(Dose.fromRow({}), isNull);
+    // The intact row around them still reads.
+    expect(Dose.fromRow({'medication_id': 1, 'scheduled_at': at})?.scheduledAt,
+        DateTime(2026, 11, 29));
   });
 
   test('a very long name with emoji and newlines round-trips', () {

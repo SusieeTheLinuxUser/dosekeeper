@@ -197,6 +197,77 @@ void main() {
       );
     });
 
+    test('rejects two doses sharing a medication and time', () {
+      // replaceAll inserts with ConflictAlgorithm.ignore, so a duplicate slot would
+      // restore silently short -- fewer dose records than the file claims, no error.
+      expect(
+        () => Backup.decode(tampered((j) {
+          final doses = j['doses'] as List<dynamic>;
+          doses.add(Map<String, dynamic>.from(doses.first as Map<String, dynamic>));
+        })),
+        throwsFormatException,
+      );
+      // Same medication, a different time is fine; the same time under another
+      // medication is fine too.
+      final ok = Backup.decode(tampered((j) {
+        final doses = j['doses'] as List<dynamic>;
+        final copy = Map<String, dynamic>.from(doses.first as Map<String, dynamic>);
+        copy['scheduledAt'] = '2026-09-22T07:00:00+02:00';
+        doses.add(copy);
+        final other = Map<String, dynamic>.from(doses.first as Map<String, dynamic>);
+        other['medicationId'] = 7;
+        doses.add(other);
+      }));
+      expect(ok.doses, hasLength(4));
+    });
+
+    test('rejects two doses whose times differ only below millisecond precision', () {
+      // Dose.toRow stores millisecondsSinceEpoch and replaceAll inserts with
+      // ConflictAlgorithm.ignore, so 07:00:00.000100 vs 07:00:00.000900 collapse to
+      // one slot and one dose would restore silently short. The duplicate check
+      // must key on milliseconds, not on DateTime's microsecond equality.
+      expect(
+        () => Backup.decode(tampered((j) {
+          final doses = j['doses'] as List<dynamic>;
+          final first = doses.first as Map<String, dynamic>;
+          final copy = Map<String, dynamic>.from(first);
+          copy['scheduledAt'] = DateTime.parse(first['scheduledAt'] as String)
+              .add(const Duration(microseconds: 900))
+              .toIso8601String();
+          doses.add(copy);
+        })),
+        throwsFormatException,
+      );
+    });
+
+    test('a millisecond timestamp round-trips byte-for-byte', () {
+      final backup = Backup(
+        exportedAt: DateTime(2026, 9, 24, 22, 10, 0, 250),
+        medications: const [
+          Medication(id: 6, name: 'Meds', timesOfDay: [420], daysOfWeek: Medication.everyDay),
+        ],
+        doses: [
+          Dose(
+            medicationId: 6,
+            scheduledAt: morning,
+            status: DoseStatus.taken,
+            actionedAt: DateTime(2026, 9, 21, 19, 19, 0, 750),
+            firedAt: morning,
+          ),
+        ],
+      );
+
+      final encoded = backup.encode();
+
+      expect(encoded, contains('.250'), reason: 'sub-second digits are written');
+      expect(encoded, contains('.750'));
+      final restored = Backup.decode(encoded);
+      expect(restored.encode(), encoded,
+          reason: 'decode(encode(x)) with milliseconds must be byte-for-byte too');
+      expect(restored.exportedAt.millisecond, 250);
+      expect(restored.doses.single.actionedAt?.millisecond, 750);
+    });
+
     test('rejects a stored "missed" status -- missed is derived, never saved', () {
       expect(
         () => Backup.decode(tampered((j) => (j['doses'] as List).first['status'] = 'missed')),

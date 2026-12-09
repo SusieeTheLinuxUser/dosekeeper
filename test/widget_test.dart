@@ -142,13 +142,13 @@ void main() {
 
       final restored = Dose.fromRow(dose.toRow());
 
-      expect(restored.firedAt, firedAt);
+      expect(restored?.firedAt, firedAt);
     });
 
     test('firedAt is null for a dose that has never rung', () {
       final dose = Dose(medicationId: 1, scheduledAt: scheduled);
 
-      expect(Dose.fromRow(dose.toRow()).firedAt, isNull);
+      expect(Dose.fromRow(dose.toRow())?.firedAt, isNull);
     });
   });
 

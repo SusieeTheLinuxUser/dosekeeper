@@ -132,6 +132,37 @@ class MainActivity : FlutterActivity() {
                         result.success(true)
                     }
 
+                    /**
+                     * The "Medication alarms" channel itself can be switched off per channel
+                     * (or demoted by an OEM): the ringing foreground-service notification --
+                     * and with it the full-screen intent that takes over the lockscreen -- is
+                     * then silently dropped, while the audio still rings. Same silent-failure
+                     * class as the two above, so the Today screen warns on it. A channel that
+                     * doesn't exist yet can't be blocked (created on first ring, allowed).
+                     */
+                    "isAlarmChannelBlocked" -> result.success(AlarmService.isChannelBlocked(this))
+
+                    "openAlarmChannelSettings" -> {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            try {
+                                startActivity(
+                                    Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).apply {
+                                        putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                                        putExtra(Settings.EXTRA_CHANNEL_ID, AlarmService.CHANNEL_ID)
+                                    },
+                                )
+                            } catch (e: ActivityNotFoundException) {
+                                // OEM builds may drop that screen; the app's notification page still lists the channel.
+                                startActivity(
+                                    Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                                        putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                                    },
+                                )
+                            }
+                        }
+                        result.success(true)
+                    }
+
                     "hasNotificationPermission" -> {
                         val granted = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
                             ContextCompat.checkSelfPermission(

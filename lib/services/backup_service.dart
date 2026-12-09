@@ -62,7 +62,32 @@ class BackupService {
     if (!status.enabled) return status;
 
     final at = now ?? DateTime.now();
-    final snap = await snapshot(now: at);
+    // ONE read transaction for medications and dose rows: a restore committing
+    // between two separate reads could mix restored medications with the old doses,
+    // and that mixed snapshot must not overwrite today's backup. The parsed doses and
+    // the raw row count also come from the same read, so a background sync inserting
+    // a valid dose mid-backup can't make the count larger and falsely report damage.
+    final data = await _db.readSnapshot();
+
+    // A damaged dose row (fromRow skips what it can't parse) would be silently omitted
+    // from the snapshot: no encode/decode error, just a backup that lacks a stored dose.
+    // That breaks the "a backup never misses data" contract, so refuse to replace
+    // today's file and say so, like an unrestorable row below. Checked before the
+    // empty-snapshot return too: with no medications and only damaged dose rows the
+    // snapshot looks empty, but those rows are still stored doses a backup must not
+    // drop. Display and scheduling queries keep skipping the damaged row.
+    if (data.doses.length < data.doseRowCount) {
+      lastError = '${data.doseRowCount - data.doses.length} damaged dose row(s) could not be '
+          "backed up. Today's backup file was left unchanged. The rows stay in the "
+          'database, but are left out of backups and app lists.';
+      throw FormatException(lastError!);
+    }
+
+    final snap = Backup(
+      exportedAt: at,
+      medications: data.medications,
+      doses: data.doses,
+    );
     if (snap.isEmpty) return status;
 
     // A written backup must restore. A hand-edited row can read back with no

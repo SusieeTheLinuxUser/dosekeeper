@@ -205,9 +205,16 @@ class _BackupPageState extends State<BackupPage> {
     if (confirmed != true) return false;
 
     await widget.scheduler.restore(backup);
+    // restore() continues past a refused alarm per dose (so one failure can't leave the
+    // rest unarmed), so say so here instead of claiming the alarms were re-armed.
+    final refused = widget.scheduler.unarmedAlarms;
     await onReplaced?.call();
     await _service.backUpQuietly();
-    _toast('Restored ${backup.medications.length} medication(s). Alarms re-armed.');
+    _toast(refused == 0
+        ? 'Restored ${backup.medications.length} medication(s). Alarms re-armed.'
+        : 'Restored ${backup.medications.length} medication(s), but Android refused '
+            '$refused alarm${refused == 1 ? '' : 's'} — those doses won\'t ring. '
+            'Retry from the warning on the Today screen.');
     return true;
   }
 

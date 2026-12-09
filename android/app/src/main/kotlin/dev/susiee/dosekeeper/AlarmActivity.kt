@@ -36,9 +36,10 @@ class AlarmActivity : Activity() {
         super.onCreate(savedInstanceState)
         showOverLockscreen()
 
-        // Not the doses answered since: Android rebuilds a screen killed in the background
-        // (process death) from its first intent, which still lists them.
-        doses = AlarmService.dosesFrom(intent.extras).filterNot { isAnswered(this, it.id) }
+        // Not the doses answered since -- elsewhere, or by this screen itself before a
+        // kill: Android rebuilds a screen killed in the background (process death) from
+        // its first intent, which still lists them.
+        doses = AlarmService.dosesFrom(intent.extras).filterNot { isAnswered(this, it) }
         shown = this
         // Kept across rebuilds (saved state outlives the process): when this screen first opened.
         openedAt = savedInstanceState?.getLong(KEY_OPENED_AT) ?: System.currentTimeMillis()
@@ -150,13 +151,24 @@ class AlarmActivity : Activity() {
      * Flutter engine may not be running at all when the alarm fires.
      */
     private fun finishWith(action: PendingAction) {
-        // Last check: Snooze must never re-arm a dose that was answered elsewhere.
-        doses = doses.filterNot { isAnswered(this, it.id) }
+        // Last check: Snooze must never re-arm an answered dose (answered elsewhere, or by
+        // this screen's own earlier answer on a rebuilt instance) -- a no-op for those.
+        doses = doses.filterNot { isAnswered(this, it) }
         val now = System.currentTimeMillis()
         if (action == PendingAction.SNOOZE) {
             val snoozeMs = snoozeMinutes * 60 * 1000L
             val snoozed = doses.filter {
-                AlarmScheduler.schedule(this, it.id, now + snoozeMs, it.name, it.dosage)
+                // ringStart stays the dose's own trigger time: after a reboot during the
+                // snooze, rearmAll's 2 h late-ring window must count from the dose, not
+                // from the snooze (Dart counts from scheduledAt the same way).
+                AlarmScheduler.schedule(
+                    this,
+                    it.id,
+                    now + snoozeMs,
+                    it.name,
+                    it.dosage,
+                    ringStart = if (it.triggerAt > 0) it.triggerAt else now + snoozeMs,
+                )
             }
             // Android refused a snooze alarm. Stopping now would mean that dose never rings
             // again, so keep ringing and say so. Undo the snoozes that did arm: tapping Taken
@@ -174,13 +186,27 @@ class AlarmActivity : Activity() {
         for (dose in doses) {
             prefs.putString("pending_action_${dose.id}", action.name)
                 .putLong("pending_action_at_${dose.id}", now)
+            if (action == PendingAction.SNOOZE) {
+                // The snooze deadline, in the same commit as the action: the readers
+                // suppress only the ring this snooze replaced, and only until this time --
+                // the snooze's own ring must come back then. A kill between this commit and
+                // markAnswered below must not leave the old ring resumable meanwhile.
+                prefs.putLong(
+                    "pending_action_snooze_until_${dose.id}",
+                    now + snoozeMinutes * 60 * 1000L,
+                )
+            }
         }
         if (!prefs.commit()) {
             // commit() updates the in-memory prefs even when the disk write fails. Undo that,
             // or RingingDoseStore reads this unsaved action as an answer and drops the dose.
             actions.edit().apply {
                 for (dose in doses) {
-                    for (key in listOf("pending_action_${dose.id}", "pending_action_at_${dose.id}")) {
+                    for (key in listOf(
+                        "pending_action_${dose.id}",
+                        "pending_action_at_${dose.id}",
+                        "pending_action_snooze_until_${dose.id}",
+                    )) {
                         when (val old = before[key]) {
                             is String -> putString(key, old)
                             is Long -> putLong(key, old)
@@ -195,6 +221,12 @@ class AlarmActivity : Activity() {
             Toast.makeText(this, "Couldn't save that action. The alarm will keep ringing.", Toast.LENGTH_LONG).show()
             return
         }
+
+        // The screen's own answers mark the dose answered too: Android rebuilds a screen
+        // it killed in the background from its first intent, and without this the rebuilt
+        // screen would list the dose again -- and Snooze there re-arm a taken one.
+        // (pending_action_* above still covers the kill between these two writes.)
+        markAnswered(this, doses.map { it.id }.toLongArray())
 
         // A snooze already armed would ring the taken dose again: Snooze saved, then the
         // app died before this screen closed, and Android rebuilt it from its first intent.
@@ -224,10 +256,18 @@ class AlarmActivity : Activity() {
          * Also saved, for a screen Android rebuilds after killing the app in the background.
          */
         fun dropDoses(context: Context, doseIds: LongArray) {
+            markAnswered(context, doseIds)
+            shown?.drop(doseIds)
+        }
+
+        /**
+         * Records [doseIds] as answered, durably (commit), pruned by age so the file stays
+         * small. A screen older than that closes itself when rebuilt (onCreate), so a
+         * pruned id can't come back through one.
+         */
+        private fun markAnswered(context: Context, doseIds: LongArray) {
             val now = System.currentTimeMillis()
             val edit = answered(context).edit()
-            // Pruned by age, so the file stays small. A screen older than this closes itself
-            // when rebuilt (onCreate), so a pruned id can't come back through one.
             answered(context).all.forEach { (k, v) ->
                 if ((v as? Long ?: 0L) < now - ANSWERED_KEEP_MS) edit.remove(k)
             }
@@ -235,20 +275,82 @@ class AlarmActivity : Activity() {
             if (!edit.commit()) {
                 android.util.Log.e("DoseKeeper/Activity", "couldn't persist answered doses")
             }
-            shown?.drop(doseIds)
         }
 
         /**
          * The dose's alarm fired or is ringing (re-armed, a new dose reusing the id after a
-         * restore, a ring Android restarted): it's due, so no screen may hide it.
+         * restore, a ring Android restarted): it's due, so no screen may hide it. Only the
+         * answered marker is cleared here -- a SNOOZE record suppresses a ring only until
+         * the deadline saved with it, and this runs at/after that deadline (the snooze's
+         * own ring), so it no longer counts here: the ring shows and, after a reboot,
+         * comes back. A record without a deadline -- a stale copy, e.g. in the credential
+         * prefs, which can't be written while the device is locked -- never hides a ring.
          */
-        fun dueAgain(context: Context, doseId: Long) {
-            // apply, not commit: AlarmReceiver calls this before it starts the ring.
-            answered(context).edit().remove(doseId.toString()).apply()
+        /**
+         * True when the removal committed. Callers on the fire path must treat false as
+         * "the old answered marker may still be on disk": SharedPreferences exposes the
+         * removal in memory even when the disk write failed, and after a reboot that
+         * stale marker would make the ringing store reject the ring. So a false result
+         * must keep the reboot-registry entry (see AlarmReceiver.recordFired).
+         */
+        fun dueAgain(context: Context, doseId: Long): Boolean {
+            // commit, not apply: a kill before an apply() write lands would leave the old
+            // answer on disk, and after a reboot the ringing store would drop the dose as
+            // answered and rearmAll would not bring the ring back. AlarmReceiver calls
+            // this before it starts the ring; the write is a few ms against a 10 s budget.
+            if (!answered(context).edit().remove(doseId.toString()).commit()) {
+                android.util.Log.e("DoseKeeper/Activity", "couldn't clear the answered marker for dose $doseId")
+                return false
+            }
+            return true
         }
 
-        private fun isAnswered(context: Context, doseId: Long) =
-            answered(context).contains(doseId.toString())
+        /**
+         * True when [dose] was answered. The answered marker is presence-checked, not
+         * time-compared: the wall clock can move backward between the ring and the answer,
+         * and the marker is durably cleared by dueAgain() on every fire, so its presence
+         * already means "answered since this dose last fired". Unknown ring start (0) is
+         * still never hidden by a pending_action record alone.
+         */
+        private fun isAnswered(
+            context: Context,
+            dose: AlarmService.Due,
+            now: Long = System.currentTimeMillis(),
+        ): Boolean {
+            if (answered(context).contains(dose.id.toString())) return true
+            // The screen's own answers too: finishWith commits pending_action_* first, and
+            // a kill before its answered-marker write lands must not let a rebuilt screen
+            // re-offer (and Snooze re-arm) a dose this screen already answered. Those
+            // records survive fires until Dart acks them, so they need the ring-start
+            // comparison -- an action at/after this ring began answered this ring.
+            // A SNOOZE record counts only until the deadline saved with it: it suppresses
+            // the ring it replaced while the snooze is pending (a kill between the two
+            // writes in finishWith), but the snooze's own ring must show once the deadline
+            // passes, and a record without a deadline -- from before it was saved, or a
+            // stale copy in the other prefs file -- never hides a ring. Both copies are
+            // read, like RingingDoseStore.wasAnsweredForThisRing: a failed migration must
+            // not hide one.
+            if (dose.triggerAt <= 0) return false
+            val actionKey = "pending_action_${dose.id}"
+            val actionAtKey = "pending_action_at_${dose.id}"
+            val snoozeUntilKey = "pending_action_snooze_until_${dose.id}"
+            val copies = mutableListOf(DeviceStorage.prefs(context, BootReceiver.PREFS))
+            if (DeviceStorage.isUnlocked(context)) {
+                copies += context.getSharedPreferences(BootReceiver.PREFS, Context.MODE_PRIVATE)
+            }
+            return copies.any {
+                when (val action = it.getString(actionKey, null)) {
+                    null -> false
+                    PendingAction.SNOOZE.name -> {
+                        val until = it.getLong(snoozeUntilKey, Long.MIN_VALUE)
+                        until != Long.MIN_VALUE &&
+                            it.getLong(actionAtKey, Long.MIN_VALUE) >= dose.triggerAt &&
+                            now < until
+                    }
+                    else -> it.getLong(actionAtKey, Long.MIN_VALUE) >= dose.triggerAt
+                }
+            }
+        }
 
         /** Dose id -> when it was answered elsewhere. Its own file: Dart drains BootReceiver.PREFS. */
         private fun answered(context: Context) =
