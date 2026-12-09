@@ -19,6 +19,110 @@ feature. Do not trade it away for elegance or convenience.
 
 ## Current state (2026-11-04)
 
+2026-12-07 (whole-app audit fixes, each finding first verified in the code; PR into
+`dev`, branch `fix/whole-app-audit`): **a missed-dose notification's Taken/Skip now
+commits** (was `apply()`, so a kill in its ~100 ms window lost the answer while the
+cancel committed -- the dose could be recorded missed although taken), with the same
+rollback-on-failed-commit as the alarm screen. **The alarm screen's own answers now
+write the answered marker too**, and the screen's answered filter also consults
+`pending_action_*` (at/after the ring's start, like `RingingDoseStore`), so a screen
+Android rebuilds from its first intent after a kill no longer re-lists a dose the
+screen itself answered -- Snooze there is a no-op for it instead of re-arming it.
+`dueAgain` clears only the answered marker -- a SNOOZE record is removed by
+`ackPendingAction` once Dart has stored the outcome, and until then the readers treat
+it as an answer for its ring only until the deadline saved with it
+(`pending_action_snooze_until_<id>`), so the snooze's own ring is never hidden by a
+stale record. **Snooze keeps the dose's real ring start** (`ringStart =
+triggerAt`), so a reboot during a snooze counts the 2 h window from the dose.
+**The Today screen warns when the "Medication alarms" channel is off** (the ringing
+notification and the lockscreen takeover are silently dropped then), with a Fix button
+opening that channel's settings (`isAlarmChannelBlocked`/`openAlarmChannelSettings`).
+Lows: `fired_at_` commits; `scheduleDose`'s already-fired check reads both prefs
+copies (`FiredAlarmEvents.hasFired`); `_armAlarms` catches per-dose
+`PlatformException` into `unarmedAlarms` like the orphan loop; `AlarmReceiver` now
+writes the ringing store **before** `forget()` (a reboot in the old gap found the dose
+in neither store and lost the ring); backup `decode` rejects duplicate
+(medication, scheduledAt) slots; `Dose.fromRow` returns null on a NULL
+medication_id/scheduled_at row and the queries skip it; `BackgroundSync.finish()`
+guards `engine.destroy()` with try/finally so `running` can't stick true; backup
+timestamps keep sub-second digits when present. Dart tests cover each (rearm,
+backup, row, channel-warning files); Kotlin tests (AlarmActivityTest,
+AlarmPathFixesTest) run in CI -- `android/gradlew` is still generated-only, so they
+were not run locally. `flutter analyze` clean, `flutter test` green (Warsaw + Nuuk).
+CodeRabbit round on the PR (5 threads, all fixed): the reboot registry now stores
+`armedAt` (the armed deadline, e.g. a snooze's) separately from `triggerAt` (the ring
+start), so `rearmAll` re-arms a snoozed dose at its deadline while the 2 h grace still
+counts from the dose; `dueAgain`'s removals commit (a lost apply could leave the old
+answer on disk and hide the ring after a reboot); the screen's answered check is
+presence-based again for the answered file (the wall clock can move backward between
+ring and answer -- the marker is durably cleared on every fire), with the ring-start
+time guard kept only for `pending_action_*`; a failed save on the missed-dose
+notification no longer cancels the alarm or clears the reminder (retry stays possible);
+the blocked-channel Robolectric test no longer delete+recreates a channel (the shadow
+restores deleted ones). Follow-up on the same thread: a failed Taken/Skip save on the
+missed-dose notification now re-posts it with a "Couldn't save that answer — tap Taken
+or Skip again." note (buttons still armed, same shownAt), instead of only logging;
+the buttons are kept only when the stored snapshot is that same single-dose
+notification (or none exists, i.e. a pre-snapshot notification across an update), so
+a newer multi-dose notification stays buttonless (its note says to open the app).
+Second CodeRabbit round (9 findings, all fixed): SNOOZE pending_action records never
+hide a ring anymore (screen filter and RingingDoseStore both ignore them, so a stale
+copy in the credential prefs can't suppress a snooze's ring); rearmAll keeps an entry
+while its armedAt deadline is still ahead even past the 2 h grace (a snooze rings
+after a reboot then too); BackgroundSync.finish() is internal with a destroyEngineForTest
+hook (teardown-failure regression tests) and rejects channel calls from a superseded
+engine; the channel warning now covers importance below HIGH (full-screen intents
+need HIGH+), not just NONE; backups refuse to replace today's file when a damaged dose
+row would be silently omitted (doseRowCount vs allDoses); the restore toast reports
+refused alarms via unarmedAlarms instead of claiming "Alarms re-armed". Third CodeRabbit
+round (4 findings): **a SNOOZE now saves its deadline with the action**
+(`pending_action_snooze_until_<id>`, same commit), and both answered-readers
+(`AlarmActivity.isAnswered`, `RingingDoseStore.wasAnsweredForThisRing`) treat a SNOOZE
+record as an answer for its ring only until that deadline -- so a kill between the
+action commit and the answered-marker write no longer resumes the old ring early or
+re-lists the snoozed dose on a rebuilt screen, while a stale record (no deadline, or
+the credential-prefs copy) still never hides the snooze's own ring; `ackPendingAction`
+removes the deadline key too. **Backups read the dose rows once**
+(`allDosesWithRowCount`): the parsed list and the damaged-row count come from the same
+snapshot, so a background-sync insert between two queries can't falsely refuse a
+healthy backup; the damage guard now runs before the empty-snapshot return (no
+medications + only damaged dose rows still warns), and the error says the rows stay in
+the database but are left out of backups and app lists (they are not visible in
+Today). Kotlin tests: AlarmServiceRestartTest (snooze suppression window, redelivery,
+stale record) and AlarmActivityTest (deadline saved with the action, rebuilt screen
+closes until the deadline); Dart test for the all-damaged case in
+backup_unrestorable_test.dart. Fourth CodeRabbit round (7 findings): cancellation and
+answer paths no longer trust parsed dose rows -- `pendingDoseIds`/`pendingDoseIdsBetween`/
+`pendingDoseIdsForMedication` return raw pending ids (restore, orphan reconciliation and
+medication cancel now reach damaged rows' armed alarms; orphan cancellation keeps the
+row, only the parsed path deletes), and `applyPendingAlarmActions` checks
+`doseRowExists` (no parsing) so a Taken/Skip on a damaged row is applied by id instead
+of being acked away lost; `readSnapshot()` reads medications and dose rows in ONE
+transaction so a restore can't interleave into a mixed backup, and the damaged-row
+count comes from that same read; backup `decode` keys duplicate slots on
+`(medicationId, millisecondsSinceEpoch)`, not DateTime microseconds;
+`showSaveFailed` on a pre-snapshot notification now reuses the ORIGINAL delete intent
+(never advances the dismissal cutoff) and writes no snapshot; `BackgroundSync`'s
+superseded-engine guard is extracted to `onChannelCall` with a regression test.
+Fifth CodeRabbit round (3 findings): orphan reconciliation reads the pending rows
+ONCE (`pendingDoseRowsBetween`) and derives both the parsed doses and the
+unreadable rows' ids from that single result, so a restore committing between two
+separate reads can no longer get its fresh doses' alarms cancelled; `show()` strips
+any existing failure note (`withoutFailureNote`) before appending it, so repeated
+failed retries on a pre-snapshot notification note the failure once; the
+again-rerun in `BackgroundSync.finish()` goes through a `startForTest` hook and the
+teardown-failure test asserts the rerun starts. Sixth CodeRabbit round (1 finding,
+alarm path): `recordFired` now forgets the reboot-registry entry ONLY after the
+ringing-store write has committed (`RingingDoseStore.readdDurable` reports it), so a
+failed store write can't leave a fired dose in neither store -- a reboot or package
+replace before a later successful write still re-arms the ring via rearmAll. The
+service still starts either way: the ring now never waits on storage. Follow-ups:
+`dueAgain` returns its commit result and `recordFired` keeps the registry entry when
+clearing the old answered marker failed (a stale marker on disk would reject the saved
+ring after a reboot), and `RingingDoseStore` tracks an uncommitted write process-wide
+and retries the commit before `readdDurable` reports success, so an in-memory-only
+ring is never mistaken for a durable one.
+
 2026-12-06 (bug hunt for 1.2.1, each finding checked in the code and probed under
 TZ=America/New_York and Europe/Warsaw): **a written backup could restore to a different
 schedule.** A hand-edited row can hold a time outside 00:00-23:59 (`Medication.fromRow`

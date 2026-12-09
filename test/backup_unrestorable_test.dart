@@ -87,4 +87,77 @@ void main() {
     expect(written, hasLength(1));
     expect(BackupService.instance.lastError, isNull);
   });
+
+  test('a backup that would silently omit a damaged dose row is not written and says why',
+      () async {
+    final written = <String>[];
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+      const MethodChannel('dev.susiee.dosekeeper/alarms'),
+      (call) async => switch (call.method) {
+        'backupStatus' => <String, Object?>{'folderName': 'Backups'},
+        'writeBackup' => written.add((call.arguments as Map)['name'] as String),
+        'listBackups' => <Object?>[],
+        _ => null,
+      },
+    );
+    final db = DoseDatabase.instance;
+    final id = await db.upsertMedication(const Medication(
+        name: 'Sertraline', timesOfDay: [540], daysOfWeek: Medication.everyDay));
+    await db.ensureDose(id, DateTime(2026, 11, 9, 9));
+    final good = await db.allDoses();
+    // A hand-corrupted row: SQLite happily stores the text 'corrupt' in the INTEGER
+    // medication_id column (only NULL is rejected), and Dose.fromRow skips the row --
+    // so the queries see one fewer dose than the table holds, with no error anywhere.
+    final conn = await db.database;
+    await conn.execute('PRAGMA foreign_keys = OFF'); // the dangling id needs it
+    await conn.execute(
+        "INSERT INTO doses (medication_id, scheduled_at, status) VALUES ('corrupt', 1700000000000, 'pending')");
+    await conn.execute('PRAGMA foreign_keys = ON');
+    addTearDown(() async =>
+        conn.execute("DELETE FROM doses WHERE medication_id = 'corrupt'"));
+    expect(await db.doseRowCount(), good.length + 1,
+        reason: 'the damaged row is a stored dose the snapshot cannot read');
+    expect(await db.allDoses(), hasLength(good.length));
+
+    expect(await BackupService.instance.backUpQuietly(), isNull);
+    expect(written, isEmpty,
+        reason: 'a backup missing a stored dose must not replace a good one');
+    expect(BackupService.instance.lastError, contains('damaged dose row'));
+    // The damaged row is not in any app list, so the error must not promise it is.
+    expect(BackupService.instance.lastError, contains('left unchanged'));
+    expect(BackupService.instance.lastError, isNot(contains('still show in the app')));
+  });
+
+  test('no medications and only damaged dose rows still reports the damage', () async {
+    final written = <String>[];
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+      const MethodChannel('dev.susiee.dosekeeper/alarms'),
+      (call) async => switch (call.method) {
+        'backupStatus' => <String, Object?>{'folderName': 'Backups'},
+        'writeBackup' => written.add((call.arguments as Map)['name'] as String),
+        'listBackups' => <Object?>[],
+        _ => null,
+      },
+    );
+    final db = DoseDatabase.instance;
+    final conn = await db.database;
+    await conn.execute('PRAGMA foreign_keys = OFF');
+    await conn.delete('doses');
+    await conn.delete('medications');
+    // Only a damaged dose row left: the snapshot looks empty, but the empty-snapshot
+    // return must not skip the damage warning -- the row is a stored dose.
+    await conn.execute(
+        "INSERT INTO doses (medication_id, scheduled_at, status) VALUES ('corrupt', 1700000000000, 'pending')");
+    addTearDown(() async {
+      await conn.execute('PRAGMA foreign_keys = OFF');
+      await conn.execute("DELETE FROM doses WHERE medication_id = 'corrupt'");
+      await conn.execute('PRAGMA foreign_keys = ON');
+    });
+
+    expect(await BackupService.instance.backUpQuietly(), isNull);
+    expect(written, isEmpty, reason: 'today\'s backup file must stay unchanged');
+    expect(BackupService.instance.lastError, contains('damaged dose row'));
+  });
 }

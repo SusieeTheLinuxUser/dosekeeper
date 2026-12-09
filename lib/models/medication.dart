@@ -168,20 +168,28 @@ class Dose {
         'fired_at': firedAt?.millisecondsSinceEpoch,
       };
 
-  static Dose fromRow(Map<String, Object?> row) => Dose(
-        id: row['id'] as int?,
-        medicationId: row['medication_id'] as int,
-        scheduledAt:
-            DateTime.fromMillisecondsSinceEpoch(row['scheduled_at'] as int),
-        status: DoseStatus.values.firstWhere(
-          (s) => s.name == row['status'],
-          orElse: () => DoseStatus.pending,
-        ),
-        actionedAt: row['actioned_at'] == null
-            ? null
-            : DateTime.fromMillisecondsSinceEpoch(row['actioned_at'] as int),
-        firedAt: row['fired_at'] == null
-            ? null
-            : DateTime.fromMillisecondsSinceEpoch(row['fired_at'] as int),
-      );
+  /// Null when the row is too damaged to be a dose at all: the schema marks
+  /// medication_id and scheduled_at NOT NULL, but a hand-corrupted row can hold
+  /// null there, and one such row must not throw out of every query (load, sync,
+  /// backup) -- callers skip it, the way Medication.fromRow tolerates a null name.
+  static Dose? fromRow(Map<String, Object?> row) {
+    final medicationId = row['medication_id'];
+    final scheduledAt = row['scheduled_at'];
+    if (medicationId is! int || scheduledAt is! int) return null;
+    return Dose(
+      id: row['id'] as int?,
+      medicationId: medicationId,
+      scheduledAt: DateTime.fromMillisecondsSinceEpoch(scheduledAt),
+      status: DoseStatus.values.firstWhere(
+        (s) => s.name == row['status'],
+        orElse: () => DoseStatus.pending,
+      ),
+      actionedAt: row['actioned_at'] == null
+          ? null
+          : DateTime.fromMillisecondsSinceEpoch(row['actioned_at'] as int),
+      firedAt: row['fired_at'] == null
+          ? null
+          : DateTime.fromMillisecondsSinceEpoch(row['fired_at'] as int),
+    );
+  }
 }

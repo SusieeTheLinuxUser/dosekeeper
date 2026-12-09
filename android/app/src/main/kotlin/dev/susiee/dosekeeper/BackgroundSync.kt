@@ -11,6 +11,7 @@ import android.util.Log
 import io.flutter.FlutterInjector
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.embedding.engine.dart.DartExecutor
+import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 
 /**
@@ -101,16 +102,7 @@ object BackgroundSync {
             val e = FlutterEngine(ctx) // plugins auto-register; sqflite needs that
             engine = e
             MethodChannel(e.dartExecutor.binaryMessenger, "dev.susiee.dosekeeper/alarms")
-                .setMethodCallHandler { call, result ->
-                    if (call.method == "backgroundSyncDone") {
-                        result.success(true)
-                        // Posted: not from inside the engine's own callback. Checked: if the
-                        // timeout got in first, this must not end a rerun started since.
-                        handler.post { if (engine === e) finish() }
-                    } else if (!AlarmChannel.handle(ctx, call, result)) {
-                        result.notImplemented()
-                    }
-                }
+                .setMethodCallHandler { call, result -> onChannelCall(e, ctx, call, result) }
             e.dartExecutor.executeDartEntrypoint(
                 DartExecutor.DartEntrypoint(bundlePath, "backgroundSync"),
             )
@@ -120,22 +112,70 @@ object BackgroundSync {
         }
     }
 
+    /**
+     * One method-channel call from a background engine. Internal so a test can drive
+     * it directly. A superseded engine (its teardown failed to detach it, so its
+     * isolate can still be running, or a replacement run started since) gets
+     * "superseded" and must not reach AlarmChannel: its calls could undo the
+     * replacement run's own alarm updates.
+     */
+    internal fun onChannelCall(owner: FlutterEngine, ctx: Context, call: MethodCall, result: MethodChannel.Result) {
+        if (engine !== owner) {
+            result.error("superseded", "this background sync run was superseded", null)
+            return
+        }
+        if (call.method == "backgroundSyncDone") {
+            result.success(true)
+            // Posted: not from inside the engine's own callback. Checked: if the
+            // timeout got in first, this must not end a rerun started since.
+            handler.post { if (engine === owner) finish() }
+        } else if (!AlarmChannel.handle(ctx, call, result)) {
+            result.notImplemented()
+        }
+    }
+
     /** Tears the run down: engine, timeout, and every pending broadcast result. */
-    private fun finish() {
-        engine?.destroy()
+    internal fun finish() {
+        val e = engine
         engine = null
-        running = false
-        timeout?.let { handler.removeCallbacks(it) }
-        timeout = null
-        pendings.forEach { it.finish() }
-        pendings.clear()
+        try {
+            if (destroyEngineForTest != null) destroyEngineForTest!!.invoke() else e?.destroy()
+        } catch (ex: Exception) {
+            // A throw here must not leave running = true: every later request would then
+            // just set again = true and never rerun -- background re-arming dead until
+            // the process restarts.
+            Log.e(TAG, "couldn't tear down the background sync engine", ex)
+        } finally {
+            running = false
+            timeout?.let { handler.removeCallbacks(it) }
+            timeout = null
+            pendings.forEach { it.finish() }
+            pendings.clear()
+        }
         if (again) {
             again = false
             // Rerun once. The triggering broadcasts' pending results are already
             // finished, so the rerun needs no goAsync bookkeeping.
-            ctx?.let { start(it) }
+            val c = ctx
+            if (c != null) {
+                val hook = startForTest
+                if (hook != null) hook(c) else start(c)
+            }
         }
     }
+
+    /**
+     * Test hook replacing the engine's destroy() (same role as
+     * DeviceStorage.movePreferencesForTest): lets a test make teardown throw and check
+     * the recovery. Null in production.
+     */
+    internal var destroyEngineForTest: (() -> Unit)? = null
+
+    /**
+     * Test hook replacing start() in the again-rerun branch (null in production), so a
+     * test can assert the rerun actually starts without booting a FlutterEngine.
+     */
+    internal var startForTest: ((Context) -> Unit)? = null
 
     /**
      * Tops the armed alarms up at least daily even when nothing else fires. A
