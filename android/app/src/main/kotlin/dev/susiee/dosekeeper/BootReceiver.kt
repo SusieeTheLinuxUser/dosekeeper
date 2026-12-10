@@ -3,6 +3,7 @@ package dev.susiee.dosekeeper
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.provider.Settings
 import android.util.Log
 
 /**
@@ -39,7 +40,27 @@ class BootReceiver : BroadcastReceiver() {
             Intent.ACTION_MY_PACKAGE_REPLACED,
             "android.intent.action.QUICKBOOT_POWERON",
             "com.htc.intent.action.QUICKBOOT_POWERON",
-            -> AlarmScheduler.rearmAll(context) // boot/replace: alarms are gone
+            -> {
+                AlarmScheduler.rearmAll(context) // boot/replace: alarms are gone
+                // Record that the boot re-arm actually ran. On OEM builds (ColorOS) a
+                // sideloaded app gets these broadcasts only when "auto-launch" is allowed;
+                // when it isn't, this never runs after a reboot and every alarm stays off
+                // until the app is opened -- so Today compares the saved count against the
+                // current BOOT_COUNT and warns. commit, not apply: a kill in apply's window
+                // would leave the old count and a false warning (or a missed one).
+                runCatching {
+                    DeviceStorage.prefs(context, PREFS).edit()
+                        .putLong(
+                            KEY_BOOT_COUNT,
+                            Settings.Global.getInt(
+                                context.contentResolver,
+                                Settings.Global.BOOT_COUNT,
+                                0,
+                            ).toLong(),
+                        )
+                        .commit()
+                }.onFailure { Log.e(TAG, "couldn't save the boot count", it) }
+            }
 
             // Exported, so any app can send this anything. Keep in step with the manifest.
             else -> return
@@ -51,5 +72,8 @@ class BootReceiver : BroadcastReceiver() {
     companion object {
         private const val TAG = "DoseKeeper/Boot"
         const val PREFS = "dosekeeper_native"
+
+        /** The BOOT_COUNT saved by the last boot re-arm that actually ran. */
+        const val KEY_BOOT_COUNT = "boot_count"
     }
 }

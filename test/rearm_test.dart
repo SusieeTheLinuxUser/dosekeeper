@@ -16,6 +16,7 @@ void main() {
 
   // Fake native alarm state, read and written by the mock channel handler.
   var armed = <int, int>{}; // doseId -> triggerAt millis
+  var ringStarts = <int, int>{}; // doseId -> ringStart millis
   var cancelled = <int>[];
   var scheduleCalls = 0;
   var pendingActions = <Map<String, dynamic>>[];
@@ -25,6 +26,7 @@ void main() {
   var failCancel = false; // every cancelDose throws, as a refused platform call
   var failCancelOnce = 0; // 1 = only the next cancelDose throws
   var failSchedule = false; // every scheduleDose throws, as a channel-level failure
+  var failReadPending = false; // readPendingActions throws, as a failing step before arming
 
   setUpAll(() async {
     sqfliteFfiInit();
@@ -44,6 +46,7 @@ void main() {
             scheduleCalls++;
             if (failSchedule) throw PlatformException(code: 'schedule_failed');
             armed[args['doseId'] as int] = (args['triggerAt'] as num).toInt();
+            ringStarts[args['doseId'] as int] = (args['ringStart'] as num).toInt();
             return true;
           case 'cancelDose':
             if (failCancel || failCancelOnce-- == 1) {
@@ -54,6 +57,7 @@ void main() {
             cancelled.add(id);
             return null;
           case 'readPendingActions':
+            if (failReadPending) throw PlatformException(code: 'read_failed');
             return pendingActions;
           case 'ackPendingAction':
             final id = args['doseId'] as int;
@@ -85,6 +89,7 @@ void main() {
   setUp(() async {
     failCancelOnce = 0;
     armed = {};
+    ringStarts = {};
     cancelled = [];
     scheduleCalls = 0;
     pendingActions = [];
@@ -93,6 +98,7 @@ void main() {
     firedAtWhenAck = {};
     failCancel = false;
     failSchedule = false;
+    failReadPending = false;
     // DoseDatabase is a singleton; isolate tests by clearing its rows instead
     // of re-opening at a new path.
     final conn = await DoseDatabase.instance.database;
@@ -114,26 +120,29 @@ void main() {
   final scheduler = DoseScheduler();
   int ms(DateTime t) => t.millisecondsSinceEpoch;
 
-  test('top-up past the old window arms a dose beyond 3 days', () async {
+  test('top-up past the old window arms a dose beyond 8 days', () async {
     await addMed();
-    // Day 0 (Mon Nov 2): only days 0..3 are materialised and armed.
+    // Day 0 (Mon Nov 2): only days 0..8 are materialised and armed.
     await scheduler.sync(now: DateTime(2026, 11, 2, 10, 0));
-    expect(armed.values.any((t) => t >= ms(DateTime(2026, 11, 6, 9, 0))), isFalse,
-        reason: 'nothing beyond the 3-day horizon can be armed from day 0');
-    // Day 5: the window slid to days 5..8, so day 7 09:00 must be armed now.
+    expect(armed.values.any((t) => t >= ms(DateTime(2026, 11, 11, 9, 0))), isFalse,
+        reason: 'nothing beyond the 8-day horizon can be armed from day 0');
+    // Day 5: the window slid to days 5..13, so day 12 09:00 must be armed now.
     await scheduler.sync(now: DateTime(2026, 11, 7, 10, 0));
-    expect(armed.containsValue(ms(DateTime(2026, 11, 9, 9, 0))), isTrue,
-        reason: 'day 7 09:00 (5 days past day 0) must be re-armed');
+    expect(armed.containsValue(ms(DateTime(2026, 11, 14, 9, 0))), isTrue,
+        reason: 'day 12 09:00 (5 days past day 0\'s window) must be armed');
   });
 
-  test('weekly med armed only once its next occurrence is within horizon', () async {
+  test('a weekly med\'s next dose is armed by the sync on its previous dose', () async {
     await addMed(daysOfWeek: {1}); // Mondays
-    // One sync per day, Tue Nov 10 .. Tue Nov 17. Next Monday is Nov 16:
-    // inside [now, now + 3 days) only from Fri Nov 13 on.
-    for (var i = 0; i < 8; i++) {
+    // The sync right after Monday Nov 9's dose fires already arms Nov 16: the
+    // weekly dose must not depend on the inexact daily safety net running later.
+    await scheduler.sync(now: DateTime(2026, 11, 9, 9, 0, 3));
+    expect(armed.containsValue(ms(DateTime(2026, 11, 16, 9, 0))), isTrue);
+    // And it stays armed on every later day's sync up to it.
+    for (var i = 0; i < 6; i++) {
       await scheduler.sync(now: DateTime(2026, 11, 10 + i, 10, 0));
-      expect(armed.containsValue(ms(DateTime(2026, 11, 16, 9, 0))), i >= 3,
-          reason: 'day offset $i: Nov 16 crosses into the horizon at Nov 13');
+      expect(armed.containsValue(ms(DateTime(2026, 11, 16, 9, 0))), isTrue,
+          reason: 'day offset $i');
     }
   });
 
@@ -158,7 +167,9 @@ void main() {
     for (var i = 0; i < 3; i++) {
       await scheduler.sync(now: now);
     }
-    final window = await db.dosesBetween(now, now.add(DoseScheduler.horizon));
+    // From 2 h back: today's 09:00 never rang, so it is armed late (10 s out).
+    final window = await db.dosesBetween(
+        now.subtract(Dose.missedAfter), now.add(DoseScheduler.horizon));
     final pendingIds =
         window.where((d) => d.status == DoseStatus.pending).map((d) => d.id).toSet();
     expect(armed.keys.toSet(), pendingIds,
@@ -170,17 +181,35 @@ void main() {
         reason: 'each sync re-arms each dose exactly once');
   });
 
-  test('a pending dose a minute past due is not re-armed, cancelled or deleted', () async {
+  test('a fired dose a minute past due is not re-armed, cancelled or deleted', () async {
     final medId = await addMed();
-    // 09:00 dose, sync at 09:01: the alarm just fired (or was snoozed) and the
-    // user hasn't answered yet. Nothing must touch it.
+    // 09:00 dose, sync at 09:01: the alarm fired (or was snoozed) and the user
+    // hasn't answered yet. Nothing must touch it.
     final id = await db.ensureDose(medId, DateTime(2026, 11, 9, 9, 0));
+    await db.setDoseFiredAt(id!, DateTime(2026, 11, 9, 9, 0, 1));
     await scheduler.sync(now: DateTime(2026, 11, 9, 9, 1));
     expect(armed.containsKey(id), isFalse,
         reason: 'a passed dose must not get a scheduleDose call');
     expect(cancelled, isNot(contains(id)));
-    expect((await db.dose(id!))?.status, DoseStatus.pending,
+    expect((await db.dose(id))?.status, DoseStatus.pending,
         reason: 'still pending, not deleted');
+  });
+
+  test('a dose that came due unrung within the grace rings 10 s from now', () async {
+    // A time-zone jump east: the old alarm was cancelled as an orphan, and the new
+    // zone's slot is already 90 min past. Without this it never rang at all.
+    final medId = await addMed(timesOfDay: [1200]); // 20:00
+    final now = DateTime(2026, 11, 9, 21, 30);
+    final id = await db.ensureDose(medId, DateTime(2026, 11, 9, 20, 0));
+    final stale = await db.ensureDose(medId, DateTime(2026, 11, 8, 20, 0));
+
+    await scheduler.sync(now: now);
+
+    expect(armed[id], ms(now.add(const Duration(seconds: 10))));
+    expect(ringStarts[id], ms(DateTime(2026, 11, 9, 20, 0)),
+        reason: 'the 2 h grace still counts from the dose');
+    expect(armed.containsKey(stale), isFalse,
+        reason: 'past the 2 h grace it is missed, not rung');
   });
 
   test('a queued TAKEN action marks the dose and keeps it unarmed', () async {
@@ -318,10 +347,10 @@ void main() {
 
   test('the last materialised evening is created but armed a day later', () async {
     await addMed(timesOfDay: [1410]); // 23:30
-    // Window [Nov 9 00:30, Nov 12 00:30): Nov 12's 23:30 is materialised
-    // (day offset 3) but lies beyond it, so it must not be armed yet.
+    // Window [Nov 9 00:30, Nov 17 00:30): Nov 17's 23:30 is materialised
+    // (day offset 8) but lies beyond it, so it must not be armed yet.
     await scheduler.sync(now: DateTime(2026, 11, 9, 0, 30));
-    final late = await db.dosesBetween(DateTime(2026, 11, 12), DateTime(2026, 11, 13));
+    final late = await db.dosesBetween(DateTime(2026, 11, 17), DateTime(2026, 11, 18));
     expect(late, hasLength(1));
     expect(armed.containsKey(late.single.id), isFalse);
 
@@ -356,8 +385,8 @@ void main() {
 
     expect(cancelled, contains(tuesday.id), reason: 'Tuesday is no longer scheduled');
     expect(await db.dose(tuesday.id!), isNull, reason: 'the unscheduled dose row is deleted');
-    expect(armed.keys, hasLength(1),
-        reason: 'only Monday Nov 9 stays armed -- none doubled, none left over');
+    expect(armed.keys, hasLength(2),
+        reason: 'only Mondays Nov 9 and 16 stay armed -- none doubled, none left over');
   });
 
   test('duplicate and unsorted times never double a dose or its alarm', () async {
@@ -480,12 +509,7 @@ void main() {
     expect((await db.medications()).single.name, 'Fresh');
     expect(
       (await db.allDoses()).map((d) => d.scheduledAt),
-      [
-        DateTime(2026, 11, 9, 10, 0),
-        DateTime(2026, 11, 10, 10, 0),
-        DateTime(2026, 11, 11, 10, 0),
-        DateTime(2026, 11, 12, 10, 0),
-      ],
+      [for (var d = 9; d <= 17; d++) DateTime(2026, 11, d, 10, 0)],
       reason: 'the schedule is materialised fresh from the restored medication -- '
           'nothing half-restored, nothing left of the old data',
     );
@@ -587,8 +611,8 @@ void main() {
 
     await scheduler.sync(now: DateTime(2026, 11, 9, 8, 30));
 
-    final tens = (await db.upcomingPendingDoses(
-            DateTime(2026, 11, 9, 8, 30), DateTime(2026, 11, 12, 8, 30)))
+    final tens = (await db.upcomingPendingDoses(DateTime(2026, 11, 9, 8, 30),
+            DateTime(2026, 11, 9, 8, 30).add(DoseScheduler.horizon)))
         .where((d) => d.scheduledAt.hour == 10);
     expect(tens, isNotEmpty, reason: 'rows kept for the next sync to retry');
     for (final d in tens) {
@@ -600,6 +624,20 @@ void main() {
     failCancel = false;
     await scheduler.sync(now: DateTime(2026, 11, 9, 8, 31));
     expect(scheduler.uncancelledOrphans, 0);
+  });
+
+  test('a step failing before arming still arms every dose, then reports it', () async {
+    await addMed();
+    failReadPending = true; // e.g. the same bad record failing every sync
+    final now = DateTime(2026, 11, 9, 8, 0);
+
+    await expectLater(scheduler.sync(now: now), throwsA(isA<PlatformException>()),
+        reason: 'the error still reaches the caller (Today shows it)');
+
+    final upcoming = await db.upcomingPendingDoses(now, now.add(DoseScheduler.horizon));
+    expect(upcoming, isNotEmpty);
+    expect(armed.keys.toSet(), upcoming.map((d) => d.id).toSet(),
+        reason: 'arming ran despite the earlier step failing');
   });
 
   test('a throwing scheduleDose does not abort arming the rest or the steps after',

@@ -101,6 +101,39 @@ class MainActivity : FlutterActivity() {
                     }
 
                     /**
+                     * True when a reboot happened whose boot re-arm never ran: BootReceiver saves
+                     * BOOT_COUNT every time it re-arms, and on OEM builds (ColorOS) it only gets
+                     * the boot broadcasts when "auto-launch" is allowed -- otherwise every alarm
+                     * stays off until the app is opened. A saved count behind the current one
+                     * means exactly that, so Today warns and offers the app details page, where
+                     * auto-launch is switched on. Never saved (fresh install, or a build from
+                     * before this check): the app is running now, so this boot's alarms are
+                     * armed -- save the current count as the baseline and read as fine. Without
+                     * the baseline a phone whose boot broadcasts never arrive would never warn.
+                     */
+                    "bootRearmStale" -> {
+                        val prefs = DeviceStorage.prefs(this, BootReceiver.PREFS)
+                        val saved = prefs.getLong(BootReceiver.KEY_BOOT_COUNT, Long.MIN_VALUE)
+                        val current = Settings.Global.getInt(
+                            contentResolver,
+                            Settings.Global.BOOT_COUNT,
+                            0,
+                        ).toLong()
+                        if (saved == Long.MIN_VALUE) {
+                            prefs.edit().putLong(BootReceiver.KEY_BOOT_COUNT, current).commit()
+                        }
+                        result.success(saved != Long.MIN_VALUE && saved < current)
+                    }
+
+                    "openAppDetails" -> {
+                        startActivity(
+                            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                                .setData(Uri.parse("package:$packageName")),
+                        )
+                        result.success(true)
+                    }
+
+                    /**
                      * POST_NOTIFICATIONS is a dangerous runtime permission on API 33+. Declaring
                      * it in the manifest grants nothing -- without this the OS silently drops the
                      * foreground-service notification, which silently drops the full-screen

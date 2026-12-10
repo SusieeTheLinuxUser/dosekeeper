@@ -25,6 +25,7 @@ object AlarmScheduler {
     const val EXTRA_MED_NAME = "medName"
     const val EXTRA_DOSAGE = "dosage"
     const val EXTRA_TRIGGER_AT = "triggerAt"
+    const val EXTRA_SNOOZED_UNTIL = "snoozedUntil"
 
     private fun broadcast(context: Context, doseId: Long, flags: Int): PendingIntent? {
         val intent = Intent(context, AlarmReceiver::class.java).apply {
@@ -45,6 +46,7 @@ object AlarmScheduler {
         medName: String,
         dosage: String,
         ringStart: Long = triggerAtMillis,
+        snoozedUntil: Long = 0L, // a snooze's deadline: see AlarmService.Due.snoozedUntil
     ): Boolean {
         val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
 
@@ -54,6 +56,7 @@ object AlarmScheduler {
             putExtra(EXTRA_MED_NAME, medName)
             putExtra(EXTRA_DOSAGE, dosage)
             putExtra(EXTRA_TRIGGER_AT, ringStart)
+            putExtra(EXTRA_SNOOZED_UNTIL, snoozedUntil)
         }
         val operation = PendingIntent.getBroadcast(
             context,
@@ -198,6 +201,9 @@ object AlarmScheduler {
                 entry.optString("medName", "Medication"),
                 entry.optString("dosage", ""),
                 ringStart = triggerAt,
+                // armedAt past the dose time is a snooze deadline (or a not-yet-fired boot
+                // re-arm, 10 s): keep it, so the re-armed snooze stays in the ringing set.
+                snoozedUntil = if (armedAt > triggerAt) armedAt else 0L,
             )
         }
         if (stale.isNotEmpty()) {
@@ -213,7 +219,7 @@ object AlarmScheduler {
         // that would restart its sound.
         for (dose in RingingDoseStore(context).restore(now)) {
             if (dose.id in rearmed || AlarmService.isRinging(dose.id)) continue
-            schedule(context, dose.id, now + BOOT_RING_DELAY_MS, dose.name, dose.dosage, ringStart = dose.triggerAt)
+            schedule(context, dose.id, now + BOOT_RING_DELAY_MS, dose.name, dose.dosage, ringStart = dose.triggerAt, snoozedUntil = dose.snoozedUntil)
         }
     }
 

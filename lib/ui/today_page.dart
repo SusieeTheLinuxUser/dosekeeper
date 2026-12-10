@@ -40,6 +40,7 @@ class TodayPageState extends State<TodayPage> {
   bool _notificationsOk = true;
   bool _fullScreenOk = true;
   bool _alarmChannelOk = true;
+  bool _bootRearmOk = true;
   // Battery *level*, distinct from _batteryOk (the optimisation whitelist).
   bool _batteryLevelOk = true;
   bool _backupsOn = true;
@@ -108,6 +109,7 @@ class TodayPageState extends State<TodayPage> {
     final notifications = await AlarmBridge.hasNotificationPermission();
     final fullScreen = await AlarmBridge.canUseFullScreenIntent();
     final alarmChannelBlocked = await AlarmBridge.isAlarmChannelBlocked();
+    final bootRearmStale = await AlarmBridge.bootRearmStale();
     final batteryLow = await AlarmBridge.isBatteryLow();
     // After sync, so the backup includes anything just drained from the alarm screen.
     final backup = await BackupService.instance.backUpQuietly();
@@ -146,6 +148,7 @@ class TodayPageState extends State<TodayPage> {
       _notificationsOk = notifications;
       _fullScreenOk = fullScreen;
       _alarmChannelOk = !alarmChannelBlocked;
+      _bootRearmOk = !bootRearmStale;
       _batteryLevelOk = !batteryLow;
       // A failed status read counts as "on": the failure itself is shown instead.
       _backupsOn = backup?.enabled ?? true;
@@ -389,6 +392,16 @@ class TodayPageState extends State<TodayPage> {
           actionLabel: 'Fix',
           onAction: () =>
               _fixThenRefresh(AlarmBridge.openAlarmChannelSettings),
+        ),
+      // The phone restarted and Android never told the app (OEM "auto-launch" off), so
+      // no alarm rang until the app was opened. Stays until a restart's re-arm runs.
+      if (!_bootRearmOk)
+        _Warning(
+          text: 'DoseKeeper wasn\'t allowed to start after the last restart, so '
+              'alarms were off until now. Allow it to auto-launch or run in the '
+              'background.',
+          actionLabel: 'Fix',
+          onAction: () => _fixThenRefresh(AlarmBridge.openAppDetails),
         ),
       // A refused alarm never rings, and nothing else would say so until the dose is
       // already missed.

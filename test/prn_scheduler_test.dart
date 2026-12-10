@@ -179,11 +179,11 @@ void main() {
     final meds = {for (final m in await db.medications()) m.id: m};
     expect(doses.every((d) => meds[d.medicationId]?.asNeeded != true), isTrue,
         reason: 'only the scheduled medication has dose rows');
-    // Every dose still in the future is armed (today's 09:00 is already past at
-    // the fake now of 10:00, so it is materialised but not armed).
+    // Every dose still in the future is armed, and today's 09:00 too (an hour
+    // past at the fake now of 10:00 and never rang, so it is armed late).
     expect(
       scheduleCalls,
-      doses.where((d) => !d.scheduledAt.isBefore(monday)).length,
+      doses.where((d) => !d.scheduledAt.isBefore(monday.subtract(Dose.missedAfter))).length,
     );
   });
 

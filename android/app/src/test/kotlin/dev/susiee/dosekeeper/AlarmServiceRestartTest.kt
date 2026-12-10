@@ -156,6 +156,20 @@ class AlarmServiceRestartTest {
         assertEquals(listOf(202L), store.restore(now = t).map { it.id })
     }
 
+    @Test fun aSnoozeRingingPastTheDosesGraceStaysInTheSet() {
+        // 30-min snoozes: the 5th rings 2 h 30 min after the dose. Another dose firing or
+        // a service restart re-reads the set, and must not drop it as missed mid-ring.
+        val store = RingingDoseStore(context)
+        val doseAt = t - AlarmScheduler.LATE_RING_WINDOW_MS - 30 * 60_000L
+        store.add(AlarmService.Due(101, "Snoozed", "", doseAt, snoozedUntil = t))
+
+        assertEquals(listOf(101L), store.restore(now = t + 1_000).map { it.id })
+        assertEquals(
+            emptyList<Long>(),
+            store.restore(now = t + AlarmScheduler.LATE_RING_WINDOW_MS + 1).map { it.id },
+        )
+    }
+
     @Test fun aRebootMidRingRingsTheUnansweredDoseAgain() {
         // Both fired (so the reboot registry forgot them) and were ringing at the reboot.
         val ringingProcess = Robolectric.buildService(AlarmService::class.java).create()
