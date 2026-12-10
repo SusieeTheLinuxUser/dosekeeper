@@ -23,6 +23,12 @@ class GoogleBackupAgent : BackupAgent() {
      */
     override fun onRestoreFinished() {
         runCatching { AlarmScheduler.rearmAll(this) }
+        // The boot count is this phone's, not the backed-up one's: a restored higher count
+        // would hide the "boot re-arm never ran" warning until this phone passed it. The
+        // app's next check saves a fresh baseline.
+        runCatching {
+            DeviceStorage.prefs(this, BootReceiver.PREFS).edit().remove(BootReceiver.KEY_BOOT_COUNT).commit()
+        }
     }
 
     // Key-value backup: never used, the manifest sets fullBackupOnly.

@@ -90,7 +90,7 @@ object AlarmScheduler {
             Log.e("DoseKeeper/Scheduler", "couldn't arm the alarm for dose $doseId", e)
             return false
         }
-        remember(context, doseId, triggerAtMillis, ringStart, medName, dosage) // rearmAll re-arms from it
+        remember(context, doseId, triggerAtMillis, ringStart, medName, dosage, snoozedUntil) // rearmAll re-arms from it
         return true
     }
 
@@ -133,9 +133,11 @@ object AlarmScheduler {
         ringStart: Long,
         medName: String,
         dosage: String,
+        snoozedUntil: Long,
     ) {
         val entry = JSONObject()
             .put("armedAt", armedAt)
+            .put("snoozedUntil", snoozedUntil)
             .put("triggerAt", ringStart)
             .put("medName", medName)
             .put("dosage", dosage)
@@ -201,9 +203,9 @@ object AlarmScheduler {
                 entry.optString("medName", "Medication"),
                 entry.optString("dosage", ""),
                 ringStart = triggerAt,
-                // armedAt past the dose time is a snooze deadline (or a not-yet-fired boot
-                // re-arm, 10 s): keep it, so the re-armed snooze stays in the ringing set.
-                snoozedUntil = if (armedAt > triggerAt) armedAt else 0L,
+                // Only a real snooze's saved deadline: a late or boot arm also has
+                // armedAt past the dose time, and must not stretch the 2 h grace.
+                snoozedUntil = entry.optLong("snoozedUntil", 0L),
             )
         }
         if (stale.isNotEmpty()) {

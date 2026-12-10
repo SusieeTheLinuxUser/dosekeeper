@@ -27,6 +27,7 @@ void main() {
   var failCancelOnce = 0; // 1 = only the next cancelDose throws
   var failSchedule = false; // every scheduleDose throws, as a channel-level failure
   var failReadPending = false; // readPendingActions throws, as a failing step before arming
+  var notificationCalls = 0; // update/clearOutstandingNotification calls
 
   setUpAll(() async {
     sqfliteFfiInit();
@@ -79,6 +80,10 @@ void main() {
             return true;
           case 'outstandingDismissedThrough':
             return 0;
+          case 'updateOutstandingNotification':
+          case 'clearOutstandingNotification':
+            notificationCalls++;
+            return null;
           default:
             return null;
         }
@@ -99,6 +104,7 @@ void main() {
     failCancel = false;
     failSchedule = false;
     failReadPending = false;
+    notificationCalls = 0;
     // DoseDatabase is a singleton; isolate tests by clearing its rows instead
     // of re-opening at a new path.
     final conn = await DoseDatabase.instance.database;
@@ -638,6 +644,8 @@ void main() {
     expect(upcoming, isNotEmpty);
     expect(armed.keys.toSet(), upcoming.map((d) => d.id).toSet(),
         reason: 'arming ran despite the earlier step failing');
+    expect(notificationCalls, 0,
+        reason: 'answers not stored yet: the missed-dose notification must not re-list them');
   });
 
   test('a throwing scheduleDose does not abort arming the rest or the steps after',

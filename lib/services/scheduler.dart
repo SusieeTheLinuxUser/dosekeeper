@@ -52,7 +52,9 @@ class DoseScheduler {
     // A step before _armAlarms that throws (e.g. a full disk failing a write) would
     // otherwise stop every sync before re-arming -- and a pending action replays the
     // same failure each time. So each is caught and logged, arming still runs, and the
-    // first error is rethrown at the end so the Today screen still shows it.
+    // first error is rethrown right after arming, so the Today screen still shows it.
+    // The fired-event and notification steps don't run then (as before): with an
+    // answer not yet stored, the notification would re-list an answered dose.
     Object? firstError;
     StackTrace? firstStack;
     Future<void> step(String name, Future<void> Function() run) async {
@@ -74,9 +76,9 @@ class DoseScheduler {
     await step('reconciling orphans',
         () => _reconcileOrphanedDoses(start, injectedNow: now, classifyAt: classifyAt));
     await _armAlarms(meds, start);
+    if (firstError != null) Error.throwWithStackTrace(firstError!, firstStack!);
     await _applyFiredAlarmEvents();
     await _updateOutstandingNotification(start);
-    if (firstError != null) Error.throwWithStackTrace(firstError!, firstStack!);
   }
 
   /// Cancels and deletes pending doses that no longer match any medication's
