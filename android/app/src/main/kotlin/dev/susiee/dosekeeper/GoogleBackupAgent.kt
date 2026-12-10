@@ -5,6 +5,7 @@ import android.app.backup.BackupDataInput
 import android.app.backup.BackupDataOutput
 import android.app.backup.FullBackupDataOutput
 import android.os.ParcelFileDescriptor
+import android.provider.Settings
 
 /**
  * Makes Android's Google backup opt-in. The manifest's allowBackup is fixed at build time, so
@@ -24,10 +25,16 @@ class GoogleBackupAgent : BackupAgent() {
     override fun onRestoreFinished() {
         runCatching { AlarmScheduler.rearmAll(this) }
         // The boot count is this phone's, not the backed-up one's: a restored higher count
-        // would hide the "boot re-arm never ran" warning until this phone passed it. The
-        // app's next check saves a fresh baseline.
+        // would hide the "boot re-arm never ran" warning until this phone passed it. Saved,
+        // not removed: with no baseline, a reboot before the first app open would be taken
+        // as the new baseline and its missed re-arm would never warn.
         runCatching {
-            DeviceStorage.prefs(this, BootReceiver.PREFS).edit().remove(BootReceiver.KEY_BOOT_COUNT).commit()
+            DeviceStorage.prefs(this, BootReceiver.PREFS).edit()
+                .putLong(
+                    BootReceiver.KEY_BOOT_COUNT,
+                    Settings.Global.getInt(contentResolver, Settings.Global.BOOT_COUNT, 0).toLong(),
+                )
+                .commit()
         }
     }
 
