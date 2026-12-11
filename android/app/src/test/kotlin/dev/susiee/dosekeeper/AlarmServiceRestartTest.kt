@@ -5,6 +5,7 @@ import android.app.NotificationManager
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Before
 import org.junit.Test
@@ -30,6 +31,13 @@ class AlarmServiceRestartTest {
         RingingDoseStore(context).clear()
         DeviceStorage.prefs(context, BootReceiver.PREFS).edit().clear().commit()
         DeviceStorage.prefs(context, "dosekeeper_answered_doses").edit().clear().commit()
+    }
+
+    @After fun clearFallback() {
+        // cancelAll clears Android's notifications but not the process cache.
+        val posted = shadowOf(notifications).getNotification(4244) ?: return
+        val ids = AlarmService.dosesFrom(posted.extras).map { it.id }.toLongArray()
+        AlarmService.dropFallback(context, ids)
     }
 
     @Test fun restartWithOnlyLastIntentKeepsEveryDoseStillRinging() {

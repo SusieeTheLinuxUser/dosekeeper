@@ -129,6 +129,28 @@ void main() {
     expect(BackupService.instance.lastError, isNot(contains('still show in the app')));
   });
 
+  test('an unreadable as-needed log reports a backup error and keeps the file', () async {
+    var writes = 0;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+      const MethodChannel('dev.susiee.dosekeeper/alarms'),
+      (call) async => switch (call.method) {
+        'backupStatus' => <String, Object?>{'folderName': 'Backups'},
+        'writeBackup' => ++writes,
+        _ => null,
+      },
+    );
+    final db = DoseDatabase.instance;
+    final id = await db.upsertMedication(const Medication(
+        name: 'Test', asNeeded: true, timesOfDay: [], daysOfWeek: {}));
+    final conn = await db.database;
+    final log = await conn.insert('prn_logs', {'medication_id': id, 'taken_at': 'invalid'});
+    addTearDown(() => db.deletePrnLog(log));
+    expect(await BackupService.instance.backUpQuietly(), isNull);
+    expect(writes, 0);
+    expect(BackupService.instance.lastError, contains('as-needed log'));
+  });
+
   test('no medications and only damaged dose rows still reports the damage', () async {
     final written = <String>[];
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger

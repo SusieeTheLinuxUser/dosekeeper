@@ -122,8 +122,9 @@ class BackupService {
     } on PlatformException catch (e) {
       lastError = e.message ?? e.code;
       return null;
-    } on FormatException {
-      return null; // lastError already says what is wrong
+    } on FormatException catch (e) {
+      lastError = e.message;
+      return null;
     }
   }
 }

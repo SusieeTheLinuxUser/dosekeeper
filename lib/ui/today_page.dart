@@ -126,9 +126,15 @@ class TodayPageState extends State<TodayPage> {
     // As-needed medications are loaded with their logs: the section shows when
     // each was last taken and how many were taken in the last 24h.
     final prn = <({Medication med, List<PrnLog> logs})>[];
+    String? logError;
     for (final m in meds.values) {
       if (!m.active || !m.asNeeded || m.id == null) continue;
-      prn.add((med: m, logs: await _db.prnLogsForMedication(m.id!)));
+      try {
+        prn.add((med: m, logs: await _db.prnLogsForMedication(m.id!)));
+      } on FormatException catch (e) {
+        // Keep scheduled doses visible, but never offer "Took one" with incomplete history.
+        logError = '${e.message} Affected medications are hidden from Today.';
+      }
     }
 
     if (!mounted) return;
@@ -156,7 +162,7 @@ class TodayPageState extends State<TodayPage> {
       _backupsOn = backup?.enabled ?? true;
       _backupError = BackupService.instance.lastError;
       _adherence = adherence;
-      _loadError = null;
+      _loadError = logError;
       _loading = false;
     });
   }
