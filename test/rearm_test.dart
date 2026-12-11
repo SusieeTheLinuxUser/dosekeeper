@@ -513,6 +513,27 @@ void main() {
     expect(await db.restoredAlarmCancellations(), isEmpty);
   });
 
+  test('failed reconciliation reports only this sync’s cancellation failures', () async {
+    final now = DateTime(2026, 11, 9, 8);
+    await addMed();
+    await scheduler.sync(now: now);
+    failCancelOnce = 1;
+    await scheduler.restore(Backup(
+      exportedAt: now,
+      medications: await db.medications(),
+      doses: const [],
+    ), now: now);
+    expect(scheduler.uncancelledOrphans, 1);
+
+    failReadPending = true; // Reconciliation throws after each restore retry.
+    failCancelOnce = 1;
+    await expectLater(scheduler.sync(now: now), throwsA(isA<PlatformException>()));
+    expect(scheduler.uncancelledOrphans, 1);
+    await expectLater(scheduler.sync(now: now), throwsA(isA<PlatformException>()));
+    expect(scheduler.uncancelledOrphans, 0);
+    expect(await db.restoredAlarmCancellations(), isEmpty);
+  });
+
   test('restore cancels old alarms, lands the backup, and arms the restored schedule',
       () async {
     await addMed(); // 09:00 daily

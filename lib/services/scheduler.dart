@@ -68,17 +68,18 @@ class DoseScheduler {
     }
 
     // Cancel replaced alarms before spending time materialising the new schedule.
-    var pendingCancellations = 0;
-    await step('cancelling pre-restore alarms', () async {
-      pendingCancellations = await _cancelReplacedAlarms();
-    });
+    var failedCancellations = 0;
+    void recordFailure() {
+      failedCancellations++;
+    }
+    await step('cancelling pre-restore alarms', () => _cancelReplacedAlarms(recordFailure));
     await step('applying alarm-screen answers', applyPendingAlarmActions);
     final meds = await _db.medications(activeOnly: true);
 
     await step('materialising doses', () => _materialiseDoses(meds, start));
     await step('reconciling orphans',
-        () => _reconcileOrphanedDoses(start, injectedNow: now, classifyAt: classifyAt));
-    uncancelledOrphans += pendingCancellations;
+        () => _reconcileOrphanedDoses(start, recordFailure, injectedNow: now, classifyAt: classifyAt));
+    uncancelledOrphans = failedCancellations;
     await _armAlarms(meds, start);
     if (firstError != null) Error.throwWithStackTrace(firstError!, firstStack!);
     await _applyFiredAlarmEvents();
@@ -105,9 +106,8 @@ class DoseScheduler {
   /// grid keeps showing it. Today's dose list and the missed-dose notification
   /// already skip PRN meds, so leftover rows can't surface there. Actioned
   /// (taken/skipped) rows are never touched anywhere.
-  Future<void> _reconcileOrphanedDoses(DateTime now,
+  Future<void> _reconcileOrphanedDoses(DateTime now, void Function() recordFailure,
       {DateTime? injectedNow, DateTime? classifyAt}) async {
-    var failed = 0;
     final allMeds = {for (final m in await _db.medications()) m.id: m};
     // Classify with a clock read taken AFTER the medication snapshot above: a dose
     // that crosses its 2 h grace boundary during this sync (e.g. the app stalled
@@ -130,7 +130,7 @@ class DoseScheduler {
           await AlarmBridge.cancelDose(d.id!);
         } on PlatformException catch (e) {
           debugPrint('Cancelling a missed PRN dose alarm ${d.id} failed: $e');
-          failed++;
+          recordFailure();
         }
       }
     }
@@ -164,7 +164,7 @@ class DoseScheduler {
         await AlarmBridge.cancelDose(id);
       } on PlatformException catch (e) {
         debugPrint('Cancelling unreadable dose $id failed: $e');
-        failed++;
+        recordFailure();
       }
     }
     // A medication that became as-needed must lose all its FUTURE pending rows,
@@ -209,7 +209,7 @@ class DoseScheduler {
           await AlarmBridge.cancelDose(dose.id!);
         } on PlatformException catch (e) {
           debugPrint('Cancelling orphaned dose ${dose.id} failed: $e');
-          failed++;
+          recordFailure();
           continue;
         }
         orphanIds.add(dose.id!);
@@ -224,7 +224,6 @@ class DoseScheduler {
       // above is NOT deleted -- its answer is history.
       await _db.deleteDoseIfPending(id);
     }
-    uncancelledOrphans = failed;
   }
 
   /// Records when each alarm actually fired, independent of what the user did about
@@ -374,8 +373,7 @@ class DoseScheduler {
     }
   }
 
-  Future<int> _cancelReplacedAlarms() async {
-    var failed = 0;
+  Future<void> _cancelReplacedAlarms(void Function() recordFailure) async {
     final cancelled = <int>[];
     for (final id in await _db.restoredAlarmCancellations()) {
       try {
@@ -383,11 +381,10 @@ class DoseScheduler {
         cancelled.add(id);
       } on PlatformException catch (e) {
         debugPrint('Cancelling pre-restore alarm $id failed: $e');
-        failed++;
+        recordFailure();
       }
     }
     await _db.acknowledgeCancellations(cancelled);
-    return failed;
   }
 
   /// Replaces every medication and all history with [backup]'s, then re-arms alarms
