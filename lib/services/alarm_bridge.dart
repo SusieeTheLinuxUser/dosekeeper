@@ -5,15 +5,20 @@ class AlarmBridge {
   static const _channel = MethodChannel('dev.susiee.dosekeeper/alarms');
 
   /// False if Android refused the alarm (e.g. its per-app alarm limit): it won't ring.
+  /// [ringStart] is when the dose became due, if earlier than [triggerAt] (a late
+  /// re-arm after a time-zone jump): the 2 h missed grace counts from it, not from
+  /// when the alarm now fires. Defaults to [triggerAt].
   static Future<bool> scheduleDose({
     required int doseId,
     required DateTime triggerAt,
     required String medName,
     required String dosage,
+    DateTime? ringStart,
   }) async =>
       await _channel.invokeMethod<bool>('scheduleDose', {
         'doseId': doseId,
         'triggerAt': triggerAt.millisecondsSinceEpoch,
+        'ringStart': (ringStart ?? triggerAt).millisecondsSinceEpoch,
         'medName': medName,
         'dosage': dosage,
       }) ??
@@ -42,6 +47,16 @@ class AlarmBridge {
 
   static Future<void> openBatterySettings() =>
       _channel.invokeMethod('openBatterySettings');
+
+  /// True when a reboot happened whose boot re-arm never ran (on OEM builds the boot
+  /// broadcasts arrive only when "auto-launch" is allowed): alarms were off until the
+  /// app was opened. The Today screen warns on this and offers [openAppDetails].
+  static Future<bool> bootRearmStale() async =>
+      await _channel.invokeMethod<bool>('bootRearmStale') ?? false;
+
+  /// The app's own system details page, where auto-launch is switched on.
+  static Future<void> openAppDetails() =>
+      _channel.invokeMethod('openAppDetails');
 
   /// Without this, the alarm's full-screen lockscreen takeover silently never fires
   /// (the OS drops the notification it rides on) even though the alarm still rings.

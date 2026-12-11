@@ -156,6 +156,39 @@ class AlarmServiceRestartTest {
         assertEquals(listOf(202L), store.restore(now = t).map { it.id })
     }
 
+    @Test fun aSnoozeRingingPastTheDosesGraceStaysInTheSet() {
+        // 30-min snoozes: the 5th rings 2 h 30 min after the dose. Another dose firing or
+        // a service restart re-reads the set, and must not drop it as missed mid-ring.
+        val store = RingingDoseStore(context)
+        val doseAt = t - AlarmScheduler.LATE_RING_WINDOW_MS - 30 * 60_000L
+        store.add(AlarmService.Due(101, "Snoozed", "", doseAt, snoozedUntil = t))
+
+        assertEquals(listOf(101L), store.restore(now = t + 1_000).map { it.id })
+        assertEquals(
+            emptyList<Long>(),
+            store.restore(now = t + AlarmScheduler.LATE_RING_WINDOW_MS + 1).map { it.id },
+        )
+    }
+
+    @Test fun aRebootKeepsOnlyARealSnoozesDeadline() {
+        // A late arm (dose 90 min ago, ringing 10 s out) also has armedAt past the dose
+        // time; it must not be re-armed as a "snooze", or the 2 h grace stretches.
+        AlarmScheduler.schedule(context, 1, t + 10_000, "Late", "", ringStart = t - 90 * 60_000L)
+        AlarmScheduler.schedule(context, 2, t + 600_000, "Snoozed", "", ringStart = t - 60_000, snoozedUntil = t + 600_000)
+        val manager = context.getSystemService(AlarmManager::class.java)
+        val alarms = shadowOf(manager)
+        alarms.scheduledAlarms.forEach { manager.cancel(it.operation!!) }
+
+        AlarmScheduler.rearmAll(context, t + 1_000)
+
+        val snoozedUntil = alarms.scheduledAlarms.associate {
+            val extras = shadowOf(it.operation).savedIntent
+            extras.getLongExtra(AlarmScheduler.EXTRA_DOSE_ID, -1) to
+                extras.getLongExtra(AlarmScheduler.EXTRA_SNOOZED_UNTIL, -1)
+        }
+        assertEquals(mapOf(1L to 0L, 2L to t + 600_000), snoozedUntil)
+    }
+
     @Test fun aRebootMidRingRingsTheUnansweredDoseAgain() {
         // Both fired (so the reboot registry forgot them) and were ringing at the reboot.
         val ringingProcess = Robolectric.buildService(AlarmService::class.java).create()

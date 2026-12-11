@@ -18,6 +18,9 @@ object AlarmChannel {
             "scheduleDose" -> {
                 val doseId = (call.argument<Number>("doseId")!!).toLong()
                 val triggerAt = (call.argument<Number>("triggerAt")!!).toLong()
+                // Earlier than triggerAt for a late arm (a dose that came due minutes ago,
+                // e.g. after a time-zone jump east): the 2 h grace counts from the dose.
+                val ringStart = call.argument<Number>("ringStart")?.toLong() ?: triggerAt
                 // Sync read this dose as upcoming, then its alarm fired while sync was
                 // still running: a fired record already exists for it. Arming the now-past
                 // time would ring it a second time at once -- so count it as done. Both
@@ -25,13 +28,14 @@ object AlarmChannel {
                 // retained credential copy must still stop the re-arm.
                 val fired = FiredAlarmEvents.hasFired(context, doseId)
                 result.success(
-                    fired && triggerAt <= System.currentTimeMillis() ||
+                    fired && ringStart <= System.currentTimeMillis() ||
                         AlarmScheduler.schedule(
                             context = context,
                             doseId = doseId,
                             triggerAtMillis = triggerAt,
                             medName = call.argument<String>("medName") ?: "Medication",
                             dosage = call.argument<String>("dosage") ?: "",
+                            ringStart = ringStart,
                         ),
                 )
             }

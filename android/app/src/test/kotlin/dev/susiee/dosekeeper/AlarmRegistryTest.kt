@@ -66,7 +66,7 @@ class AlarmRegistryTest {
         assertEquals("1 pill", entry(11).getString("dosage"))
         // Readable before unlock: nothing beyond what ringing needs.
         assertEquals(
-            setOf("armedAt", "triggerAt", "medName", "dosage"),
+            setOf("armedAt", "snoozedUntil", "triggerAt", "medName", "dosage"),
             entry(11).keys().asSequence().toSet(),
         )
         assertFalse(context.getSharedPreferences(registryName, 0).contains("11"))

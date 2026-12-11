@@ -25,6 +25,7 @@ object AlarmScheduler {
     const val EXTRA_MED_NAME = "medName"
     const val EXTRA_DOSAGE = "dosage"
     const val EXTRA_TRIGGER_AT = "triggerAt"
+    const val EXTRA_SNOOZED_UNTIL = "snoozedUntil"
 
     private fun broadcast(context: Context, doseId: Long, flags: Int): PendingIntent? {
         val intent = Intent(context, AlarmReceiver::class.java).apply {
@@ -45,6 +46,7 @@ object AlarmScheduler {
         medName: String,
         dosage: String,
         ringStart: Long = triggerAtMillis,
+        snoozedUntil: Long = 0L, // a snooze's deadline: see AlarmService.Due.snoozedUntil
     ): Boolean {
         val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
 
@@ -54,6 +56,7 @@ object AlarmScheduler {
             putExtra(EXTRA_MED_NAME, medName)
             putExtra(EXTRA_DOSAGE, dosage)
             putExtra(EXTRA_TRIGGER_AT, ringStart)
+            putExtra(EXTRA_SNOOZED_UNTIL, snoozedUntil)
         }
         val operation = PendingIntent.getBroadcast(
             context,
@@ -87,7 +90,7 @@ object AlarmScheduler {
             Log.e("DoseKeeper/Scheduler", "couldn't arm the alarm for dose $doseId", e)
             return false
         }
-        remember(context, doseId, triggerAtMillis, ringStart, medName, dosage) // rearmAll re-arms from it
+        remember(context, doseId, triggerAtMillis, ringStart, medName, dosage, snoozedUntil) // rearmAll re-arms from it
         return true
     }
 
@@ -130,9 +133,11 @@ object AlarmScheduler {
         ringStart: Long,
         medName: String,
         dosage: String,
+        snoozedUntil: Long,
     ) {
         val entry = JSONObject()
             .put("armedAt", armedAt)
+            .put("snoozedUntil", snoozedUntil)
             .put("triggerAt", ringStart)
             .put("medName", medName)
             .put("dosage", dosage)
@@ -198,6 +203,9 @@ object AlarmScheduler {
                 entry.optString("medName", "Medication"),
                 entry.optString("dosage", ""),
                 ringStart = triggerAt,
+                // Only a real snooze's saved deadline: a late or boot arm also has
+                // armedAt past the dose time, and must not stretch the 2 h grace.
+                snoozedUntil = entry.optLong("snoozedUntil", 0L),
             )
         }
         if (stale.isNotEmpty()) {
@@ -213,7 +221,7 @@ object AlarmScheduler {
         // that would restart its sound.
         for (dose in RingingDoseStore(context).restore(now)) {
             if (dose.id in rearmed || AlarmService.isRinging(dose.id)) continue
-            schedule(context, dose.id, now + BOOT_RING_DELAY_MS, dose.name, dose.dosage, ringStart = dose.triggerAt)
+            schedule(context, dose.id, now + BOOT_RING_DELAY_MS, dose.name, dose.dosage, ringStart = dose.triggerAt, snoozedUntil = dose.snoozedUntil)
         }
     }
 

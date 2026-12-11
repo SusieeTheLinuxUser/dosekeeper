@@ -20,7 +20,12 @@ class DoseScheduler {
   /// runs natively (BackgroundSync.kt) every time an alarm fires, on every clock or
   /// time-zone change, on reboot, and from a daily safety-net alarm, so alarms stay
   /// armed even if the app is never opened.
-  static const horizon = Duration(days: 3);
+  ///
+  /// Over a week, so a once-weekly med's next dose is armed by the fire of the one
+  /// before it -- not left to the inexact daily safety net (OEM alarm helpers can
+  /// defer or drop those). 5 meds x 3 times x 9 days is ~135 alarms, far under
+  /// Android's ~500 per-app cap.
+  static const horizon = Duration(days: 8);
 
   /// [minutes] past midnight on [day], by the wall clock. Built from date parts, never
   /// by adding a Duration: across a DST change 24 hours (or 480 minutes) from midnight
@@ -44,14 +49,34 @@ class DoseScheduler {
   /// 2 h grace.
   Future<void> sync({DateTime? now, DateTime? classifyAt}) async {
     final start = now ?? DateTime.now();
+    // A step before _armAlarms that throws (e.g. a full disk failing a write) would
+    // otherwise stop every sync before re-arming -- and a pending action replays the
+    // same failure each time. So each is caught and logged, arming still runs, and the
+    // first error is rethrown right after arming, so the Today screen still shows it.
+    // The fired-event and notification steps don't run then (as before): with an
+    // answer not yet stored, the notification would re-list an answered dose.
+    Object? firstError;
+    StackTrace? firstStack;
+    Future<void> step(String name, Future<void> Function() run) async {
+      try {
+        await run();
+      } catch (e, st) {
+        debugPrint('sync: $name failed: $e\n$st');
+        firstError ??= e;
+        firstStack ??= st;
+      }
+    }
+
     // First, so a dose answered natively (alarm screen, or Taken/Skip on the missed-dose
     // notification) is never re-listed as missed by the notification update below.
-    await applyPendingAlarmActions();
+    await step('applying alarm-screen answers', applyPendingAlarmActions);
     final meds = await _db.medications(activeOnly: true);
 
-    await _materialiseDoses(meds, start);
-    await _reconcileOrphanedDoses(start, injectedNow: now, classifyAt: classifyAt);
+    await step('materialising doses', () => _materialiseDoses(meds, start));
+    await step('reconciling orphans',
+        () => _reconcileOrphanedDoses(start, injectedNow: now, classifyAt: classifyAt));
     await _armAlarms(meds, start);
+    if (firstError != null) Error.throwWithStackTrace(firstError!, firstStack!);
     await _applyFiredAlarmEvents();
     await _updateOutstandingNotification(start);
   }
@@ -286,9 +311,17 @@ class DoseScheduler {
 
   Future<void> _armAlarms(List<Medication> meds, DateTime now) async {
     final byId = {for (final m in meds) m.id: m};
+    // Late too: pending doses that came due within the missed grace and never rang
+    // (fired_at unset) -- e.g. a time-zone jump east cancels the old alarm as an
+    // orphan and re-creates the slot already in the past, or a med added minutes
+    // after its time. They ring 10 s from now; ringStart keeps the 2 h grace counting
+    // from the dose. A dose that fired but isn't stored yet is caught natively
+    // (FiredAlarmEvents.hasFired in AlarmChannel).
+    final late = (await _db.upcomingPendingDoses(now.subtract(Dose.missedAfter), now))
+        .where((d) => d.firedAt == null);
     final upcoming = await _db.upcomingPendingDoses(now, now.add(horizon));
     var failed = 0;
-    for (final dose in upcoming) {
+    for (final dose in [...late, ...upcoming]) {
       final med = byId[dose.medicationId];
       // An orphan whose cancel failed keeps its row for the next sync; it is
       // not part of the schedule, so it must not be armed again.
@@ -300,7 +333,10 @@ class DoseScheduler {
       try {
         final armed = await AlarmBridge.scheduleDose(
           doseId: dose.id!,
-          triggerAt: dose.scheduledAt,
+          triggerAt: dose.scheduledAt.isBefore(now)
+              ? now.add(const Duration(seconds: 10))
+              : dose.scheduledAt,
+          ringStart: dose.scheduledAt,
           medName: med.name,
           dosage: med.dosage,
         );

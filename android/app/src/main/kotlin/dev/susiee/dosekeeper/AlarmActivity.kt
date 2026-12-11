@@ -168,6 +168,7 @@ class AlarmActivity : Activity() {
                     it.name,
                     it.dosage,
                     ringStart = if (it.triggerAt > 0) it.triggerAt else now + snoozeMs,
+                    snoozedUntil = now + snoozeMs, // so a snooze ringing > 2 h after the dose isn't dropped as missed
                 )
             }
             // Android refused a snooze alarm. Stopping now would mean that dose never rings

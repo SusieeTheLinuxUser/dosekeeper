@@ -19,6 +19,24 @@ feature. Do not trade it away for elegance or convenience.
 
 ## Current state (2026-11-04)
 
+2026-12-10 (alarm-path audit fixes, items 1-6 of a read-only audit; PR into `dev`,
+branch `fix/alarm-audit-dec10`): **Today warns when a restart's boot re-arm never ran**
+(`BootReceiver` saves `Settings.Global.BOOT_COUNT` in `dosekeeper_native` after
+`rearmAll`; `bootRearmStale` compares it, saving a baseline on first check; the card's Fix
+opens the app details page, for ColorOS auto-launch; it stays until a restart's re-arm
+runs). **A dose that came due within the 2 h grace and never rang (`fired_at` unset) is
+armed 10 s out** with `ringStart` = the dose time (time-zone jump east, a med added just
+after its time); `AlarmChannel`'s `hasFired` guard now compares `ringStart`. **The horizon
+is 8 days** (weekly meds no longer depend on the inexact daily net). **Vibration uses
+USAGE_ALARM** (API 33+ VibrationAttributes, 26-32 AudioAttributes), so Battery Saver keeps
+it. **A snooze ringing over 2 h after its dose stays in the ringing set**: the snooze
+deadline rides the fire intent (`EXTRA_SNOOZED_UNTIL`) into `Due.snoozedUntil` and the
+store, and `isMissed` needs both it and the dose time past the grace (a reboot re-arm never
+sets it, so a reboot still can't restart the grace). **`sync()` arms even when an earlier
+step throws** (each pre-step caught and logged, the first error rethrown at the end so
+Today still shows it). Kotlin tests ran locally this time with the cached Gradle 9.9.3
+(`--offline`, `JAVA_HOME=/usr/lib/jvm/java-17-openjdk`). Not on a device yet.
+
 2026-12-07 (whole-app audit fixes, each finding first verified in the code; PR into
 `dev`, branch `fix/whole-app-audit`): **a missed-dose notification's Taken/Skip now
 commits** (was `apply()`, so a kill in its ~100 ms window lost the answer while the

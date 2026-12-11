@@ -17,6 +17,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.os.VibrationAttributes
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -216,8 +217,21 @@ class AlarmService : Service() {
             getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
         }
         val pattern = longArrayOf(0, 800, 600)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            vibrator?.vibrate(VibrationEffect.createWaveform(pattern, 0))
+        // Alarm usage, not the default UNKNOWN: Android drops UNKNOWN vibrations in
+        // Battery Saver (only alarm/ringtone-class usages are allowlisted) and scales them
+        // by the *media* vibration setting -- the low-battery overnight case is exactly when
+        // the vibration matters.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            vibrator?.vibrate(
+                VibrationEffect.createWaveform(pattern, 0),
+                VibrationAttributes.Builder().setUsage(VibrationAttributes.USAGE_ALARM).build(),
+            )
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            @Suppress("DEPRECATION")
+            vibrator?.vibrate(
+                VibrationEffect.createWaveform(pattern, 0),
+                AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).build(),
+            )
         } else {
             @Suppress("DEPRECATION")
             vibrator?.vibrate(pattern, 0)
@@ -251,6 +265,14 @@ class AlarmService : Service() {
         val name: String,
         val dosage: String,
         val triggerAt: Long = 0L,
+        /**
+         * A snooze's deadline, 0 if this ring isn't a snooze. A snooze keeps [triggerAt] at
+         * the dose's own time (the 2 h grace counts from it), so without this a snooze
+         * ringing over 2 h after the dose (5 x 30 min) read as missed and dropped out of
+         * the ringing set mid-ring. Not set by a reboot re-arm: a reboot must not restart
+         * the grace.
+         */
+        val snoozedUntil: Long = 0L,
     ) {
         val label get() = if (dosage.isBlank()) name else "$name - $dosage"
     }
@@ -350,6 +372,7 @@ class AlarmService : Service() {
             intent.getStringExtra(AlarmScheduler.EXTRA_MED_NAME) ?: "Medication",
             intent.getStringExtra(AlarmScheduler.EXTRA_DOSAGE) ?: "",
             intent.getLongExtra(AlarmScheduler.EXTRA_TRIGGER_AT, System.currentTimeMillis()),
+            intent.getLongExtra(AlarmScheduler.EXTRA_SNOOZED_UNTIL, 0L),
         )
 
         /** The doses as extras: the alarm screen's intent, and the fallback notification. */

@@ -62,9 +62,14 @@ internal class RingingDoseStore(context: Context) {
         return updated to write(updated)
     }
 
-    /** Unknown ring time (0) never counts as missed or answered: it rings. */
+    /**
+     * Unknown ring time (0) never counts as missed or answered: it rings. The grace
+     * counts from the later of the dose time and a snooze's deadline, so a snooze
+     * ringing over 2 h after the dose (5 x 30 min) stays in the set while it rings.
+     */
     private fun isMissed(dose: AlarmService.Due, now: Long) =
-        dose.triggerAt in 1 until now - AlarmScheduler.LATE_RING_WINDOW_MS
+        dose.triggerAt in 1 until now - AlarmScheduler.LATE_RING_WINDOW_MS &&
+            dose.snoozedUntil < now - AlarmScheduler.LATE_RING_WINDOW_MS
 
     fun add(dose: AlarmService.Due): List<AlarmService.Due> = synchronized(lock) {
         val active = restore().associateByTo(linkedMapOf()) { it.id }
@@ -93,6 +98,7 @@ internal class RingingDoseStore(context: Context) {
                     name = item.optString("name", "Medication"),
                     dosage = item.optString("dosage", ""),
                     triggerAt = item.optLong("triggerAt", 0L),
+                    snoozedUntil = item.optLong("snoozedUntil", 0L),
                 )
             }
         } catch (e: Exception) {
@@ -116,7 +122,8 @@ internal class RingingDoseStore(context: Context) {
                     .put("id", dose.id)
                     .put("name", dose.name)
                     .put("dosage", dose.dosage)
-                    .put("triggerAt", dose.triggerAt),
+                    .put("triggerAt", dose.triggerAt)
+                    .put("snoozedUntil", dose.snoozedUntil),
             )
         }
         if (!prefs.edit().putString(KEY_ACTIVE, array.toString()).commit()) {
