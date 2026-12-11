@@ -278,15 +278,23 @@ class DoseDatabase {
     return rows.isNotEmpty;
   }
 
-  /// Ids of ALL still-pending dose rows, without parsing them. [Dose.fromRow]
-  /// rejects a damaged row, but its native alarm may still be armed, and the
-  /// cancellation paths (restore) must see the id. Display and scheduling lists
-  /// keep using the parsed queries.
-  Future<List<int>> pendingDoseIds() async {
+  /// Only a restore creates this queue. A crash or failed cancel leaves the
+  /// old ids available for the next sync, even though their doses are gone.
+  Future<List<int>> restoredAlarmCancellations() async {
     final db = await database;
-    final rows = await db.query('doses',
-        columns: ['id'], where: 'status = ?', whereArgs: [DoseStatus.pending.name]);
-    return [for (final r in rows) r['id']].whereType<int>().toList();
+    final table = await db.rawQuery(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='restore_cancellations'");
+    if (table.isEmpty) return [];
+    return [for (final row in await db.query('restore_cancellations')) row['id'] as int];
+  }
+
+  Future<void> acknowledgeCancellations(List<int> ids) async {
+    if (ids.isEmpty) return;
+    final batch = (await database).batch();
+    for (final id in ids) {
+      batch.delete('restore_cancellations', where: 'id = ?', whereArgs: [id]);
+    }
+    await batch.commit(noResult: true);
   }
 
   /// Same, for one medication at any time: a snoozed dose keeps its passed
@@ -298,26 +306,6 @@ class DoseDatabase {
         where: 'medication_id = ? AND status = ?',
         whereArgs: [medicationId, DoseStatus.pending.name]);
     return [for (final r in rows) r['id']].whereType<int>().toList();
-  }
-
-  /// Medications (including deleted) and ALL dose rows, read in ONE transaction:
-  /// a restore committing between two separate reads would give a mixed snapshot
-  /// (restored medications with the old doses), which must never be written as a
-  /// backup. The raw dose row count comes from the same read, so the damaged-row
-  /// check compares counts from the same snapshot too.
-  Future<({List<Medication> medications, List<Dose> doses, int doseRowCount})>
-      readSnapshot() async {
-    final db = await database;
-    return db.transaction((txn) async {
-      final medRows =
-          await txn.query('medications', orderBy: 'name COLLATE NOCASE');
-      final doseRows = await txn.query('doses', orderBy: 'scheduled_at');
-      return (
-        medications: medRows.map(Medication.fromRow).toList(),
-        doses: doseRows.map(Dose.fromRow).whereType<Dose>().toList(),
-        doseRowCount: doseRows.length,
-      );
-    });
   }
 
   // --- as-needed (PRN) logs ---
@@ -368,21 +356,28 @@ class DoseDatabase {
   /// transaction, so a backup snapshot is one consistent state: a PRN log written
   /// while the snapshot runs can never end up referencing a medication the same
   /// snapshot didn't read (which encode/decode would reject, failing the backup).
-  Future<({List<Medication> medications, List<Dose> doses, List<PrnLog> prnLogs})>
-      consistentSnapshot() async {
+  /// Count the raw dose rows in that same read so backups can detect skipped rows.
+  Future<({
+    List<Medication> medications,
+    List<Dose> doses,
+    int doseRowCount,
+    List<PrnLog> prnLogs,
+  })> consistentSnapshot() async {
     final db = await database;
     return db.transaction((txn) async {
       final meds = (await txn.query('medications', orderBy: 'name COLLATE NOCASE'))
           .map(Medication.fromRow)
           .toList();
-      final doses = (await txn.query('doses', orderBy: 'scheduled_at'))
-          .map(Dose.fromRow)
-          .whereType<Dose>()
-          .toList();
+      final doseRows = await txn.query('doses', orderBy: 'scheduled_at');
       final logs = (await txn.query('prn_logs', orderBy: 'taken_at DESC'))
           .map(PrnLog.fromRow)
           .toList();
-      return (medications: meds, doses: doses, prnLogs: logs);
+      return (
+        medications: meds,
+        doses: doseRows.map(Dose.fromRow).whereType<Dose>().toList(),
+        doseRowCount: doseRows.length,
+        prnLogs: logs,
+      );
     });
   }
 
@@ -401,6 +396,12 @@ class DoseDatabase {
   ) async {
     final db = await database;
     await db.transaction((txn) async {
+      // Save raw ids (including unreadable rows and snoozes) in the same
+      // transaction. Never cancel a single alarm if the restore rolls back.
+      await txn.execute(
+          'CREATE TABLE IF NOT EXISTS restore_cancellations (id INTEGER PRIMARY KEY)');
+      await txn.execute('INSERT OR IGNORE INTO restore_cancellations '
+          "SELECT id FROM doses WHERE status = 'pending'");
       await txn.delete('prn_logs');
       await txn.delete('doses');
       await txn.delete('medications');

@@ -208,8 +208,14 @@ class _BackupPageState extends State<BackupPage> {
     // restore() continues past a refused alarm per dose (so one failure can't leave the
     // rest unarmed), so say so here instead of claiming the alarms were re-armed.
     final refused = widget.scheduler.unarmedAlarms;
+    final oldAlarms = widget.scheduler.uncancelledOrphans;
     await onReplaced?.call();
     await _service.backUpQuietly();
+    if (oldAlarms > 0) {
+      final extra = refused > 0 ? ' Android refused $refused new alarm(s).' : '';
+      _toast('Restored, but old alarms may still ring.$extra Refresh Today to retry.');
+      return true;
+    }
     _toast(refused == 0
         ? 'Restored ${backup.medications.length} medication(s). Alarms re-armed.'
         : 'Restored ${backup.medications.length} medication(s), but Android refused '

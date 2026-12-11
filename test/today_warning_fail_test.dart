@@ -83,6 +83,8 @@ void main() {
 
     expect(find.textContaining('Notifications are off'), findsOneWidget,
         reason: 'precondition: the warning card with its Fix button is up');
+    expect(find.textContaining('The alarm will ring'), findsNothing,
+        reason: 'the Android 12 fallback relies on notifications for sound too');
     final syncsBefore = syncs;
 
     await tester.tap(find.text('Fix'));

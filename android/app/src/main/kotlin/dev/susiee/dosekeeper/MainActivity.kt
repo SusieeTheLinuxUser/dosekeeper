@@ -6,7 +6,6 @@ import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
@@ -15,7 +14,6 @@ import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
 import androidx.core.app.ActivityCompat
-import androidx.core.content.ContextCompat
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -134,14 +132,6 @@ class MainActivity : FlutterActivity() {
                     }
 
                     /**
-                     * POST_NOTIFICATIONS is a dangerous runtime permission on API 33+. Declaring
-                     * it in the manifest grants nothing -- without this the OS silently drops the
-                     * foreground-service notification, which silently drops the full-screen
-                     * intent with it. The alarm still rings (audio is independent), but the
-                     * lockscreen takeover never happens. Below 33 the permission does not exist
-                     * and notifications are allowed by default.
-                     */
-                    /**
                      * Android 14+ made full-screen intents a special access the user (or the
                      * OS, after a reinstall) can switch off. Then the alarm rings but never
                      * takes over the lockscreen -- same silent failure as notifications off.
@@ -196,14 +186,7 @@ class MainActivity : FlutterActivity() {
                         result.success(true)
                     }
 
-                    "hasNotificationPermission" -> {
-                        val granted = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
-                            ContextCompat.checkSelfPermission(
-                                this,
-                                Manifest.permission.POST_NOTIFICATIONS,
-                            ) == PackageManager.PERMISSION_GRANTED
-                        result.success(granted)
-                    }
+                    "hasNotificationPermission" -> result.success(AlarmService.notificationsEnabled(this))
 
                     "requestNotificationPermission" -> {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -212,6 +195,23 @@ class MainActivity : FlutterActivity() {
                                 arrayOf(Manifest.permission.POST_NOTIFICATIONS),
                                 0,
                             )
+                        } else {
+                            // No runtime prompt before Android 13. Only Settings can
+                            // undo an app-wide block.
+                            val details = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                                .setData(Uri.parse("package:$packageName"))
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                try {
+                                    startActivity(
+                                        Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                            .putExtra(Settings.EXTRA_APP_PACKAGE, packageName),
+                                    )
+                                } catch (_: ActivityNotFoundException) {
+                                    startActivity(details)
+                                }
+                            } else {
+                                startActivity(details)
+                            }
                         }
                         result.success(true)
                     }

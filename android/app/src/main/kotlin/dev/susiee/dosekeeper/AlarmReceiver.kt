@@ -30,13 +30,7 @@ class AlarmReceiver : BroadcastReceiver() {
             }
         } catch (e: IllegalStateException) { // ForegroundServiceStartNotAllowedException
             Log.w(TAG, "can't start the ringing service from the background", e)
-            AlarmService.notifyInstead(
-                context,
-                doseId,
-                intent.getStringExtra(AlarmScheduler.EXTRA_MED_NAME) ?: "Medication",
-                intent.getStringExtra(AlarmScheduler.EXTRA_DOSAGE) ?: "",
-                intent.getLongExtra(AlarmScheduler.EXTRA_TRIGGER_AT, System.currentTimeMillis()),
-            )
+            AlarmService.notifyInstead(context, AlarmService.dueFrom(intent))
         }
 
         // Ring first: nothing may delay it, so the sync that tops the horizon up waits
@@ -73,9 +67,12 @@ class AlarmReceiver : BroadcastReceiver() {
             // ring and get ignored/dealt with later (not a bug at all)? Recorded here, first,
             // so the answer survives even if everything downstream fails. commit, not apply:
             // a kill within apply()'s ~100 ms write window would lose it.
-            val fired = DeviceStorage.prefs(context, BootReceiver.PREFS).edit()
-                .putLong("$KEY_FIRED_PREFIX$doseId", System.currentTimeMillis())
-            if (!fired.commit()) {
+            // Before first unlock Dart can't drain the event. A snooze or reboot
+            // must preserve the first delivery time, like setDoseFiredAt in SQLite.
+            val prefs = DeviceStorage.prefs(context, BootReceiver.PREFS)
+            val key = "$KEY_FIRED_PREFIX$doseId"
+            val first = prefs.getLong(key, System.currentTimeMillis())
+            if (!prefs.edit().putLong(key, first).commit()) {
                 Log.e(TAG, "couldn't persist the fired record for dose $doseId")
             }
             // due now: an alarm screen must list it. Its commit result matters too: a

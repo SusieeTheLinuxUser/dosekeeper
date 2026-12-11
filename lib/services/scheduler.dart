@@ -67,14 +67,18 @@ class DoseScheduler {
       }
     }
 
-    // First, so a dose answered natively (alarm screen, or Taken/Skip on the missed-dose
-    // notification) is never re-listed as missed by the notification update below.
+    // Cancel replaced alarms before spending time materialising the new schedule.
+    var pendingCancellations = 0;
+    await step('cancelling pre-restore alarms', () async {
+      pendingCancellations = await _cancelReplacedAlarms();
+    });
     await step('applying alarm-screen answers', applyPendingAlarmActions);
     final meds = await _db.medications(activeOnly: true);
 
     await step('materialising doses', () => _materialiseDoses(meds, start));
     await step('reconciling orphans',
         () => _reconcileOrphanedDoses(start, injectedNow: now, classifyAt: classifyAt));
+    uncancelledOrphans += pendingCancellations;
     await _armAlarms(meds, start);
     if (firstError != null) Error.throwWithStackTrace(firstError!, firstStack!);
     await _applyFiredAlarmEvents();
@@ -370,23 +374,31 @@ class DoseScheduler {
     }
   }
 
+  Future<int> _cancelReplacedAlarms() async {
+    var failed = 0;
+    final cancelled = <int>[];
+    for (final id in await _db.restoredAlarmCancellations()) {
+      try {
+        await AlarmBridge.cancelDose(id);
+        cancelled.add(id);
+      } on PlatformException catch (e) {
+        debugPrint('Cancelling pre-restore alarm $id failed: $e');
+        failed++;
+      }
+    }
+    await _db.acknowledgeCancellations(cancelled);
+    return failed;
+  }
+
   /// Replaces every medication and all history with [backup]'s, then re-arms alarms
   /// for the restored schedule.
   ///
   /// Order matters. First, land anything the native side recorded against the
   /// *current* dose ids (alarm-screen taps, fired times) -- after the swap those ids
-  /// mean nothing. Then cancel every alarm the current data has armed, including a
-  /// snoozed one whose dose time has already passed: left armed, it would ring for a
-  /// dose that no longer exists, the same orphaned-alarm bug PR #7 fixed.
+  /// mean nothing. Only after the swap commits may sync cancel the old alarms.
   Future<void> restore(Backup backup, {DateTime? now}) async {
     await applyPendingAlarmActions();
     await _applyFiredAlarmEvents();
-    // Raw pending ids, not the parsed list: a damaged row (Dose.fromRow rejects it)
-    // can still have an armed alarm, and it would ring for a dose replaceAll is
-    // about to delete.
-    for (final id in await _db.pendingDoseIds()) {
-      await AlarmBridge.cancelDose(id);
-    }
     await _db.replaceAll(backup.medications, backup.doses, backup.prnLogs);
     await sync(now: now);
   }

@@ -170,6 +170,21 @@ class AlarmServiceRestartTest {
         )
     }
 
+    @Test fun fallbackKeepsALateSnoozeInTheStoreAndOnTheAlarmScreen() {
+        val due = AlarmService.Due(303, "Fallback", "", t - AlarmScheduler.LATE_RING_WINDOW_MS - 1, t)
+        val intent = ringIntent(due.id, due.name)
+            .putExtra(AlarmScheduler.EXTRA_TRIGGER_AT, due.triggerAt)
+            .putExtra(AlarmScheduler.EXTRA_SNOOZED_UNTIL, due.snoozedUntil)
+        AlarmReceiver.recordFired(context, intent)
+        AlarmService.notifyInstead(context, AlarmService.dueFrom(intent))
+
+        assertEquals(listOf(due), RingingDoseStore(context).restore(t + 1_000))
+        val notification = shadowOf(notifications).getNotification(4244)
+        val screen = shadowOf(notification.fullScreenIntent).savedIntent
+        assertEquals(listOf(due), AlarmService.dosesFrom(notification.extras))
+        assertEquals(listOf(due), AlarmService.dosesFrom(screen.extras))
+    }
+
     @Test fun aRebootKeepsOnlyARealSnoozesDeadline() {
         // A late arm (dose 90 min ago, ringing 10 s out) also has armedAt past the dose
         // time; it must not be re-armed as a "snooze", or the 2 h grace stretches.
@@ -215,8 +230,8 @@ class AlarmServiceRestartTest {
     @Test fun aRebootRingsADoseLeftOnTheFallbackNotificationAgain() {
         // Android 12 wouldn't start the service, so the dose only rang on the notification,
         // which the reboot clears. Its alarm fired, so the registry has nothing for it.
-        AlarmService.notifyInstead(context, 303, "Fallback", "", t)
-        AlarmService.notifyInstead(context, 404, "Answered", "", t)
+        AlarmService.notifyInstead(context, AlarmService.Due(303, "Fallback", "", t))
+        AlarmService.notifyInstead(context, AlarmService.Due(404, "Answered", "", t))
         AlarmService.cancelFallback(context, 404) // e.g. marked taken on Today
         val alarms = shadowOf(context.getSystemService(AlarmManager::class.java))
         assertEquals(0, alarms.scheduledAlarms.size)
@@ -231,7 +246,7 @@ class AlarmServiceRestartTest {
     }
 
     @Test fun aRebootDoesNotRestartTheMissedGrace() {
-        AlarmService.notifyInstead(context, 505, "Med", "", t) // rang at t, never answered
+        AlarmService.notifyInstead(context, AlarmService.Due(505, "Med", "", t)) // rang at t, never answered
         val manager = context.getSystemService(AlarmManager::class.java)
         val alarms = shadowOf(manager)
         AlarmScheduler.rearmAll(context, t + 1_000) // first reboot

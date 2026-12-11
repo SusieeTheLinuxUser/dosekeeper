@@ -36,6 +36,7 @@ class TodayPageState extends State<TodayPage> {
   String? _loadError;
   bool _exactOk = true;
   int _unarmed = 0;
+  int _uncancelled = 0;
   bool _batteryOk = true;
   bool _notificationsOk = true;
   bool _fullScreenOk = true;
@@ -144,6 +145,7 @@ class TodayPageState extends State<TodayPage> {
       _prn = prn;
       _exactOk = exact;
       _unarmed = widget.scheduler.unarmedAlarms;
+      _uncancelled = widget.scheduler.uncancelledOrphans;
       _batteryOk = battery;
       _notificationsOk = notifications;
       _fullScreenOk = fullScreen;
@@ -368,8 +370,8 @@ class TodayPageState extends State<TodayPage> {
         ),
       if (!_notificationsOk)
         _Warning(
-          text: 'Notifications are off. The alarm will ring but won\'t take '
-              'over the lockscreen.',
+          text: 'Notifications are off. Alarms won\'t appear on the lockscreen '
+              'and backup alarms may be silent.',
           actionLabel: 'Fix',
           onAction: () =>
               _fixThenRefresh(AlarmBridge.requestNotificationPermission),
@@ -405,6 +407,12 @@ class TodayPageState extends State<TodayPage> {
         ),
       // A refused alarm never rings, and nothing else would say so until the dose is
       // already missed.
+      if (_uncancelled > 0)
+        _Warning(
+          text: 'Some old alarms could not be cancelled and may still ring.',
+          actionLabel: 'Retry',
+          onAction: refresh,
+        ),
       if (_unarmed > 0)
         _Warning(
           text: _unarmed == 1

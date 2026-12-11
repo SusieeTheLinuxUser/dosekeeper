@@ -24,6 +24,7 @@ import android.os.VibratorManager
 import android.provider.Settings
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
 
 /**
  * Rings the alarm and keeps ringing until the user acknowledges it.
@@ -285,6 +286,7 @@ class AlarmService : Service() {
         const val EXTRA_MED_NAMES = "med_names"
         const val EXTRA_DOSAGES = "dosages"
         const val EXTRA_TRIGGER_ATS = "trigger_ats"
+        private const val EXTRA_SNOOZE_DEADLINES = "snooze_deadlines"
         private const val TAG = "DoseKeeper/Service"
         const val ACTION_RING = "dev.susiee.dosekeeper.RING"
         const val ACTION_STOP = "dev.susiee.dosekeeper.STOP"
@@ -299,6 +301,11 @@ class AlarmService : Service() {
         private const val RAMP_STEPS = 30
         private const val RAMP_STEP_MS = 1000L
         const val EXTRA_RING_ON_OPEN = "ring_on_open"
+
+        // The app-wide switch can block even a HIGH channel, including on Android
+        // 12 where a notification may be the only thing making the alarm audible.
+        internal fun notificationsEnabled(context: Context) =
+            NotificationManagerCompat.from(context).areNotificationsEnabled()
 
         /**
          * True when the "Medication alarms" channel can't carry the full-screen intent:
@@ -381,6 +388,7 @@ class AlarmService : Service() {
             putStringArray(EXTRA_MED_NAMES, doses.map { it.name }.toTypedArray())
             putStringArray(EXTRA_DOSAGES, doses.map { it.dosage }.toTypedArray())
             putLongArray(EXTRA_TRIGGER_ATS, doses.map { it.triggerAt }.toLongArray())
+            putLongArray(EXTRA_SNOOZE_DEADLINES, doses.map { it.snoozedUntil }.toLongArray())
         }
 
         fun dosesFrom(extras: Bundle?): List<Due> {
@@ -388,12 +396,14 @@ class AlarmService : Service() {
             val names = extras.getStringArray(EXTRA_MED_NAMES)
             val dosages = extras.getStringArray(EXTRA_DOSAGES)
             val triggerAts = extras.getLongArray(EXTRA_TRIGGER_ATS)
+            val deadlines = extras.getLongArray(EXTRA_SNOOZE_DEADLINES)
             return ids.mapIndexed { i, id ->
                 Due(
                     id,
                     names?.getOrNull(i) ?: "Medication",
                     dosages?.getOrNull(i) ?: "",
                     triggerAts?.getOrNull(i) ?: 0L,
+                    deadlines?.getOrNull(i) ?: 0L,
                 )
             }
         }
@@ -404,20 +414,13 @@ class AlarmService : Service() {
          * Shows the alarm screen instead, which starts the ringing once it's open (allowed then).
          * Until then (unlocked phone: only a heads-up), the notification itself rings, on repeat.
          */
-        fun notifyInstead(
-            context: Context,
-            doseId: Long,
-            medName: String,
-            dosage: String,
-            triggerAt: Long,
-        ) {
+        fun notifyInstead(context: Context, due: Due) {
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             // Two doses due together each land here. Keep the ones already listed: posting
             // just this one replaced them, and an earlier dose (its alarm already fired and
             // forgotten) then never showed or rang.
-            val due = Due(doseId, medName, dosage, triggerAt)
             val doses = fallbackDoses(nm).apply {
-                removeAll { it.id == doseId }
+                removeAll { it.id == due.id }
                 add(due)
             }
             postFallback(context, doses.toList())
