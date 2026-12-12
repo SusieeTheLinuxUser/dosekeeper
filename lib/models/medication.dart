@@ -255,11 +255,19 @@ class PrnLog {
         'taken_at': takenAt.millisecondsSinceEpoch,
       };
 
-  static PrnLog fromRow(Map<String, Object?> row) => PrnLog(
-        id: row['id'] as int?,
-        medicationId: row['medication_id'] as int,
-        takenAt: DateTime.fromMillisecondsSinceEpoch(row['taken_at'] as int),
-      );
+  static PrnLog fromRow(Map<String, Object?> row) {
+    final med = row['medication_id'];
+    final at = row['taken_at'];
+    // Skipping one would undercount the doses used for limit warnings.
+    if (med is! int || at is! int || at < -8640000000000000 || at > 8640000000000000) {
+      throw const FormatException('A damaged as-needed log could not be read.');
+    }
+    return PrnLog(
+      id: row['id'] as int?,
+      medicationId: med,
+      takenAt: DateTime.fromMillisecondsSinceEpoch(at),
+    );
+  }
 }
 
 /// Pure checks for an as-needed medication's optional safety limits, kept out of

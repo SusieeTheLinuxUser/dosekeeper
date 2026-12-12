@@ -466,6 +466,74 @@ void main() {
         isEmpty, reason: 'its future pending doses inside the window are gone');
   });
 
+  test('a rolled-back restore keeps the original alarms including a snooze', () async {
+    final med = await addMed();
+    final now = DateTime(2026, 11, 9, 9, 5);
+    final due = DateTime(2026, 11, 9, 9);
+    final id = (await db.ensureDose(med, due))!;
+    await db.setDoseFiredAt(id, due);
+    armed[id] = ms(now.add(const Duration(minutes: 5)));
+    await scheduler.sync(now: now);
+    final before = Map.of(armed);
+    expect(before.length, greaterThan(1));
+
+    final conn = await db.database;
+    await conn.execute("""
+      CREATE TRIGGER fail_restore BEFORE INSERT ON medications
+      BEGIN SELECT RAISE(ABORT, 'write failed'); END
+    """);
+    addTearDown(() => conn.execute('DROP TRIGGER fail_restore'));
+    final backup = Backup(
+      exportedAt: now,
+      medications: await db.medications(),
+      doses: const [],
+    );
+    await expectLater(scheduler.restore(backup, now: now), throwsA(isA<DatabaseException>()));
+    expect((await db.medications()).single.id, med);
+    expect(armed, before);
+  });
+
+  test('a refused restore cancellation is retried without blocking new alarms', () async {
+    final now = DateTime(2026, 11, 9, 8);
+    await addMed();
+    await scheduler.sync(now: now);
+    final old = armed.keys.toSet();
+    failCancelOnce = 1;
+    await scheduler.restore(Backup(
+      exportedAt: now,
+      medications: await db.medications(),
+      doses: const [],
+    ), now: now);
+    expect(scheduler.uncancelledOrphans, 1);
+    expect(armed.keys.where(old.contains), hasLength(1));
+    final fresh = armed.keys.toSet().difference(old);
+    expect(fresh, isNotEmpty);
+    await DoseScheduler().sync(now: now);
+    expect(armed.keys.toSet(), fresh);
+    expect(await db.restoredAlarmCancellations(), isEmpty);
+  });
+
+  test('failed reconciliation reports only this sync’s cancellation failures', () async {
+    final now = DateTime(2026, 11, 9, 8);
+    await addMed();
+    await scheduler.sync(now: now);
+    failCancelOnce = 1;
+    await scheduler.restore(Backup(
+      exportedAt: now,
+      medications: await db.medications(),
+      doses: const [],
+    ), now: now);
+    expect(scheduler.uncancelledOrphans, 1);
+
+    failReadPending = true; // Reconciliation throws after each restore retry.
+    failCancelOnce = 1;
+    await expectLater(scheduler.sync(now: now), throwsA(isA<PlatformException>()));
+    expect(scheduler.uncancelledOrphans, 1);
+    await expectLater(scheduler.sync(now: now), throwsA(isA<PlatformException>()));
+    expect(scheduler.uncancelledOrphans, 0);
+    expect(await db.restoredAlarmCancellations(), isEmpty);
+  });
+
   test('restore cancels old alarms, lands the backup, and arms the restored schedule',
       () async {
     await addMed(); // 09:00 daily

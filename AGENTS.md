@@ -19,6 +19,19 @@ feature. Do not trade it away for elegance or convenience.
 
 ## Current state (2026-11-04)
 
+2026-12-11 (`fix/astra-hunt-dec11`): Folder backups use `consistentSnapshot` for
+the actual file too, including as-needed logs and the raw dose count. Old files
+that omitted logs cannot recover those entries. Restore queues old pending ids in
+`restore_cancellations` inside the replacement transaction (created on first
+restore). Sync cancels them after commit and retries failures. A rollback keeps
+the old alarms and snoozes. Today warns about failed cancellations and checks
+the app-wide notification switch even before Android 13. The Android 12 fallback
+keeps snooze deadlines through the notification and alarm screen. Repeated fires
+before unlock preserve the first delivery time. Native tests run in CI only.
+Damaged as-needed logs block the file write and show an error. Today hides
+the affected as-needed medication so incomplete history cannot bypass a limit
+warning. No device testing for this change.
+
 2026-12-10 (alarm-path audit fixes, items 1-6 of a read-only audit; PR into `dev`,
 branch `fix/alarm-audit-dec10`): **Today warns when a restart's boot re-arm never ran**
 (`BootReceiver` saves `Settings.Global.BOOT_COUNT` in `dosekeeper_native` after

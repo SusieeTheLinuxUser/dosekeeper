@@ -65,6 +65,8 @@ class AlarmActivity : Activity() {
                             // When its alarm fired (0: unknown, never hidden), not when this
                             // screen opened: opening late must not stretch the missed grace.
                             putExtra(AlarmScheduler.EXTRA_TRIGGER_AT, dose.triggerAt)
+                            // Keep a late snooze active when the fallback hands it back to the service.
+                            putExtra(AlarmScheduler.EXTRA_SNOOZED_UNTIL, dose.snoozedUntil)
                         },
                     )
                 }

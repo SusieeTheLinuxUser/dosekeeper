@@ -58,8 +58,8 @@ class AlarmBridge {
   static Future<void> openAppDetails() =>
       _channel.invokeMethod('openAppDetails');
 
-  /// Without this, the alarm's full-screen lockscreen takeover silently never fires
-  /// (the OS drops the notification it rides on) even though the alarm still rings.
+  /// App-wide notifications are needed for the lockscreen and for the sound of
+  /// the Android 12 fallback alarm.
   static Future<bool> hasNotificationPermission() async =>
       await _channel.invokeMethod<bool>('hasNotificationPermission') ?? false;
 

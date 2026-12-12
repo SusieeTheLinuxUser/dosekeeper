@@ -61,6 +61,20 @@ class AlarmPathFixesTest {
         assertEquals(now - 1_000, ringing.single().triggerAt)
     }
 
+    @Test fun aSnoozeBeforeUnlockKeepsTheFirstUnacknowledgedFireTime() {
+        val first = System.currentTimeMillis() - 600_000
+        val prefs = DeviceStorage.prefs(context, BootReceiver.PREFS)
+        prefs.edit().putLong("fired_at_7", first).commit()
+        val intent = Intent(context, AlarmReceiver::class.java)
+            .putExtra(AlarmScheduler.EXTRA_DOSE_ID, 7L)
+            .putExtra(AlarmScheduler.EXTRA_TRIGGER_AT, first)
+            .putExtra(AlarmScheduler.EXTRA_SNOOZED_UNTIL, first + 600_000)
+
+        AlarmReceiver.recordFired(context, intent)
+
+        assertEquals(first, prefs.getLong("fired_at_7", 0L))
+    }
+
     @Test fun aNotificationTakenIsRecordedAndDisarmsTheDose() {
         val now = System.currentTimeMillis()
         assertTrue(AlarmScheduler.schedule(context, 7, now + 600_000, "Med", ""))
@@ -85,6 +99,15 @@ class AlarmPathFixesTest {
 
         assertTrue(FiredAlarmEvents.hasFired(context, 31L))
         assertFalse(FiredAlarmEvents.hasFired(context, 32L))
+    }
+
+    @Test @Config(sdk = [31])
+    fun appWideBlockingIsDetectedEvenBeforeRuntimeNotificationPermission() {
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        shadowOf(nm).setNotificationsEnabled(false)
+        assertFalse(AlarmService.notificationsEnabled(context))
+        shadowOf(nm).setNotificationsEnabled(true)
+        assertTrue(AlarmService.notificationsEnabled(context))
     }
 
     @Test fun anEnabledOrMissingAlarmChannelIsNotBlocked() {
