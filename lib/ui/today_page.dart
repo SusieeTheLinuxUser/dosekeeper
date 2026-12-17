@@ -201,6 +201,9 @@ class TodayPageState extends State<TodayPage> {
         ..hideCurrentSnackBar()
         ..showSnackBar(SnackBar(
           content: Text(message ?? (taking ? 'Marked as taken.' : 'Marked as skipped.')),
+          // An action snackbar persists by default and would hide every later message.
+          persist: false,
+          duration: const Duration(seconds: 6),
           action: marked
               ? SnackBarAction(label: 'Undo', onPressed: () => _undoMark(dose, status))
               : null,
@@ -333,6 +336,7 @@ class TodayPageState extends State<TodayPage> {
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(
       content: Text('Logged ${med.name} at ${DateFormat('HH:mm').format(at)}'),
       duration: const Duration(seconds: 4),
+      persist: false, // with an action it would persist and hide later messages
       action: SnackBarAction(
         label: 'Undo',
         onPressed: () => _undoPrnLog(logId!),

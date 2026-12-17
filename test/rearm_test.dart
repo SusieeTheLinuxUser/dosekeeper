@@ -240,6 +240,53 @@ void main() {
         isEmpty);
   });
 
+  test('a dose answered under its old time is not back-filled and rung again', () async {
+    // 23:00 taken, then the time edited to 23:30 at 00:15 (a jump east after
+    // taking it looks the same: the taken row is off the new wall clock). The
+    // 23:30 slot is the same dose under a new label: ringing it invites a double
+    // dose, and Today (today only) doesn't show yesterday's Taken.
+    final medId = await addMed(timesOfDay: [1380]); // 23:00
+    final taken = await db.ensureDose(medId, DateTime(2026, 11, 9, 23, 0));
+    await db.setDoseStatus(taken!, DoseStatus.taken, at: DateTime(2026, 11, 9, 23, 1));
+    await db.upsertMedication(Medication(
+        id: medId, name: 'Test med', timesOfDay: const [1410], daysOfWeek: Medication.everyDay));
+    await scheduler.sync(now: DateTime(2026, 11, 10, 0, 15));
+    expect(
+        await db.dosesBetween(DateTime(2026, 11, 9, 23, 30), DateTime(2026, 11, 9, 23, 31)),
+        isEmpty);
+    // Same day, same rule: taken at 09:00, edited to 09:15 at 09:30.
+    final med2 = await addMed(timesOfDay: [540]);
+    final t2 = await db.ensureDose(med2, DateTime(2026, 11, 10, 9, 0));
+    await db.setDoseStatus(t2!, DoseStatus.taken, at: DateTime(2026, 11, 10, 9, 0));
+    await db.upsertMedication(Medication(
+        id: med2, name: 'Test med', timesOfDay: const [555], daysOfWeek: Medication.everyDay));
+    armed.clear();
+    await scheduler.sync(now: DateTime(2026, 11, 10, 9, 30));
+    final slot = await db.dosesBetween(
+        DateTime(2026, 11, 10, 9, 15), DateTime(2026, 11, 10, 9, 16));
+    expect(slot, isEmpty);
+    expect(armed.values, isNot(contains(ms(DateTime(2026, 11, 10, 9, 30, 10)))));
+  });
+
+  test('undoing a Skip that stopped a snooze rings the dose again', () async {
+    // 09:00 rang and was snoozed; Skip on Today at 09:03 cancelled the snooze;
+    // Undo puts it back to pending. It already rang, so a plain sync leaves it
+    // alone: it would never ring again.
+    final medId = await addMed();
+    final id = await db.ensureDose(medId, DateTime(2026, 11, 9, 9, 0));
+    await db.setDoseFiredAt(id!, DateTime(2026, 11, 9, 9, 0, 1));
+    await scheduler.markSkipped(id);
+    final now = DateTime(2026, 11, 9, 9, 3);
+    expect(await scheduler.undoMark(id, DoseStatus.skipped), isTrue);
+    await scheduler.sync(now: now);
+    expect(armed[id], ms(now.add(const Duration(seconds: 10))));
+    expect(ringStarts[id], ms(DateTime(2026, 11, 9, 9, 0)));
+    // Once: the next sync leaves the rung dose alone again.
+    armed.clear();
+    await scheduler.sync(now: now.add(const Duration(minutes: 1)));
+    expect(armed.containsKey(id), isFalse);
+  });
+
   test('a restore during a snooze rings the restored dose again', () async {
     // 09:00 rang and was snoozed; the backup (made after the ring) has firedAt.
     // The restore cancels every old alarm, snooze included, and a backup carries

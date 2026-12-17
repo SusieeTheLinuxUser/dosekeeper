@@ -301,6 +301,17 @@ class DoseScheduler {
     // orphan, and its replacement is yesterday's 23:30 on the new clock, an hour ago.
     // Starting at today never created it, so that dose silently never rang. Older
     // yesterday slots would only appear as missed, so they are left alone.
+    //
+    // A medication with an answered dose that is off its current schedule, from the
+    // back-fill window, gets no back-filled slot: that row is the same dose under its
+    // old time (taken, then the time was edited or the zone jumped east), and a fresh
+    // pending slot would ring a dose already taken -- an invitation to a double dose.
+    final relabelled = {
+      for (final d in await _db.dosesBetween(now.subtract(const Duration(hours: 12)), now))
+        if (d.status == DoseStatus.taken || d.status == DoseStatus.skipped)
+          if (meds.where((m) => m.id == d.medicationId).firstOrNull case final m?)
+            if (!m.coversSlot(d.scheduledAt)) m.id,
+    };
     for (var dayOffset = -1; dayOffset <= horizon.inDays; dayOffset++) {
       final day = DateTime(now.year, now.month, now.day + dayOffset);
       for (final med in meds) {
@@ -313,6 +324,7 @@ class DoseScheduler {
           // Don't create doses for times that already passed before the med existed.
           if (at.isBefore(now.subtract(const Duration(hours: 12)))) continue;
           if (dayOffset < 0 && at.isBefore(now.subtract(Dose.missedAfter))) continue;
+          if (at.isBefore(now) && relabelled.contains(med.id)) continue;
           await _db.ensureDose(med.id!, at);
         }
       }
@@ -329,7 +341,9 @@ class DoseScheduler {
     // from the dose. A dose that fired but isn't stored yet is caught natively
     // (FiredAlarmEvents.hasFired in AlarmChannel).
     final late = (await _db.upcomingPendingDoses(now.subtract(Dose.missedAfter), now))
-        .where((d) => ringLateAgain || d.firedAt == null);
+        .where((d) => ringLateAgain || d.firedAt == null || _ringAgain.contains(d.id))
+        .toList();
+    _ringAgain.clear(); // once: an undone dose past the grace has nothing left to ring
     final upcoming = await _db.upcomingPendingDoses(now, now.add(horizon));
     var failed = 0;
     for (final dose in [...late, ...upcoming]) {
@@ -421,9 +435,17 @@ class DoseScheduler {
 
   /// Undoes a Taken/Skip tap made on Today ([from] is what it set). Back to pending
   /// only while nothing newer has answered the dose; the caller's refresh then re-arms
-  /// it through sync. False when the dose was answered since.
-  Future<bool> undoMark(int doseId, DoseStatus from) =>
-      _db.revertDoseToPending(doseId, from: from);
+  /// it through sync -- rung or not: the mark cancelled any snooze, and a dose inside
+  /// its grace must ring again (once), or it would never ring. False when the dose
+  /// was answered since.
+  Future<bool> undoMark(int doseId, DoseStatus from) async {
+    final undone = await _db.revertDoseToPending(doseId, from: from);
+    if (undone) _ringAgain.add(doseId);
+    return undone;
+  }
+
+  /// Late doses the next sync re-rings even though they already rang (see [undoMark]).
+  final _ringAgain = <int>{};
 
   /// Logs one dose of an as-needed medication at [at] (the exact time). Returns
   /// the new log row's id so the caller can offer undo. No alarm is involved:

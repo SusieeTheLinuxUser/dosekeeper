@@ -90,6 +90,8 @@ void main() {
     expect(find.text('Undo'), findsOneWidget,
         reason: 'a mark that turns an alarm off must be undoable');
     expect(armed, isNot(contains(doseId)));
+    expect(tester.widget<SnackBar>(find.byType(SnackBar)).persist, isFalse,
+        reason: 'an action snackbar persists by default and would hide later messages');
     // Let the mark's refresh land (the tile loses its buttons), and the snackbar
     // finish its entrance animation, before tapping its action.
     await pumpUntil(() => find.byTooltip('Skip').evaluate().isEmpty);
