@@ -86,6 +86,8 @@
                 <!-- Wall clock or zone changed: armed alarms now ring at the wrong time. -->
                 <action android:name="android.intent.action.TIMEZONE_CHANGED" />
                 <action android:name="android.intent.action.TIME_SET" />
+                <!-- Android 12: exact-alarm access granted again; its alarms were deleted. -->
+                <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
             </intent-filter>
         </receiver>
 

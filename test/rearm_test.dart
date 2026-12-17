@@ -218,6 +218,55 @@ void main() {
         reason: 'past the 2 h grace it is missed, not rung');
   });
 
+  test('a time-zone jump east across midnight still rings last night\'s dose', () async {
+    // 22:30 -> 00:30 after a jump east: the old 23:30 alarm is now off the wall
+    // clock and gets cancelled as an orphan. Its replacement is yesterday's 23:30 on
+    // the new clock, one hour ago. Simulated here as the state right after the
+    // orphan cleanup: no row for that slot. Materialising from today never created
+    // it, so the dose never rang.
+    await addMed(timesOfDay: [1410]); // 23:30
+    final now = DateTime(2026, 11, 10, 0, 30);
+    await scheduler.sync(now: now);
+    final last = (await db.dosesBetween(
+            DateTime(2026, 11, 9, 23, 30), DateTime(2026, 11, 9, 23, 31)))
+        .singleOrNull;
+    expect(last, isNotNull, reason: 'yesterday\'s 23:30 slot is still within the grace');
+    expect(armed[last!.id], ms(now.add(const Duration(seconds: 10))),
+        reason: 'it rings late instead of never');
+    expect(ringStarts[last.id], ms(DateTime(2026, 11, 9, 23, 30)));
+    // Yesterday's slots already past the grace are not back-filled as missed.
+    expect(
+        await db.dosesBetween(DateTime(2026, 11, 9), DateTime(2026, 11, 9, 23, 0)),
+        isEmpty);
+  });
+
+  test('a restore during a snooze rings the restored dose again', () async {
+    // 09:00 rang and was snoozed; the backup (made after the ring) has firedAt.
+    // The restore cancels every old alarm, snooze included, and a backup carries
+    // no snooze deadline: the dose must ring again, not wait silently to be missed.
+    final now = DateTime(2026, 11, 9, 9, 10);
+    final backup = Backup(
+      exportedAt: DateTime(2026, 11, 9, 9, 5),
+      medications: [
+        const Medication(id: 1, name: 'Test med', timesOfDay: [540],
+            daysOfWeek: Medication.everyDay),
+      ],
+      doses: [
+        Dose(medicationId: 1, scheduledAt: DateTime(2026, 11, 9, 9, 0),
+            firedAt: DateTime(2026, 11, 9, 9, 0, 1)),
+      ],
+    );
+    await scheduler.restore(backup, now: now);
+    final restored = (await db.dosesBetween(
+            DateTime(2026, 11, 9, 9, 0), DateTime(2026, 11, 9, 9, 1)))
+        .single;
+    expect(armed[restored.id], ms(now.add(const Duration(seconds: 10))));
+    // An ordinary sync afterwards still leaves a rung dose alone.
+    armed.clear();
+    await scheduler.sync(now: now.add(const Duration(minutes: 1)));
+    expect(armed.containsKey(restored.id), isFalse);
+  });
+
   test('a queued TAKEN action marks the dose and keeps it unarmed', () async {
     final medId = await addMed();
     final now = DateTime(2026, 11, 9, 8, 0);

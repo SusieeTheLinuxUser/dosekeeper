@@ -222,6 +222,38 @@ class AlarmRegistryTest {
         assertFalse(deviceRegistry().contains("3"))
     }
 
+    @Test fun exactAlarmAccessGrantedAgainRearmsTheDeletedAlarms() {
+        // Android 12: revoking "Alarms & reminders" deletes the app's exact alarms;
+        // granting it again sends this broadcast, and nothing re-armed them before.
+        val now = System.currentTimeMillis()
+        AlarmScheduler.schedule(context, 1, now + 60_000, "Future", "")
+        reboot() // the revoke's deletion looks the same: alarms gone, registry kept
+
+        BootReceiver().onReceive(
+            context,
+            android.content.Intent(AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED),
+        )
+
+        assertTrue(armed().contains(now + 60_000))
+        // Not a boot: the "boot re-arm never ran" baseline is left alone.
+        assertFalse(DeviceStorage.prefs(context, BootReceiver.PREFS).contains(BootReceiver.KEY_BOOT_COUNT))
+    }
+
+    @Test fun aGoogleRestoreArmsTheDailySyncEvenWithNothingToRearm() {
+        // A restored registry older than the grace re-arms nothing; without the daily
+        // net no sync would ever run until the app was opened.
+        val agent = GoogleBackupAgent()
+        android.content.ContextWrapper::class.java
+            .getDeclaredMethod("attachBaseContext", Context::class.java)
+            .apply { isAccessible = true }
+            .invoke(agent, context)
+        val before = System.currentTimeMillis()
+
+        agent.onRestoreFinished()
+
+        assertTrue(armed().any { it >= before + 24 * 60 * 60 * 1000L })
+    }
+
     @Test fun rearmAfterRebootRearmsASnoozeAtItsDeadlineNotAtTheRingStart() {
         val now = System.currentTimeMillis()
         val ringStart = now - 60_000 // the dose came due a minute ago

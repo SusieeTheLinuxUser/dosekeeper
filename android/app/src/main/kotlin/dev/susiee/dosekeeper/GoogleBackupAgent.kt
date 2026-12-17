@@ -24,6 +24,10 @@ class GoogleBackupAgent : BackupAgent() {
      */
     override fun onRestoreFinished() {
         runCatching { AlarmScheduler.rearmAll(this) }
+        // A backup older than the registry's entries (or one taken with nothing armed)
+        // re-arms nothing above, and with no dose alarm to fire, no sync would ever run
+        // until the app is opened. The daily net syncs within a day, which arms them all.
+        runCatching { BackgroundSync.armSafetyNet(this) }
         // The boot count is this phone's, not the backed-up one's: a restored higher count
         // would hide the "boot re-arm never ran" warning until this phone passed it. Saved,
         // not removed: with no baseline, a reboot before the first app open would be taken

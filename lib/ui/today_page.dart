@@ -171,10 +171,12 @@ class TodayPageState extends State<TodayPage> {
     if (dose.id == null) return;
     final taking = status == DoseStatus.taken;
     String? message;
+    var marked = false;
     try {
       taking
           ? await widget.scheduler.markTaken(dose.id!)
           : await widget.scheduler.markSkipped(dose.id!);
+      marked = true;
       // The order decides what the user must be told: if only this fails, the
       // mark above has landed, so the dose IS taken/skipped -- only its alarm
       // is in doubt.
@@ -192,11 +194,39 @@ class TodayPageState extends State<TodayPage> {
       debugPrint('Marking the dose failed: $e\n$st');
       message = "Couldn't mark the dose. Try again.";
     }
+    if (mounted && (message != null || marked)) {
+      // Skip sits right next to Taken, and both turn the dose's alarm off: a mis-tap
+      // must be undoable, or an upcoming dose would silently never ring.
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(
+          content: Text(message ?? (taking ? 'Marked as taken.' : 'Marked as skipped.')),
+          action: marked
+              ? SnackBarAction(label: 'Undo', onPressed: () => _undoMark(dose, status))
+              : null,
+        ));
+    }
+    await refresh(); // the tile shows the state that is actually stored
+  }
+
+  /// Puts a dose marked on this screen back to pending; the refresh's sync re-arms
+  /// its alarm if it is still upcoming. Says so when nothing was undone: an answer
+  /// that landed since (the alarm screen, a second tap) is newer and stays.
+  Future<void> _undoMark(Dose dose, DoseStatus from) async {
+    String? message;
+    try {
+      if (!await widget.scheduler.undoMark(dose.id!, from)) {
+        message = 'The dose was answered again since, so that answer stays.';
+      }
+    } catch (e, st) {
+      debugPrint('Undoing the mark failed: $e\n$st');
+      message = "Couldn't undo. Try again.";
+    }
     if (mounted && message != null) {
       ScaffoldMessenger.of(context)
           .showSnackBar(SnackBar(content: Text(message)));
     }
-    await refresh(); // the tile shows the state that is actually stored
+    await refresh();
   }
 
   /// Logs one dose of an as-needed medication now. If one of its optional limits
