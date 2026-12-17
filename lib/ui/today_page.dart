@@ -171,10 +171,12 @@ class TodayPageState extends State<TodayPage> {
     if (dose.id == null) return;
     final taking = status == DoseStatus.taken;
     String? message;
+    var marked = false;
     try {
       taking
           ? await widget.scheduler.markTaken(dose.id!)
           : await widget.scheduler.markSkipped(dose.id!);
+      marked = true;
       // The order decides what the user must be told: if only this fails, the
       // mark above has landed, so the dose IS taken/skipped -- only its alarm
       // is in doubt.
@@ -192,11 +194,50 @@ class TodayPageState extends State<TodayPage> {
       debugPrint('Marking the dose failed: $e\n$st');
       message = "Couldn't mark the dose. Try again.";
     }
-    if (mounted && message != null) {
+    if (mounted && (message != null || marked)) {
+      // Skip sits right next to Taken, and both turn the dose's alarm off: a mis-tap
+      // must be undoable, or an upcoming dose would silently never ring.
       ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(message)));
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(
+          content: Text(message ?? (taking ? 'Marked as taken.' : 'Marked as skipped.')),
+          // An action snackbar persists by default and would hide every later message.
+          persist: false,
+          duration: const Duration(seconds: 6),
+          action: marked
+              ? SnackBarAction(label: 'Undo', onPressed: () => _undoMark(dose, status))
+              : null,
+        ));
     }
     await refresh(); // the tile shows the state that is actually stored
+  }
+
+  /// Puts a dose marked on this screen back to pending; the refresh's sync re-arms
+  /// its alarm if it is still upcoming. Says so when nothing was undone: an answer
+  /// that landed since (the alarm screen, a second tap) is newer and stays.
+  Future<void> _undoMark(Dose dose, DoseStatus from) async {
+    String? message;
+    var failed = false;
+    try {
+      if (!await widget.scheduler.undoMark(dose.id!, from)) {
+        message = 'The dose was answered again since, so that answer stays.';
+      }
+    } catch (e, st) {
+      debugPrint('Undoing the mark failed: $e\n$st');
+      message = "Couldn't undo.";
+      failed = true; // the tile shows no buttons for an answered dose: retry here
+    }
+    if (mounted && message != null) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(message),
+        persist: false,
+        duration: const Duration(seconds: 6),
+        action: failed
+            ? SnackBarAction(label: 'Retry', onPressed: () => _undoMark(dose, from))
+            : null,
+      ));
+    }
+    await refresh();
   }
 
   /// Logs one dose of an as-needed medication now. If one of its optional limits
@@ -303,6 +344,7 @@ class TodayPageState extends State<TodayPage> {
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(
       content: Text('Logged ${med.name} at ${DateFormat('HH:mm').format(at)}'),
       duration: const Duration(seconds: 4),
+      persist: false, // with an action it would persist and hide later messages
       action: SnackBarAction(
         label: 'Undo',
         onPressed: () => _undoPrnLog(logId!),

@@ -87,6 +87,20 @@ void main() {
         DateTime(2026, 11, 29));
   });
 
+  test('a damaged or out-of-range time column reads as no dose, not a crash', () {
+    // DateTime.fromMillisecondsSinceEpoch throws outside +-8.64e15, and a text
+    // value threw on the cast: either way every query (load, sync, backup) died
+    // before the damaged-row guard could skip the row and refuse the backup.
+    Map<String, Object?> dose(Map<String, Object?> extra) =>
+        {'id': 1, 'medication_id': 1, 'scheduled_at': 0, ...extra};
+    expect(Dose.fromRow(dose({'scheduled_at': 9999999999999999})), isNull);
+    expect(Dose.fromRow(dose({'actioned_at': 'soon'})), isNull);
+    expect(Dose.fromRow(dose({'fired_at': -9999999999999999})), isNull);
+    expect(Dose.fromRow(dose({'fired_at': 5}))?.firedAt?.millisecondsSinceEpoch, 5);
+    // abs() of the minimum 64-bit int is itself: an explicit range, not abs().
+    expect(Dose.fromRow(dose({'scheduled_at': -9223372036854775808})), isNull);
+  });
+
   test('a very long name with emoji and newlines round-trips', () {
     const name =
         'A very long medication name indeed, with 💊 emoji and\nnewlines\nin it';

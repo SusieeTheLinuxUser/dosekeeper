@@ -42,6 +42,32 @@ class AlarmActivityTest {
         assertEquals(0, shadowOf(context.getSystemService(AlarmManager::class.java)).scheduledAlarms.size)
     }
 
+    @Test fun takenClearsThatDosesOwnMissedNotificationOnly() {
+        val context = RuntimeEnvironment.getApplication()
+        DeviceStorage.migrated.clear()
+        lockScreen(context)
+        val now = System.currentTimeMillis()
+        val notifications = shadowOf(context.getSystemService(android.app.NotificationManager::class.java))
+        fun missedShown() = notifications.allNotifications.any { it.channelId == "outstanding_doses" }
+        // A snooze carried dose 7 past its grace: sync posted its single-dose missed
+        // notification, with Taken/Skip. Its Skip must not stay tappable after Taken here.
+        OutstandingNotifier.show(context, "1 dose missed", "Med", now, doseId = 7)
+        assertTrue(missedShown())
+        val intent = Intent(context, AlarmActivity::class.java)
+            .putExtras(AlarmService.dosesBundle(listOf(AlarmService.Due(7, "Med", "", now))))
+        Robolectric.buildActivity(AlarmActivity::class.java, intent).setup().get()
+            .findViewById<Button>(R.id.alarm_taken).performClick()
+        assertFalse(missedShown())
+
+        // Another dose's notification stays: Taken on dose 8 says nothing about dose 7.
+        OutstandingNotifier.show(context, "1 dose missed", "Med", now, doseId = 7)
+        val other = Intent(context, AlarmActivity::class.java)
+            .putExtras(AlarmService.dosesBundle(listOf(AlarmService.Due(8, "Other", "", now))))
+        Robolectric.buildActivity(AlarmActivity::class.java, other).setup().get()
+            .findViewById<Button>(R.id.alarm_taken).performClick()
+        assertTrue(missedShown())
+    }
+
     @Test fun aScreenRebuiltAfterItsOwnAnswerClosesInsteadOfReofferingTheDose() {
         val context = RuntimeEnvironment.getApplication()
         DeviceStorage.migrated.clear()

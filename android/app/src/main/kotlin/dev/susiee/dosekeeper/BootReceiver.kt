@@ -1,5 +1,6 @@
 package dev.susiee.dosekeeper
 
+import android.app.AlarmManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -34,6 +35,13 @@ class BootReceiver : BroadcastReceiver() {
             Intent.ACTION_TIME_CHANGED,
             BackgroundSync.ACTION_DAILY_SYNC,
             -> Unit // alarms are still armed; only Dart's picture needs refreshing
+
+            // Android 12: revoking "Alarms & reminders" deletes the app's exact alarms, and
+            // granting it again (in Settings, with the app closed) told nobody: they stayed
+            // gone until some later sync. Re-arm them as exact from the registry now. Not a
+            // boot, so the boot count stays: its warning is about auto-launch.
+            AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED,
+            -> AlarmScheduler.rearmAll(context)
 
             Intent.ACTION_BOOT_COMPLETED,
             Intent.ACTION_LOCKED_BOOT_COMPLETED,

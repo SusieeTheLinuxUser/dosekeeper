@@ -19,6 +19,36 @@ feature. Do not trade it away for elegance or convenience.
 
 ## Current state (2026-11-04)
 
+2026-12-17 (`fix/deep-hunt-dec17`, deep hunt of alarms, dose log and saved data; each
+finding checked in the code first): **Today's Taken/Skip can be undone** (snackbar Undo,
+`DoseScheduler.undoMark` -> `revertDoseToPending`, conditional on the status it set, so a
+newer answer is never overwritten; the refresh's sync re-arms the dose) -- Skip sits next
+to Taken and both turn the alarm off, so a mis-tap silenced an upcoming dose for good.
+**Materialising starts from yesterday** for slots still inside the 2 h grace: a time-zone
+jump east across midnight (22:30 -> 00:30) orphans last night's 23:30 alarm, and its
+replacement slot (yesterday 23:30 on the new clock) was never created, so it never rang.
+**A restore re-rings restored pending doses inside the grace even if they already rang**
+(`sync(ringLateAgain: true)`): the restore cancels every old alarm and a backup has no
+snooze deadline, so a dose snoozed at restore time went silent. **Android 12: granting
+"Alarms & reminders" again re-arms from the registry** (`BootReceiver` takes
+`SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED`; the boot count is left alone). **A Google
+restore arms the daily safety net**, so an old backup whose registry entries all expired
+still gets a sync within a day without the app being opened. **Taken on the alarm screen
+clears that dose's own single-dose missed notification** (`clearIfOnlyFor`), so its Skip
+can't overwrite the answer. `Dose.fromRow` also returns null (a damaged row, skipped
+and refused by backups) for a non-int or out-of-range `scheduled_at`/`actioned_at`/
+`fired_at`, which used to throw out of every query. OpenBot + CodeRabbit rounds: **a
+Taken/Skipped dose off its medication's current schedule (scheduled within 12 h either
+side of now: it may have been taken early) withholds the one back-filled past slot nearest
+to it** (that row is the same dose under its old time -- taken, then the time edited or the
+zone jumped east -- and a fresh past slot would ring it again: double-dose risk; a time
+added in the same edit is still created and rings); **Undo and restore re-ring once** a
+late dose that already rang (`_ringAgain`, filled by `undoMark` and `restore`, an id kept
+until its arm succeeds, so a refused one rings on Today's Retry); a failed Undo offers
+Retry; the Undo snackbars set `persist: false` (Flutter 3.47 keeps an action snackbar
+until dismissed, hiding later messages). Unit/Robolectric tests for each;
+not on a device.
+
 2026-12-11 (`fix/astra-hunt-dec11`): Folder backups use `consistentSnapshot` for
 the actual file too, including as-needed logs and the raw dose count. Old files
 that omitted logs cannot recover those entries. Restore queues old pending ids in

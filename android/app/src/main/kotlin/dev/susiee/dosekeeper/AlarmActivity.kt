@@ -233,7 +233,13 @@ class AlarmActivity : Activity() {
 
         // A snooze already armed would ring the taken dose again: Snooze saved, then the
         // app died before this screen closed, and Android rebuilt it from its first intent.
-        if (action == PendingAction.TAKEN) doses.forEach { AlarmScheduler.disarm(this, it.id) }
+        if (action == PendingAction.TAKEN) {
+            doses.forEach { AlarmScheduler.disarm(this, it.id) }
+            // A snoozed dose can outlive its 2 h grace and get its own missed-dose
+            // notification. Left up after this Taken, its Skip button would overwrite the
+            // answer (the later record wins). The next sync re-posts anything still missed.
+            OutstandingNotifier.clearIfOnlyFor(this, doses.map { it.id })
+        }
         AlarmService.stop(this, doses.map { it.id }.toLongArray())
         finish()
     }

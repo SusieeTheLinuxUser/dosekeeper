@@ -295,7 +295,29 @@ class DoseScheduler {
   }
 
   Future<void> _materialiseDoses(List<Medication> meds, DateTime now) async {
-    for (var dayOffset = 0; dayOffset <= horizon.inDays; dayOffset++) {
+    // From yesterday, for slots still inside the 2 h missed grace: a time-zone jump
+    // east across midnight (22:30 -> 00:30) turns last night's 23:30 alarm into an
+    // orphan, and its replacement is yesterday's 23:30 on the new clock, an hour ago.
+    // Starting at today never created it, so that dose silently never rang. Older
+    // yesterday slots would only appear as missed, so they are left alone.
+    //
+    // An answered (Taken/Skipped) dose off its medication's current schedule is the
+    // same dose under its old time: taken, then the time edited or the zone jumped
+    // east -- possibly taken early, so its row may still be ahead of now. A fresh
+    // past slot for it would ring a dose already taken (a double dose), so each such
+    // answer withholds the one back-filled past slot nearest to it. Any other past
+    // slot (a time added in the same edit) is still created and rings in its grace.
+    const backFill = Duration(hours: 12);
+    final moved = <int, List<DateTime>>{};
+    for (final d in await _db.dosesBetween(now.subtract(backFill), now.add(backFill))) {
+      if (d.status != DoseStatus.taken && d.status != DoseStatus.skipped) continue;
+      final med = meds.where((m) => m.id == d.medicationId).firstOrNull;
+      if (med != null && !med.coversSlot(d.scheduledAt)) {
+        (moved[d.medicationId] ??= []).add(d.scheduledAt);
+      }
+    }
+    final pastSlots = <int, List<DateTime>>{}; // of medications in [moved]
+    for (var dayOffset = -1; dayOffset <= horizon.inDays; dayOffset++) {
       final day = DateTime(now.year, now.month, now.day + dayOffset);
       for (final med in meds) {
         // An as-needed medication is never materialised as scheduled doses: it
@@ -306,8 +328,23 @@ class DoseScheduler {
           final at = slot(day, minutes);
           // Don't create doses for times that already passed before the med existed.
           if (at.isBefore(now.subtract(const Duration(hours: 12)))) continue;
+          if (dayOffset < 0 && at.isBefore(now.subtract(Dose.missedAfter))) continue;
+          if (at.isBefore(now) && moved.containsKey(med.id)) {
+            (pastSlots[med.id!] ??= []).add(at);
+            continue;
+          }
           await _db.ensureDose(med.id!, at);
         }
+      }
+    }
+    for (final MapEntry(key: medId, value: slots) in pastSlots.entries) {
+      for (final old in moved[medId]!) {
+        if (slots.isEmpty) break;
+        slots.remove(slots.reduce((a, b) =>
+            a.difference(old).abs() <= b.difference(old).abs() ? a : b));
+      }
+      for (final at in slots) {
+        await _db.ensureDose(medId, at);
       }
     }
   }
@@ -321,7 +358,7 @@ class DoseScheduler {
     // from the dose. A dose that fired but isn't stored yet is caught natively
     // (FiredAlarmEvents.hasFired in AlarmChannel).
     final late = (await _db.upcomingPendingDoses(now.subtract(Dose.missedAfter), now))
-        .where((d) => d.firedAt == null);
+        .where((d) => d.firedAt == null || _ringAgain.contains(d.id));
     final upcoming = await _db.upcomingPendingDoses(now, now.add(horizon));
     var failed = 0;
     for (final dose in [...late, ...upcoming]) {
@@ -343,7 +380,11 @@ class DoseScheduler {
           medName: med.name,
           dosage: med.dosage,
         );
-        if (!armed) failed++;
+        if (armed) {
+          _ringAgain.remove(dose.id); // once; a refused one stays for the Retry
+        } else {
+          failed++;
+        }
       } on PlatformException catch (e) {
         debugPrint('Arming dose ${dose.id} failed: $e');
         failed++;
@@ -393,10 +434,20 @@ class DoseScheduler {
   /// Order matters. First, land anything the native side recorded against the
   /// *current* dose ids (alarm-screen taps, fired times) -- after the swap those ids
   /// mean nothing. Only after the swap commits may sync cancel the old alarms.
+  ///
+  /// A restore cancels every old alarm, snoozes and rings included, and a backup has
+  /// no snooze deadlines. So a restored dose still pending inside its 2 h grace rings
+  /// again (10 s later) even if it already rang: a dose snoozed at restore time would
+  /// otherwise never ring again.
   Future<void> restore(Backup backup, {DateTime? now}) async {
     await applyPendingAlarmActions();
     await _applyFiredAlarmEvents();
     await _db.replaceAll(backup.medications, backup.doses, backup.prnLogs);
+    final at = now ?? DateTime.now();
+    _ringAgain.addAll([
+      for (final d in await _db.upcomingPendingDoses(at.subtract(Dose.missedAfter), at))
+        if (d.id != null) d.id!,
+    ]);
     await sync(now: now);
   }
 
@@ -405,6 +456,21 @@ class DoseScheduler {
 
   Future<void> markSkipped(int doseId) =>
       _db.setDoseStatus(doseId, DoseStatus.skipped);
+
+  /// Undoes a Taken/Skip tap made on Today ([from] is what it set). Back to pending
+  /// only while nothing newer has answered the dose; the caller's refresh then re-arms
+  /// it through sync -- rung or not: the mark cancelled any snooze, and a dose inside
+  /// its grace must ring again (once), or it would never ring. False when the dose
+  /// was answered since.
+  Future<bool> undoMark(int doseId, DoseStatus from) async {
+    final undone = await _db.revertDoseToPending(doseId, from: from);
+    if (undone) _ringAgain.add(doseId);
+    return undone;
+  }
+
+  /// Late doses the next sync re-rings even though they already rang ([undoMark],
+  /// [restore]), kept until an arm succeeds. An id past its grace is just ignored.
+  final _ringAgain = <int>{};
 
   /// Logs one dose of an as-needed medication at [at] (the exact time). Returns
   /// the new log row's id so the caller can offer undo. No alarm is involved:

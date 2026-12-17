@@ -229,6 +229,20 @@ class DoseDatabase {
     );
   }
 
+  /// Undo of a Taken/Skip tap: back to pending, but only while the dose still holds
+  /// [from] -- an answer that landed since (the alarm screen, a second tap) is newer
+  /// and must not be overwritten. False when nothing was reverted.
+  Future<bool> revertDoseToPending(int doseId, {required DoseStatus from}) async {
+    final db = await database;
+    return await db.update(
+          'doses',
+          {'status': DoseStatus.pending.name, 'actioned_at': null},
+          where: 'id = ? AND status = ?',
+          whereArgs: [doseId, from.name],
+        ) >
+        0;
+  }
+
   /// Records when a dose's alarm actually fired. Only sets it the first time -- a
   /// snoozed dose re-fires under the same dose ID, and the first ring is the one that
   /// matters for "did it fire on time".

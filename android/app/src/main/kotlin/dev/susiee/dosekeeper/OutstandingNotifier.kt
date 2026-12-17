@@ -132,6 +132,14 @@ object OutstandingNotifier {
             .cancel(NOTIFICATION_ID)
     }
 
+    /** Clears it only when it is the single-dose notification for one of [doseIds]. */
+    fun clearIfOnlyFor(context: Context, doseIds: Collection<Long>) {
+        val prefs = DeviceStorage.prefs(context, BootReceiver.PREFS)
+        if (prefs.contains(KEY_LAST_DOSE_ID) && prefs.getLong(KEY_LAST_DOSE_ID, -1L) in doseIds) {
+            clear(context)
+        }
+    }
+
     /**
      * Re-posts the last notification with a "couldn't save" note, after an answer failed
      * to commit: the user must see the answer did not land. Taken/Skip buttons are kept
