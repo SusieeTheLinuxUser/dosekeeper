@@ -97,6 +97,8 @@ void main() {
     expect(Dose.fromRow(dose({'actioned_at': 'soon'})), isNull);
     expect(Dose.fromRow(dose({'fired_at': -9999999999999999})), isNull);
     expect(Dose.fromRow(dose({'fired_at': 5}))?.firedAt?.millisecondsSinceEpoch, 5);
+    // abs() of the minimum 64-bit int is itself: an explicit range, not abs().
+    expect(Dose.fromRow(dose({'scheduled_at': -9223372036854775808})), isNull);
   });
 
   test('a very long name with emoji and newlines round-trips', () {

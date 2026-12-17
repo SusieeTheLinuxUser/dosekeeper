@@ -26,6 +26,7 @@ void main() {
   var failCancel = false; // every cancelDose throws, as a refused platform call
   var failCancelOnce = 0; // 1 = only the next cancelDose throws
   var failSchedule = false; // every scheduleDose throws, as a channel-level failure
+  var refuseSchedule = false; // every scheduleDose is refused (Android's alarm limit)
   var failReadPending = false; // readPendingActions throws, as a failing step before arming
   var notificationCalls = 0; // update/clearOutstandingNotification calls
 
@@ -46,6 +47,7 @@ void main() {
           case 'scheduleDose':
             scheduleCalls++;
             if (failSchedule) throw PlatformException(code: 'schedule_failed');
+            if (refuseSchedule) return false;
             armed[args['doseId'] as int] = (args['triggerAt'] as num).toInt();
             ringStarts[args['doseId'] as int] = (args['ringStart'] as num).toInt();
             return true;
@@ -103,6 +105,7 @@ void main() {
     firedAtWhenAck = {};
     failCancel = false;
     failSchedule = false;
+    refuseSchedule = false;
     failReadPending = false;
     notificationCalls = 0;
     // DoseDatabase is a singleton; isolate tests by clearing its rows instead
@@ -266,6 +269,52 @@ void main() {
         DateTime(2026, 11, 10, 9, 15), DateTime(2026, 11, 10, 9, 16));
     expect(slot, isEmpty);
     expect(armed.values, isNot(contains(ms(DateTime(2026, 11, 10, 9, 30, 10)))));
+  });
+
+  test('a dose taken early, then moved by a zone jump east, is not rung again', () async {
+    // 23:30 taken early at 22:30, then the zone jumps +2 h: the taken row now sits
+    // at 01:30 on the new clock -- still ahead of now (00:45) -- and yesterday's
+    // 23:30 on the new clock is the same dose under a new label.
+    final medId = await addMed(timesOfDay: [1410]); // 23:30
+    final taken = await db.ensureDose(medId, DateTime(2026, 11, 10, 1, 30));
+    await db.setDoseStatus(taken!, DoseStatus.taken, at: DateTime(2026, 11, 10, 0, 30));
+    await scheduler.sync(now: DateTime(2026, 11, 10, 0, 45));
+    expect(
+        await db.dosesBetween(DateTime(2026, 11, 9, 23, 30), DateTime(2026, 11, 9, 23, 31)),
+        isEmpty);
+  });
+
+  test('a time added in the same edit that moved an answered dose still rings', () async {
+    // 08:00 taken; at 10:00 the 08:00 time becomes 08:15 and 09:30 is added. 08:15
+    // is the taken dose under a new label; 09:30 is a new dose inside its grace.
+    final medId = await addMed(timesOfDay: [480]);
+    final taken = await db.ensureDose(medId, DateTime(2026, 11, 10, 8, 0));
+    await db.setDoseStatus(taken!, DoseStatus.taken, at: DateTime(2026, 11, 10, 8, 0));
+    await db.upsertMedication(Medication(
+        id: medId, name: 'Test med', timesOfDay: const [495, 570], daysOfWeek: Medication.everyDay));
+    final now = DateTime(2026, 11, 10, 10, 0);
+    await scheduler.sync(now: now);
+    expect(await db.dosesBetween(DateTime(2026, 11, 10, 8, 15), DateTime(2026, 11, 10, 8, 16)),
+        isEmpty);
+    final added =
+        await db.dosesBetween(DateTime(2026, 11, 10, 9, 30), DateTime(2026, 11, 10, 9, 31));
+    expect(added, hasLength(1));
+    expect(armed[added.single.id], ms(now.add(const Duration(seconds: 10))));
+  });
+
+  test('an undone dose whose re-ring was refused rings on the next sync', () async {
+    // The Today banner's Retry is a plain sync: it must still re-ring the dose.
+    final medId = await addMed();
+    final id = await db.ensureDose(medId, DateTime(2026, 11, 9, 9, 0));
+    await db.setDoseFiredAt(id!, DateTime(2026, 11, 9, 9, 0, 1));
+    await scheduler.markSkipped(id);
+    expect(await scheduler.undoMark(id, DoseStatus.skipped), isTrue);
+    refuseSchedule = true;
+    await scheduler.sync(now: DateTime(2026, 11, 9, 9, 3));
+    refuseSchedule = false;
+    final now = DateTime(2026, 11, 9, 9, 4);
+    await scheduler.sync(now: now);
+    expect(armed[id], ms(now.add(const Duration(seconds: 10))));
   });
 
   test('undoing a Skip that stopped a snooze rings the dose again', () async {

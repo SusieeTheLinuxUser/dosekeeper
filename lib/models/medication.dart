@@ -216,7 +216,7 @@ class Dose {
   /// The same holds for a time column that isn't an int, or is outside what DateTime
   /// can hold: both used to throw out of every query instead of skipping the row.
   static Dose? fromRow(Map<String, Object?> row) {
-    bool valid(Object? ms) => ms is int && ms.abs() <= _maxEpochMs;
+    bool valid(Object? ms) => ms is int && ms >= -_maxEpochMs && ms <= _maxEpochMs;
     final medicationId = row['medication_id'];
     final scheduledAt = row['scheduled_at'];
     final actionedAt = row['actioned_at'];

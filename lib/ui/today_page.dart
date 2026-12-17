@@ -217,17 +217,25 @@ class TodayPageState extends State<TodayPage> {
   /// that landed since (the alarm screen, a second tap) is newer and stays.
   Future<void> _undoMark(Dose dose, DoseStatus from) async {
     String? message;
+    var failed = false;
     try {
       if (!await widget.scheduler.undoMark(dose.id!, from)) {
         message = 'The dose was answered again since, so that answer stays.';
       }
     } catch (e, st) {
       debugPrint('Undoing the mark failed: $e\n$st');
-      message = "Couldn't undo. Try again.";
+      message = "Couldn't undo.";
+      failed = true; // the tile shows no buttons for an answered dose: retry here
     }
     if (mounted && message != null) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(message)));
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(message),
+        persist: false,
+        duration: const Duration(seconds: 6),
+        action: failed
+            ? SnackBarAction(label: 'Retry', onPressed: () => _undoMark(dose, from))
+            : null,
+      ));
     }
     await refresh();
   }
