@@ -35,7 +35,10 @@ snooze deadline, so a dose snoozed at restore time went silent. **Android 12: gr
 restore arms the daily safety net**, so an old backup whose registry entries all expired
 still gets a sync within a day without the app being opened. **Taken on the alarm screen
 clears that dose's own single-dose missed notification** (`clearIfOnlyFor`), so its Skip
-can't overwrite the answer. Unit/Robolectric tests for each; not on a device.
+can't overwrite the answer. `Dose.fromRow` also returns null (a damaged row, skipped
+and refused by backups) for a non-int or out-of-range `scheduled_at`/`actioned_at`/
+`fired_at`, which used to throw out of every query. Unit/Robolectric tests for each;
+not on a device.
 
 2026-12-11 (`fix/astra-hunt-dec11`): Folder backups use `consistentSnapshot` for
 the actual file too, including as-needed logs and the raw dose count. Old files

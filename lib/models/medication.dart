@@ -213,26 +213,38 @@ class Dose {
   /// medication_id and scheduled_at NOT NULL, but a hand-corrupted row can hold
   /// null there, and one such row must not throw out of every query (load, sync,
   /// backup) -- callers skip it, the way Medication.fromRow tolerates a null name.
+  /// The same holds for a time column that isn't an int, or is outside what DateTime
+  /// can hold: both used to throw out of every query instead of skipping the row.
   static Dose? fromRow(Map<String, Object?> row) {
+    bool valid(Object? ms) => ms is int && ms.abs() <= _maxEpochMs;
     final medicationId = row['medication_id'];
     final scheduledAt = row['scheduled_at'];
-    if (medicationId is! int || scheduledAt is! int) return null;
+    final actionedAt = row['actioned_at'];
+    final firedAt = row['fired_at'];
+    if (medicationId is! int ||
+        !valid(scheduledAt) ||
+        (actionedAt != null && !valid(actionedAt)) ||
+        (firedAt != null && !valid(firedAt))) {
+      return null;
+    }
     return Dose(
       id: row['id'] as int?,
       medicationId: medicationId,
-      scheduledAt: DateTime.fromMillisecondsSinceEpoch(scheduledAt),
+      scheduledAt: DateTime.fromMillisecondsSinceEpoch(scheduledAt as int),
       status: DoseStatus.values.firstWhere(
         (s) => s.name == row['status'],
         orElse: () => DoseStatus.pending,
       ),
-      actionedAt: row['actioned_at'] == null
+      actionedAt: actionedAt == null
           ? null
-          : DateTime.fromMillisecondsSinceEpoch(row['actioned_at'] as int),
-      firedAt: row['fired_at'] == null
-          ? null
-          : DateTime.fromMillisecondsSinceEpoch(row['fired_at'] as int),
+          : DateTime.fromMillisecondsSinceEpoch(actionedAt as int),
+      firedAt:
+          firedAt == null ? null : DateTime.fromMillisecondsSinceEpoch(firedAt as int),
     );
   }
+
+  /// DateTime's range limit, in milliseconds either side of the epoch.
+  static const _maxEpochMs = 8640000000000000;
 }
 
 /// One hand-logged dose of an as-needed (PRN) medication, at the exact time it
