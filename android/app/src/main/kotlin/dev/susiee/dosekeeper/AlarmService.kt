@@ -476,12 +476,12 @@ class AlarmService : Service() {
         internal fun isRinging(doseId: Long) = doseId in ringing
 
         /** The dose was dealt with elsewhere (Today, missed-dose notification): stop it ringing everywhere. */
-        fun cancelFallback(context: Context, doseId: Long) {
+        fun cancelFallback(context: Context, doseId: Long): Boolean {
             // Marked taken on Today while the service rings for it: without this it kept ringing.
             // The in-memory list, not the store: a store entry left by a killed ring doesn't
             // mean the service runs, and starting it from a background sync throws.
             val wasRinging = doseId in ringing
-            RingingDoseStore(context).remove(longArrayOf(doseId))
+            val removed = RingingDoseStore(context).removeDurable(longArrayOf(doseId)).second
             if (wasRinging) {
                 context.startService(Intent(context, AlarmService::class.java).apply {
                     action = ACTION_STOP
@@ -490,7 +490,7 @@ class AlarmService : Service() {
             }
             dropFallback(context, longArrayOf(doseId))
             // And off an alarm screen that's still open for it, or Snooze there rings it again.
-            AlarmActivity.dropDoses(context, longArrayOf(doseId))
+            return AlarmActivity.dropDoses(context, longArrayOf(doseId)) && removed
         }
 
         /**

@@ -86,8 +86,13 @@ object AlarmChannel {
                 val latest = copies.asReversed().maxBy { it.getLong(timeKey, Long.MIN_VALUE) }
                 if (latest.getLong(timeKey, Long.MIN_VALUE) == at) {
                     when (latest.getString("pending_action_$doseId", null)) {
-                        OutstandingNotifier.ACTION_TAKEN, OutstandingNotifier.ACTION_SKIPPED ->
-                            AlarmScheduler.cancel(context, doseId)
+                        OutstandingNotifier.ACTION_TAKEN, OutstandingNotifier.ACTION_SKIPPED -> {
+                            if (!AlarmScheduler.cancel(context, doseId)) {
+                                // Keep the answer for reboot suppression and the next sync.
+                                result.error("cancel_failed", "Could not save alarm cancellation", null)
+                                return true
+                            }
+                        }
                     }
                 }
                 copies.forEach { copy ->

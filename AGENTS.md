@@ -26,7 +26,10 @@ by AlarmRegistryTest for recent and expired snoozes. Recovery disarms expired or
 already answered snoozes even on a second boot broadcast. Delivery checks again
 before starting the service or fallback notification. Acknowledging a current Taken
 or Skip completes cancellation before clearing the action. The service rechecks a
-queued snooze in case it was answered after broadcast delivery. No device test.
+queued snooze in case it was answered after broadcast delivery. If registry, ringing
+store or answered-marker cleanup fails, the pending answer stays for another sync.
+Unlocked recovery also checks retained credential storage. A newer snooze deadline
+replaces the preceding ringing entry, never the reverse. No device test.
 
 2026-12-17 (`fix/deep-hunt-dec17`, deep hunt of alarms, dose log and saved data; each
 finding checked in the code first): **Today's Taken/Skip can be undone** (snackbar Undo,

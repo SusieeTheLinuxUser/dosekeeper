@@ -94,17 +94,17 @@ object AlarmScheduler {
         return true
     }
 
-    fun cancel(context: Context, doseId: Long) {
-        disarm(context, doseId)
-        AlarmService.cancelFallback(context, doseId)
+    fun cancel(context: Context, doseId: Long): Boolean {
+        val disarmed = disarm(context, doseId)
+        return AlarmService.cancelFallback(context, doseId) && disarmed
     }
 
     /** Cancels the alarm only. A fallback notification that's ringing keeps ringing. */
-    fun disarm(context: Context, doseId: Long) {
+    fun disarm(context: Context, doseId: Long): Boolean {
         val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
         broadcast(context, doseId, PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE)
             ?.let { am.cancel(it); it.cancel() }
-        forget(context, doseId)
+        return forget(context, doseId)
     }
 
     // --- surviving a reboot ---
@@ -162,10 +162,12 @@ object AlarmScheduler {
      * The alarm is no longer armed: it fired, or was cancelled. Commits, not applies, so a
      * reboot right after can't re-arm a cancelled dose.
      */
-    fun forget(context: Context, doseId: Long) {
+    fun forget(context: Context, doseId: Long): Boolean {
         if (!registry(context).edit().remove(doseId.toString()).commit()) {
             Log.e("DoseKeeper/Scheduler", "couldn't remove the alarm for dose $doseId from the reboot registry")
+            return false
         }
+        return true
     }
 
     // A restart can interrupt cancellation after the answer was committed. The
@@ -175,7 +177,11 @@ object AlarmScheduler {
     ): Boolean {
         if (deadline <= 0L) return false
         if (maxOf(start, deadline) < now - LATE_RING_WINDOW_MS) return true
-        val prefs = DeviceStorage.prefs(context, BootReceiver.PREFS)
+        val copies = mutableListOf(DeviceStorage.prefs(context, BootReceiver.PREFS))
+        if (DeviceStorage.isUnlocked(context)) {
+            copies += context.getSharedPreferences(BootReceiver.PREFS, Context.MODE_PRIVATE)
+        }
+        val prefs = copies.asReversed().maxBy { it.getLong("pending_action_at_$id", Long.MIN_VALUE) }
         return when (prefs.getString("pending_action_$id", null)) {
             OutstandingNotifier.ACTION_TAKEN, OutstandingNotifier.ACTION_SKIPPED ->
                 prefs.getLong("pending_action_at_$id", Long.MIN_VALUE) >= start

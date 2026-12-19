@@ -50,7 +50,16 @@ internal class RingingDoseStore(context: Context) {
 
     private fun readdLocked(dose: AlarmService.Due, now: Long): Pair<List<AlarmService.Due>, Boolean> {
         val active = restore(now)
-        if (active.any { it.id == dose.id } || wasAnsweredForThisRing(dose, now) || isMissed(dose, now)) {
+        // A restart mid-snooze may leave the preceding ring in the store. A
+        // newer deadline supersedes it, but a stale redelivery must never undo it.
+        val existing = active.firstOrNull { it.id == dose.id }
+        if (existing != null && dose.snoozedUntil > existing.snoozedUntil &&
+            !wasAnsweredForThisRing(dose, now) && !isMissed(dose, now)
+        ) {
+            val updated = active.map { if (it.id == dose.id) dose else it }
+            return updated to write(updated)
+        }
+        if (existing != null || wasAnsweredForThisRing(dose, now) || isMissed(dose, now)) {
             // Already known (or deliberately off). But "in the in-memory set" is not
             // "on disk": a previous write() may have failed its commit, leaving memory
             // ahead of disk. Retry the commit of the current set before calling it
@@ -77,10 +86,11 @@ internal class RingingDoseStore(context: Context) {
         active.values.toList().also(::write)
     }
 
-    fun remove(ids: LongArray): List<AlarmService.Due> = synchronized(lock) {
+    fun remove(ids: LongArray): List<AlarmService.Due> = removeDurable(ids).first
+
+    fun removeDurable(ids: LongArray): Pair<List<AlarmService.Due>, Boolean> = synchronized(lock) {
         val active = restore().filterNot { it.id in ids }
-        write(active)
-        active
+        active to write(active)
     }
 
     fun clear() = synchronized(lock) { write(emptyList()) }

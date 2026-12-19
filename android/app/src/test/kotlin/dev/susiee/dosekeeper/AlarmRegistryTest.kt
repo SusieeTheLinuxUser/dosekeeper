@@ -116,9 +116,9 @@ class AlarmRegistryTest {
     }
 
     /** The registry file, counting apply() and commit() calls; commit() can be made to fail. */
-    private inner class CountingRegistry {
+    private inner class CountingRegistry(private val file: String = registryName) {
         private val device = this@AlarmRegistryTest.context.createDeviceProtectedStorageContext()
-        val real: SharedPreferences = device.getSharedPreferences(registryName, 0)
+        val real: SharedPreferences = device.getSharedPreferences(file, 0)
         var applied = 0
         var commits = 0
         var failCommits = false
@@ -126,6 +126,10 @@ class AlarmRegistryTest {
             override fun edit(): SharedPreferences.Editor {
                 val editor = real.edit()
                 return object : SharedPreferences.Editor by editor {
+                    override fun putLong(key: String?, value: Long): SharedPreferences.Editor {
+                        editor.putLong(key, value)
+                        return this
+                    }
                     override fun putString(key: String?, value: String?): SharedPreferences.Editor {
                         editor.putString(key, value)
                         return this
@@ -145,9 +149,10 @@ class AlarmRegistryTest {
             }
         }
         val context = object : ContextWrapper(this@AlarmRegistryTest.context) {
+            override fun getApplicationContext(): Context = this
             override fun createDeviceProtectedStorageContext() = object : ContextWrapper(device) {
                 override fun getSharedPreferences(name: String, mode: Int) =
-                    if (name == registryName) counting else super.getSharedPreferences(name, mode)
+                    if (name == file) counting else super.getSharedPreferences(name, mode)
             }
         }
     }
@@ -271,6 +276,46 @@ class AlarmRegistryTest {
         // Both fields survive: the deadline to re-arm at, the ring start for the 2 h grace.
         assertEquals(snoozeDeadline, entry(4).getLong("armedAt"))
         assertEquals(ringStart, entry(4).getLong("triggerAt"))
+    }
+
+    @Test fun failedRegistryCleanupKeepsAnswer() = checkFailedCleanup(registryName)
+    @Test fun failedRingingCleanupKeepsAnswer() = checkFailedCleanup("dosekeeper_ringing_doses")
+    @Test fun failedMarkerWriteKeepsAnswer() = checkFailedCleanup("dosekeeper_answered_doses")
+
+    private fun checkFailedCleanup(file: String) {
+        val now = System.currentTimeMillis()
+        val storage = CountingRegistry(file)
+        val prefs = DeviceStorage.prefs(context, BootReceiver.PREFS)
+        AlarmScheduler.schedule(context, 9, now + 600_000, "Later", "",
+            ringStart = now - 60_000, snoozedUntil = now + 600_000)
+        prefs.edit().putString("pending_action_9", "TAKEN").putLong("pending_action_at_9", now).commit()
+        val call = MethodCall("ackPendingAction", mapOf("doseId" to 9L, "at" to now))
+        var failed = false
+        val result = object : MethodChannel.Result {
+            override fun success(result: Any?) { failed = false }
+            override fun error(errorCode: String, errorMessage: String?, errorDetails: Any?) { failed = true }
+            override fun notImplemented() = error("ackPendingAction missing")
+        }
+        storage.failCommits = true
+        AlarmChannel.handle(storage.context, call, result)
+        assertEquals("TAKEN", prefs.getString("pending_action_9", null))
+        assertTrue(failed)
+        storage.failCommits = false
+        AlarmChannel.handle(storage.context, call, result)
+        assertFalse(failed)
+        assertFalse(prefs.contains("pending_action_9"))
+        assertFalse(deviceRegistry().contains("9"))
+    }
+
+    @Test fun retainedCredentialAnswerPreventsSnoozeRecovery() {
+        val now = System.currentTimeMillis()
+        AlarmScheduler.schedule(context, 9, now - 1000, "Later", "",
+            ringStart = now - 600_000, snoozedUntil = now - 1000)
+        context.getSharedPreferences(BootReceiver.PREFS, 0).edit()
+            .putString("pending_action_9", "SKIPPED").putLong("pending_action_at_9", now - 2000).commit()
+        reboot()
+        AlarmScheduler.rearmAll(context, now)
+        assertEquals(emptyList<Long>(), armed())
     }
 
     @Test fun acknowledgingAnswersFinishesInterruptedCancellationButKeepsSnoozes() {

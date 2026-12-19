@@ -40,6 +40,16 @@ class AlarmServiceRestartTest {
         AlarmService.dropFallback(context, ids)
     }
 
+    @Test fun newSnoozeExtendsExistingRingingEntryWithoutRegressingOnRedelivery() {
+        val store = RingingDoseStore(context)
+        val old = AlarmService.Due(101, "Earlier", "", t - 10_800_000, t - 1_800_000)
+        val fresh = old.copy(snoozedUntil = t)
+        store.add(old)
+        assertEquals(true, store.readdDurable(fresh, t))
+        assertEquals(listOf(fresh), store.readd(old, t))
+        assertEquals(listOf(fresh), RingingDoseStore(context).restore(t + 6_000_000))
+    }
+
     @Test fun queuedSnoozeCannotRestartAfterTheUserAnswersIt() {
         val intent = ringIntent(101, "Answered")
             .putExtra(AlarmScheduler.EXTRA_TRIGGER_AT, t - 600_000)

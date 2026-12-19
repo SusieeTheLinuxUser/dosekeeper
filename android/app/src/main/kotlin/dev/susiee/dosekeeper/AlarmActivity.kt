@@ -264,9 +264,10 @@ class AlarmActivity : Activity() {
          * Called from AlarmService.cancelFallback: every "answered elsewhere" path ends there.
          * Also saved, for a screen Android rebuilds after killing the app in the background.
          */
-        fun dropDoses(context: Context, doseIds: LongArray) {
-            markAnswered(context, doseIds)
+        fun dropDoses(context: Context, doseIds: LongArray): Boolean {
+            val saved = markAnswered(context, doseIds)
             shown?.drop(doseIds)
+            return saved
         }
 
         /**
@@ -274,7 +275,7 @@ class AlarmActivity : Activity() {
          * small. A screen older than that closes itself when rebuilt (onCreate), so a
          * pruned id can't come back through one.
          */
-        private fun markAnswered(context: Context, doseIds: LongArray) {
+        private fun markAnswered(context: Context, doseIds: LongArray): Boolean {
             val now = System.currentTimeMillis()
             val edit = answered(context).edit()
             answered(context).all.forEach { (k, v) ->
@@ -283,7 +284,9 @@ class AlarmActivity : Activity() {
             doseIds.forEach { edit.putLong(it.toString(), now) }
             if (!edit.commit()) {
                 android.util.Log.e("DoseKeeper/Activity", "couldn't persist answered doses")
+                return false
             }
+            return true
         }
 
         /**
