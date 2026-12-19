@@ -271,6 +271,47 @@ class AlarmRegistryTest {
         assertEquals(ringStart, entry(4).getLong("triggerAt"))
     }
 
+    @Test fun secondRecoveryCannotExtendAnExpiredSnooze() {
+        val now = System.currentTimeMillis()
+        val deadline = now - AlarmScheduler.LATE_RING_WINDOW_MS + 5_000
+        AlarmScheduler.schedule(context, 9, deadline, "Late", "",
+            ringStart = deadline - 600_000, snoozedUntil = deadline)
+        reboot()
+        AlarmScheduler.rearmAll(context, now)
+        assertEquals(listOf(now + 10_000), armed())
+
+        AlarmScheduler.rearmAll(context, now + 6_000)
+        assertEquals(emptyList<Long>(), armed())
+        assertFalse(deviceRegistry().contains("9"))
+    }
+
+    @Test fun expiredSnoozeDeliveryDoesNotStartTheRingingService() {
+        val deadline = System.currentTimeMillis() - AlarmScheduler.LATE_RING_WINDOW_MS - 1_000
+        val intent = android.content.Intent()
+            .putExtra(AlarmScheduler.EXTRA_DOSE_ID, 9L)
+            .putExtra(AlarmScheduler.EXTRA_TRIGGER_AT, deadline - 600_000)
+            .putExtra(AlarmScheduler.EXTRA_SNOOZED_UNTIL, deadline)
+        AlarmReceiver().onReceive(context, intent)
+        assertEquals(null, shadowOf(RuntimeEnvironment.getApplication()).nextStartedService)
+    }
+
+    @Test fun restartAfterAnswerCommitBeforeCancellationDoesNotRecoverSnooze() {
+        val now = System.currentTimeMillis()
+        val deadline = now - 60_000
+        val start = now - AlarmScheduler.LATE_RING_WINDOW_MS - 300_000
+        val prefs = DeviceStorage.prefs(context, BootReceiver.PREFS)
+        for ((id, action) in listOf(9L to "TAKEN", 10L to "SKIPPED", 11L to "SNOOZE")) {
+            AlarmScheduler.schedule(context, id, deadline, "Late", "",
+                ringStart = start, snoozedUntil = deadline)
+            prefs.edit().putString("pending_action_$id", action)
+                .putLong("pending_action_at_$id", deadline - 120_000).commit()
+        }
+        reboot()
+        AlarmScheduler.rearmAll(context, now)
+        assertEquals(listOf(now + 10_000), armed())
+        assertEquals(setOf("11"), deviceRegistry().all.keys)
+    }
+
     @Test fun rebootDoesNotRenewAnExpiredSnooze() {
         val now = System.currentTimeMillis()
         val deadline = now - AlarmScheduler.LATE_RING_WINDOW_MS - 60_000L

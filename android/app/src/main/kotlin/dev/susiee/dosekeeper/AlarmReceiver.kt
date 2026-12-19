@@ -16,6 +16,18 @@ class AlarmReceiver : BroadcastReceiver() {
         val doseId = intent.getLongExtra(AlarmScheduler.EXTRA_DOSE_ID, -1L)
         Log.i(TAG, "alarm fired for dose $doseId")
 
+        // A boot retry or inexact delivery can cross expiry after scheduling.
+        // Check before clearing answers or dispatching either presentation path.
+        val due = AlarmService.dueFrom(intent)
+        if (AlarmScheduler.suppressSnooze(
+                context, doseId, due.triggerAt, due.snoozedUntil, System.currentTimeMillis(),
+            )
+        ) {
+            AlarmScheduler.forget(context, doseId)
+            BackgroundSync.request(context, delayMs = RING_FIRST_DELAY_MS)
+            return
+        }
+
         recordFired(context, intent)
 
         val serviceIntent = Intent(context, AlarmService::class.java).apply {
@@ -30,7 +42,7 @@ class AlarmReceiver : BroadcastReceiver() {
             }
         } catch (e: IllegalStateException) { // ForegroundServiceStartNotAllowedException
             Log.w(TAG, "can't start the ringing service from the background", e)
-            AlarmService.notifyInstead(context, AlarmService.dueFrom(intent))
+            AlarmService.notifyInstead(context, due)
         }
 
         // Ring first: nothing may delay it, so the sync that tops the horizon up waits

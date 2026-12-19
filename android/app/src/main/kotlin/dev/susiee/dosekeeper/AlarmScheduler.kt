@@ -168,6 +168,21 @@ object AlarmScheduler {
         }
     }
 
+    // A restart can interrupt cancellation after the answer was committed. The
+    // answered marker alone is ambiguous here because Snooze also writes it.
+    internal fun suppressSnooze(
+        context: Context, id: Long, start: Long, deadline: Long, now: Long,
+    ): Boolean {
+        if (deadline <= 0L) return false
+        if (maxOf(start, deadline) < now - LATE_RING_WINDOW_MS) return true
+        val prefs = DeviceStorage.prefs(context, BootReceiver.PREFS)
+        return when (prefs.getString("pending_action_$id", null)) {
+            OutstandingNotifier.ACTION_TAKEN, OutstandingNotifier.ACTION_SKIPPED ->
+                prefs.getLong("pending_action_at_$id", Long.MIN_VALUE) >= start
+            else -> false
+        }
+    }
+
     /**
      * Re-arms everything that was armed before a reboot. A dose whose time passed while
      * the phone was off still rings, just late -- late beats never -- unless it is past
@@ -188,8 +203,13 @@ object AlarmScheduler {
             // Match RingingDoseStore: a real snooze can come due while the phone
             // is off. A boot retry also moves armedAt, but must never renew grace.
             val snoozedUntil = entry?.optLong("snoozedUntil", 0L) ?: 0L
+            if (doseId != null && suppressSnooze(context, doseId, triggerAt, snoozedUntil, now)) {
+                // Unlock can follow locked boot while its delayed alarm is still armed.
+                disarm(context, doseId)
+                continue
+            }
             if (doseId == null || entry == null ||
-                (maxOf(triggerAt, snoozedUntil) < now - LATE_RING_WINDOW_MS && armedAt < now)
+                (snoozedUntil <= 0L && triggerAt < now - LATE_RING_WINDOW_MS && armedAt < now)
             ) {
                 stale.add(key)
                 continue

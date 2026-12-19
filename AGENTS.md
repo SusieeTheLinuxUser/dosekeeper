@@ -22,7 +22,9 @@ feature. Do not trade it away for elegance or convenience.
 2026-12-19: When a snooze comes due while the phone is off, AlarmScheduler.rearmAll
 now uses the same two-hour window from the saved snooze deadline as RingingDoseStore.
 The original dose time stays intact. A reboot retry cannot renew the window. Covered
-by AlarmRegistryTest for recent and expired snoozes. No device test.
+by AlarmRegistryTest for recent and expired snoozes. Recovery disarms expired or
+already answered snoozes even on a second boot broadcast. Delivery checks again
+before starting the service or fallback notification. No device test.
 
 2026-12-17 (`fix/deep-hunt-dec17`, deep hunt of alarms, dose log and saved data; each
 finding checked in the code first): **Today's Taken/Skip can be undone** (snackbar Undo,
