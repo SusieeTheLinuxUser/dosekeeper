@@ -40,6 +40,31 @@ class AlarmServiceRestartTest {
         AlarmService.dropFallback(context, ids)
     }
 
+    @Test fun newSnoozeExtendsExistingRingingEntryWithoutRegressingOnRedelivery() {
+        val store = RingingDoseStore(context)
+        val old = AlarmService.Due(101, "Earlier", "", t - 10_800_000, t - 1_800_000)
+        val fresh = old.copy(snoozedUntil = t)
+        store.add(old)
+        assertEquals(true, store.readdDurable(fresh, t))
+        assertEquals(listOf(fresh), store.readd(old, t))
+        assertEquals(listOf(fresh), RingingDoseStore(context).restore(t + 6_000_000))
+    }
+
+    @Test fun queuedSnoozeCannotRestartAfterTheUserAnswersIt() {
+        val intent = ringIntent(101, "Answered")
+            .putExtra(AlarmScheduler.EXTRA_TRIGGER_AT, t - 600_000)
+            .putExtra(AlarmScheduler.EXTRA_SNOOZED_UNTIL, t - 1_000)
+        AlarmReceiver.recordFired(context, intent)
+        AlarmScheduler.cancel(context, 101) // Today answers before service startup
+        val service = Robolectric.buildService(AlarmService::class.java).create()
+        try {
+            assertEquals(Service.START_NOT_STICKY, service.get().onStartCommand(intent, 0, 1))
+            assertEquals(false, AlarmService.isRinging(101))
+        } finally {
+            service.destroy()
+        }
+    }
+
     @Test fun restartWithOnlyLastIntentKeepsEveryDoseStillRinging() {
         val first = ringIntent(101, "First")
         val last = ringIntent(202, "Last")

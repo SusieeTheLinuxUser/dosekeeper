@@ -50,7 +50,16 @@ internal class RingingDoseStore(context: Context) {
 
     private fun readdLocked(dose: AlarmService.Due, now: Long): Pair<List<AlarmService.Due>, Boolean> {
         val active = restore(now)
-        if (active.any { it.id == dose.id } || wasAnsweredForThisRing(dose, now) || isMissed(dose, now)) {
+        // A restart mid-snooze may leave the preceding ring in the store. A
+        // newer deadline supersedes it, but a stale redelivery must never undo it.
+        val existing = active.firstOrNull { it.id == dose.id }
+        if (existing != null && dose.snoozedUntil > existing.snoozedUntil &&
+            !wasAnsweredForThisRing(dose, now) && !isMissed(dose, now)
+        ) {
+            val updated = active.map { if (it.id == dose.id) dose else it }
+            return updated to write(updated)
+        }
+        if (existing != null || wasAnsweredForThisRing(dose, now) || isMissed(dose, now)) {
             // Already known (or deliberately off). But "in the in-memory set" is not
             // "on disk": a previous write() may have failed its commit, leaving memory
             // ahead of disk. Retry the commit of the current set before calling it
@@ -77,10 +86,11 @@ internal class RingingDoseStore(context: Context) {
         active.values.toList().also(::write)
     }
 
-    fun remove(ids: LongArray): List<AlarmService.Due> = synchronized(lock) {
+    fun remove(ids: LongArray): List<AlarmService.Due> = removeDurable(ids).first
+
+    fun removeDurable(ids: LongArray): Pair<List<AlarmService.Due>, Boolean> = synchronized(lock) {
         val active = restore().filterNot { it.id in ids }
-        write(active)
-        active
+        active to write(active)
     }
 
     fun clear() = synchronized(lock) { write(emptyList()) }
@@ -137,33 +147,7 @@ internal class RingingDoseStore(context: Context) {
 
     private fun wasAnsweredForThisRing(dose: AlarmService.Due, now: Long): Boolean {
         if (dose.triggerAt <= 0) return false // unknown: any old answer would hide it
-        val actionKey = "pending_action_${dose.id}"
-        val actionAtKey = "pending_action_at_${dose.id}"
-        val snoozeUntilKey = "pending_action_snooze_until_${dose.id}"
-        val actions = mutableListOf(DeviceStorage.prefs(context, BootReceiver.PREFS))
-        if (DeviceStorage.isUnlocked(context)) {
-            actions += context.getSharedPreferences(BootReceiver.PREFS, Context.MODE_PRIVATE)
-        }
-        // A TAKEN/SKIPPED at or after this ring's start answered it. A SNOOZE record
-        // counts only until the deadline saved with it: it suppresses the ring it
-        // replaced while the snooze is pending (a kill between the action commit and
-        // the answered-marker write in AlarmActivity.finishWith), but the snooze's own
-        // ring must come back after the deadline -- and a record without a deadline
-        // (from before it was saved, or a stale copy in the credential prefs, which
-        // can't be written while locked) never hides a ring.
-        val answeredByAction = actions.any { prefs ->
-            when (prefs.getString(actionKey, null)) {
-                null -> false
-                "SNOOZE" -> {
-                    val until = prefs.getLong(snoozeUntilKey, Long.MIN_VALUE)
-                    until != Long.MIN_VALUE &&
-                        prefs.getLong(actionAtKey, Long.MIN_VALUE) >= dose.triggerAt &&
-                        now < until
-                }
-                else -> prefs.getLong(actionAtKey, Long.MIN_VALUE) >= dose.triggerAt
-            }
-        }
-        if (answeredByAction) return true
+        if (DeviceStorage.actionHidesRing(context, dose, now)) return true
 
         val answeredAt = DeviceStorage.prefs(context, ANSWERED_PREFS)
             .getLong(dose.id.toString(), Long.MIN_VALUE)

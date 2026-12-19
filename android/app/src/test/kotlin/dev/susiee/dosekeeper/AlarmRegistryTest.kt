@@ -5,6 +5,8 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.SharedPreferences
 import android.os.UserManager
+import io.flutter.plugin.common.MethodCall
+import io.flutter.plugin.common.MethodChannel
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -114,9 +116,9 @@ class AlarmRegistryTest {
     }
 
     /** The registry file, counting apply() and commit() calls; commit() can be made to fail. */
-    private inner class CountingRegistry {
+    private inner class CountingRegistry(private val file: String = registryName) {
         private val device = this@AlarmRegistryTest.context.createDeviceProtectedStorageContext()
-        val real: SharedPreferences = device.getSharedPreferences(registryName, 0)
+        val real: SharedPreferences = device.getSharedPreferences(file, 0)
         var applied = 0
         var commits = 0
         var failCommits = false
@@ -124,6 +126,10 @@ class AlarmRegistryTest {
             override fun edit(): SharedPreferences.Editor {
                 val editor = real.edit()
                 return object : SharedPreferences.Editor by editor {
+                    override fun putLong(key: String?, value: Long): SharedPreferences.Editor {
+                        editor.putLong(key, value)
+                        return this
+                    }
                     override fun putString(key: String?, value: String?): SharedPreferences.Editor {
                         editor.putString(key, value)
                         return this
@@ -143,9 +149,10 @@ class AlarmRegistryTest {
             }
         }
         val context = object : ContextWrapper(this@AlarmRegistryTest.context) {
+            override fun getApplicationContext(): Context = this
             override fun createDeviceProtectedStorageContext() = object : ContextWrapper(device) {
                 override fun getSharedPreferences(name: String, mode: Int) =
-                    if (name == registryName) counting else super.getSharedPreferences(name, mode)
+                    if (name == file) counting else super.getSharedPreferences(name, mode)
             }
         }
     }
@@ -269,6 +276,171 @@ class AlarmRegistryTest {
         // Both fields survive: the deadline to re-arm at, the ring start for the 2 h grace.
         assertEquals(snoozeDeadline, entry(4).getLong("armedAt"))
         assertEquals(ringStart, entry(4).getLong("triggerAt"))
+    }
+
+    private class ChannelResult : MethodChannel.Result {
+        var failed = false
+        override fun success(result: Any?) { failed = false }
+        override fun error(errorCode: String, errorMessage: String?, errorDetails: Any?) { failed = true }
+        override fun notImplemented() = error("missing method")
+    }
+
+    @Test fun explicitCancellationReportsFailedRegistryRemoval() {
+        val storage = CountingRegistry()
+        AlarmScheduler.schedule(context, 9, System.currentTimeMillis() + 600_000, "Later", "")
+        storage.failCommits = true
+        val result = ChannelResult()
+        AlarmChannel.handle(storage.context, MethodCall("cancelDose", mapOf("doseId" to 9L)), result)
+        assertTrue(result.failed)
+    }
+
+    @Test fun olderCredentialAnswerCannotHideOrOutliveANewerSnooze() {
+        val now = System.currentTimeMillis()
+        val native = DeviceStorage.prefs(context, BootReceiver.PREFS)
+        val old = context.getSharedPreferences(BootReceiver.PREFS, 0)
+        old.edit().putString("pending_action_9", "TAKEN").putLong("pending_action_at_9", now - 3000).commit()
+        native.edit().putString("pending_action_9", "SNOOZE").putLong("pending_action_at_9", now - 2000)
+            .putLong("pending_action_snooze_until_9", now - 1000).commit()
+        val due = AlarmService.Due(9, "Later", "", now - 600_000, now - 1000)
+        assertEquals(listOf(due), RingingDoseStore(context).readd(due, now))
+        val call = MethodCall("ackPendingAction", mapOf("doseId" to 9L, "at" to now - 2000))
+        AlarmChannel.handle(context, call, ChannelResult())
+        assertFalse(old.contains("pending_action_9"))
+        assertFalse(native.contains("pending_action_9"))
+    }
+
+    @Test fun failedRegistryCleanupKeepsAnswer() = checkFailedCleanup(registryName)
+    @Test fun failedRingingCleanupKeepsAnswer() = checkFailedCleanup("dosekeeper_ringing_doses")
+    @Test fun failedMarkerWriteKeepsAnswer() = checkFailedCleanup("dosekeeper_answered_doses")
+
+    private fun checkFailedCleanup(file: String) {
+        val now = System.currentTimeMillis()
+        val storage = CountingRegistry(file)
+        val prefs = DeviceStorage.prefs(context, BootReceiver.PREFS)
+        AlarmScheduler.schedule(context, 9, now + 600_000, "Later", "",
+            ringStart = now - 60_000, snoozedUntil = now + 600_000)
+        prefs.edit().putString("pending_action_9", "TAKEN").putLong("pending_action_at_9", now).commit()
+        val call = MethodCall("ackPendingAction", mapOf("doseId" to 9L, "at" to now))
+        var failed = false
+        val result = object : MethodChannel.Result {
+            override fun success(result: Any?) { failed = false }
+            override fun error(errorCode: String, errorMessage: String?, errorDetails: Any?) { failed = true }
+            override fun notImplemented() = error("ackPendingAction missing")
+        }
+        storage.failCommits = true
+        AlarmChannel.handle(storage.context, call, result)
+        assertEquals("TAKEN", prefs.getString("pending_action_9", null))
+        assertTrue(failed)
+        storage.failCommits = false
+        AlarmChannel.handle(storage.context, call, result)
+        assertFalse(failed)
+        assertFalse(prefs.contains("pending_action_9"))
+        assertFalse(deviceRegistry().contains("9"))
+    }
+
+    @Test fun retainedCredentialAnswerPreventsSnoozeRecovery() {
+        val now = System.currentTimeMillis()
+        AlarmScheduler.schedule(context, 9, now - 1000, "Later", "",
+            ringStart = now - 600_000, snoozedUntil = now - 1000)
+        context.getSharedPreferences(BootReceiver.PREFS, 0).edit()
+            .putString("pending_action_9", "SKIPPED").putLong("pending_action_at_9", now - 2000).commit()
+        reboot()
+        AlarmScheduler.rearmAll(context, now)
+        assertEquals(emptyList<Long>(), armed())
+    }
+
+    @Test fun acknowledgingAnswersFinishesInterruptedCancellationButKeepsSnoozes() {
+        val now = System.currentTimeMillis()
+        val deadline = now + 600_000
+        val prefs = DeviceStorage.prefs(context, BootReceiver.PREFS)
+        val result = object : MethodChannel.Result {
+            override fun success(result: Any?) { assertEquals(true, result) }
+            override fun error(errorCode: String, errorMessage: String?, errorDetails: Any?) {
+                error(errorCode)
+            }
+            override fun notImplemented() = error("ackPendingAction missing")
+        }
+        for ((id, action) in listOf(9L to "TAKEN", 10L to "SKIPPED", 11L to "SNOOZE", 12L to "TAKEN")) {
+            AlarmScheduler.schedule(context, id, deadline, "Later", "",
+                ringStart = now - 60_000, snoozedUntil = deadline)
+            // Process died after saving the answer, before cancelling the alarm.
+            // For 12 the sync is acknowledging an older action.
+            prefs.edit().putString("pending_action_$id", action)
+                .putLong("pending_action_at_$id", if (id == 12L) now + 1 else now).commit()
+            val call = MethodCall("ackPendingAction", mapOf("doseId" to id, "at" to now))
+            assertTrue(AlarmChannel.handle(context, call, result))
+            assertEquals(id == 12L, prefs.contains("pending_action_$id"))
+        }
+        assertEquals(listOf(deadline, deadline), armed())
+        assertEquals(setOf("11", "12"), deviceRegistry().all.keys)
+    }
+
+    @Test fun secondRecoveryCannotExtendAnExpiredSnooze() {
+        val now = System.currentTimeMillis()
+        val deadline = now - AlarmScheduler.LATE_RING_WINDOW_MS + 5_000
+        AlarmScheduler.schedule(context, 9, deadline, "Late", "",
+            ringStart = deadline - 600_000, snoozedUntil = deadline)
+        reboot()
+        AlarmScheduler.rearmAll(context, now)
+        assertEquals(listOf(now + 10_000), armed())
+
+        AlarmScheduler.rearmAll(context, now + 6_000)
+        assertEquals(emptyList<Long>(), armed())
+        assertFalse(deviceRegistry().contains("9"))
+    }
+
+    @Test fun expiredSnoozeDeliveryDoesNotStartTheRingingService() {
+        val deadline = System.currentTimeMillis() - AlarmScheduler.LATE_RING_WINDOW_MS - 1_000
+        val intent = android.content.Intent()
+            .putExtra(AlarmScheduler.EXTRA_DOSE_ID, 9L)
+            .putExtra(AlarmScheduler.EXTRA_TRIGGER_AT, deadline - 600_000)
+            .putExtra(AlarmScheduler.EXTRA_SNOOZED_UNTIL, deadline)
+        AlarmReceiver().onReceive(context, intent)
+        assertEquals(null, shadowOf(RuntimeEnvironment.getApplication()).nextStartedService)
+    }
+
+    @Test fun restartAfterAnswerCommitBeforeCancellationDoesNotRecoverSnooze() {
+        val now = System.currentTimeMillis()
+        val deadline = now - 60_000
+        val start = now - AlarmScheduler.LATE_RING_WINDOW_MS - 300_000
+        val prefs = DeviceStorage.prefs(context, BootReceiver.PREFS)
+        for ((id, action) in listOf(9L to "TAKEN", 10L to "SKIPPED", 11L to "SNOOZE")) {
+            AlarmScheduler.schedule(context, id, deadline, "Late", "",
+                ringStart = start, snoozedUntil = deadline)
+            prefs.edit().putString("pending_action_$id", action)
+                .putLong("pending_action_at_$id", deadline - 120_000).commit()
+        }
+        reboot()
+        AlarmScheduler.rearmAll(context, now)
+        assertEquals(listOf(now + 10_000), armed())
+        assertEquals(setOf("11"), deviceRegistry().all.keys)
+    }
+
+    @Test fun rebootDoesNotRenewAnExpiredSnooze() {
+        val now = System.currentTimeMillis()
+        val deadline = now - AlarmScheduler.LATE_RING_WINDOW_MS - 60_000L
+        AlarmScheduler.schedule(context, 8, deadline, "Expired", "",
+            ringStart = deadline - 600_000L, snoozedUntil = deadline)
+        reboot()
+
+        AlarmScheduler.rearmAll(context, now)
+
+        assertEquals(emptyList<Long>(), armed())
+        assertFalse(deviceRegistry().contains("8"))
+    }
+
+    @Test fun rebootJustAfterALateSnoozeDeadlineStillRingsIt() {
+        val now = System.currentTimeMillis()
+        val start = now - AlarmScheduler.LATE_RING_WINDOW_MS - 5 * 60_000L
+        val deadline = now - 60_000L
+        AlarmScheduler.schedule(context, 7, deadline, "Snoozed", "", ringStart = start, snoozedUntil = deadline)
+        reboot()
+
+        AlarmScheduler.rearmAll(context, now)
+
+        assertEquals(listOf(now + 10_000), armed())
+        assertEquals(start, entry(7).getLong("triggerAt"))
+        assertEquals(deadline, entry(7).getLong("snoozedUntil"))
     }
 
     @Test fun aSnoozePastTheGraceIsDroppedAtRebootEvenThoughItsDeadlineWasLater() {

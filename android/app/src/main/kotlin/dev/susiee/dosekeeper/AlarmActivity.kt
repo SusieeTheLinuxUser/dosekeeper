@@ -264,9 +264,10 @@ class AlarmActivity : Activity() {
          * Called from AlarmService.cancelFallback: every "answered elsewhere" path ends there.
          * Also saved, for a screen Android rebuilds after killing the app in the background.
          */
-        fun dropDoses(context: Context, doseIds: LongArray) {
-            markAnswered(context, doseIds)
+        fun dropDoses(context: Context, doseIds: LongArray): Boolean {
+            val saved = markAnswered(context, doseIds)
             shown?.drop(doseIds)
+            return saved
         }
 
         /**
@@ -274,7 +275,7 @@ class AlarmActivity : Activity() {
          * small. A screen older than that closes itself when rebuilt (onCreate), so a
          * pruned id can't come back through one.
          */
-        private fun markAnswered(context: Context, doseIds: LongArray) {
+        private fun markAnswered(context: Context, doseIds: LongArray): Boolean {
             val now = System.currentTimeMillis()
             val edit = answered(context).edit()
             answered(context).all.forEach { (k, v) ->
@@ -283,7 +284,9 @@ class AlarmActivity : Activity() {
             doseIds.forEach { edit.putLong(it.toString(), now) }
             if (!edit.commit()) {
                 android.util.Log.e("DoseKeeper/Activity", "couldn't persist answered doses")
+                return false
             }
+            return true
         }
 
         /**
@@ -339,26 +342,7 @@ class AlarmActivity : Activity() {
             // stale copy in the other prefs file -- never hides a ring. Both copies are
             // read, like RingingDoseStore.wasAnsweredForThisRing: a failed migration must
             // not hide one.
-            if (dose.triggerAt <= 0) return false
-            val actionKey = "pending_action_${dose.id}"
-            val actionAtKey = "pending_action_at_${dose.id}"
-            val snoozeUntilKey = "pending_action_snooze_until_${dose.id}"
-            val copies = mutableListOf(DeviceStorage.prefs(context, BootReceiver.PREFS))
-            if (DeviceStorage.isUnlocked(context)) {
-                copies += context.getSharedPreferences(BootReceiver.PREFS, Context.MODE_PRIVATE)
-            }
-            return copies.any {
-                when (val action = it.getString(actionKey, null)) {
-                    null -> false
-                    PendingAction.SNOOZE.name -> {
-                        val until = it.getLong(snoozeUntilKey, Long.MIN_VALUE)
-                        until != Long.MIN_VALUE &&
-                            it.getLong(actionAtKey, Long.MIN_VALUE) >= dose.triggerAt &&
-                            now < until
-                    }
-                    else -> it.getLong(actionAtKey, Long.MIN_VALUE) >= dose.triggerAt
-                }
-            }
+            return DeviceStorage.actionHidesRing(context, dose, now)
         }
 
         /** Dose id -> when it was answered elsewhere. Its own file: Dart drains BootReceiver.PREFS. */

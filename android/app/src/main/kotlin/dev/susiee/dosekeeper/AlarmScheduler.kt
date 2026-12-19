@@ -94,17 +94,17 @@ object AlarmScheduler {
         return true
     }
 
-    fun cancel(context: Context, doseId: Long) {
-        disarm(context, doseId)
-        AlarmService.cancelFallback(context, doseId)
+    fun cancel(context: Context, doseId: Long): Boolean {
+        val disarmed = disarm(context, doseId)
+        return AlarmService.cancelFallback(context, doseId) && disarmed
     }
 
     /** Cancels the alarm only. A fallback notification that's ringing keeps ringing. */
-    fun disarm(context: Context, doseId: Long) {
+    fun disarm(context: Context, doseId: Long): Boolean {
         val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
         broadcast(context, doseId, PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE)
             ?.let { am.cancel(it); it.cancel() }
-        forget(context, doseId)
+        return forget(context, doseId)
     }
 
     // --- surviving a reboot ---
@@ -162,9 +162,26 @@ object AlarmScheduler {
      * The alarm is no longer armed: it fired, or was cancelled. Commits, not applies, so a
      * reboot right after can't re-arm a cancelled dose.
      */
-    fun forget(context: Context, doseId: Long) {
+    fun forget(context: Context, doseId: Long): Boolean {
         if (!registry(context).edit().remove(doseId.toString()).commit()) {
             Log.e("DoseKeeper/Scheduler", "couldn't remove the alarm for dose $doseId from the reboot registry")
+            return false
+        }
+        return true
+    }
+
+    // A restart can interrupt cancellation after the answer was committed. The
+    // answered marker alone is ambiguous here because Snooze also writes it.
+    internal fun suppressSnooze(
+        context: Context, id: Long, start: Long, deadline: Long, now: Long,
+    ): Boolean {
+        if (deadline <= 0L) return false
+        if (maxOf(start, deadline) < now - LATE_RING_WINDOW_MS) return true
+        val prefs = DeviceStorage.latestAction(context, id)
+        return when (prefs.getString("pending_action_$id", null)) {
+            OutstandingNotifier.ACTION_TAKEN, OutstandingNotifier.ACTION_SKIPPED ->
+                prefs.getLong("pending_action_at_$id", Long.MIN_VALUE) >= start
+            else -> false
         }
     }
 
@@ -185,12 +202,16 @@ object AlarmScheduler {
             // triggerAt for both, which is what they always were.
             val triggerAt = entry?.optLong("triggerAt", 0L) ?: 0L
             val armedAt = entry?.optLong("armedAt", triggerAt) ?: triggerAt
-            // Past the grace the dose is missed and the missed-dose notification takes
-            // over -- but only once the armed deadline has also passed: a snooze whose
-            // deadline is still ahead must still ring after a reboot (without one it
-            // would have), so keep the entry while armedAt is in the future.
+            // Match RingingDoseStore: a real snooze can come due while the phone
+            // is off. A boot retry also moves armedAt, but must never renew grace.
+            val snoozedUntil = entry?.optLong("snoozedUntil", 0L) ?: 0L
+            if (doseId != null && suppressSnooze(context, doseId, triggerAt, snoozedUntil, now)) {
+                // Unlock can follow locked boot while its delayed alarm is still armed.
+                disarm(context, doseId)
+                continue
+            }
             if (doseId == null || entry == null ||
-                (triggerAt < now - LATE_RING_WINDOW_MS && armedAt < now)
+                (snoozedUntil <= 0L && triggerAt < now - LATE_RING_WINDOW_MS && armedAt < now)
             ) {
                 stale.add(key)
                 continue
@@ -203,9 +224,7 @@ object AlarmScheduler {
                 entry.optString("medName", "Medication"),
                 entry.optString("dosage", ""),
                 ringStart = triggerAt,
-                // Only a real snooze's saved deadline: a late or boot arm also has
-                // armedAt past the dose time, and must not stretch the 2 h grace.
-                snoozedUntil = entry.optLong("snoozedUntil", 0L),
+                snoozedUntil = snoozedUntil,
             )
         }
         if (stale.isNotEmpty()) {

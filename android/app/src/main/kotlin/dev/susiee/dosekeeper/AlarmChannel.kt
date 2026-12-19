@@ -41,8 +41,11 @@ object AlarmChannel {
             }
 
             "cancelDose" -> {
-                AlarmScheduler.cancel(context, (call.argument<Number>("doseId")!!).toLong())
-                result.success(true)
+                if (AlarmScheduler.cancel(context, call.argument<Number>("doseId")!!.toLong())) {
+                    result.success(true)
+                } else {
+                    result.error("cancel_failed", "Could not save alarm cancellation", null)
+                }
             }
 
             /** Outcomes the native alarm screen recorded while Dart wasn't running. */
@@ -78,8 +81,26 @@ object AlarmChannel {
                 val doseId = (call.argument<Number>("doseId")!!).toLong()
                 val at = (call.argument<Number>("at")!!).toLong()
                 val prefs = DeviceStorage.prefs(context, BootReceiver.PREFS)
-                listOf(prefs, context.getSharedPreferences(BootReceiver.PREFS, Context.MODE_PRIVATE)).forEach { copy ->
-                    if (copy.getLong("pending_action_at_$doseId", 0L) == at) {
+                val copies = listOf(prefs, context.getSharedPreferences(BootReceiver.PREFS, Context.MODE_PRIVATE))
+                // Finish a cancellation interrupted after saving Taken/Skip. Once
+                // acknowledged, the receiver can no longer see that answer. Match
+                // readPendingActions (latest timestamp, second copy wins ties).
+                val timeKey = "pending_action_at_$doseId"
+                val latest = DeviceStorage.latestAction(context, doseId)
+                if (latest.getLong(timeKey, Long.MIN_VALUE) == at) {
+                    when (latest.getString("pending_action_$doseId", null)) {
+                        OutstandingNotifier.ACTION_TAKEN, OutstandingNotifier.ACTION_SKIPPED -> {
+                            if (!AlarmScheduler.cancel(context, doseId)) {
+                                // Keep the answer for reboot suppression and the next sync.
+                                result.error("cancel_failed", "Could not save alarm cancellation", null)
+                                return true
+                            }
+                        }
+                    }
+                }
+                copies.forEach { copy ->
+                    // Clear superseded copies too, or the next sync replays the old answer.
+                    if (copy.getLong(timeKey, Long.MAX_VALUE) <= at) {
                         copy.edit()
                             .remove("pending_action_$doseId")
                             .remove("pending_action_at_$doseId")

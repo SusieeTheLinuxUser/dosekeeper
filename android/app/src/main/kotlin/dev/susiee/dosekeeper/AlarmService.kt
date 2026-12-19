@@ -47,11 +47,12 @@ class AlarmService : Service() {
         restoreRinging()
         when (intent?.action) {
             ACTION_RING -> {
-                if (flags and START_FLAG_REDELIVERY != 0) {
-                    // The durable set has every dose from before process death; the
-                    // redelivered intent is only the last one Android received.
+                val due = dueFrom(intent)
+                // A fresh snooze can be answered between receiver and service.
+                // Like redelivery, recheck the store before starting the sound.
+                if (flags and START_FLAG_REDELIVERY != 0 || due.snoozedUntil > 0L) {
                     ringing.clear()
-                    ringingStore.readd(dueFrom(intent)).forEach { ringing[it.id] = it }
+                    ringingStore.readd(due).forEach { ringing[it.id] = it }
                     if (ringing.isEmpty()) {
                         stopSelf(startId)
                         return START_NOT_STICKY
@@ -475,12 +476,12 @@ class AlarmService : Service() {
         internal fun isRinging(doseId: Long) = doseId in ringing
 
         /** The dose was dealt with elsewhere (Today, missed-dose notification): stop it ringing everywhere. */
-        fun cancelFallback(context: Context, doseId: Long) {
+        fun cancelFallback(context: Context, doseId: Long): Boolean {
             // Marked taken on Today while the service rings for it: without this it kept ringing.
             // The in-memory list, not the store: a store entry left by a killed ring doesn't
             // mean the service runs, and starting it from a background sync throws.
             val wasRinging = doseId in ringing
-            RingingDoseStore(context).remove(longArrayOf(doseId))
+            val removed = RingingDoseStore(context).removeDurable(longArrayOf(doseId)).second
             if (wasRinging) {
                 context.startService(Intent(context, AlarmService::class.java).apply {
                     action = ACTION_STOP
@@ -489,7 +490,7 @@ class AlarmService : Service() {
             }
             dropFallback(context, longArrayOf(doseId))
             // And off an alarm screen that's still open for it, or Snooze there rings it again.
-            AlarmActivity.dropDoses(context, longArrayOf(doseId))
+            return AlarmActivity.dropDoses(context, longArrayOf(doseId)) && removed
         }
 
         /**

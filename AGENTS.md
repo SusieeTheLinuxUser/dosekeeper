@@ -19,6 +19,24 @@ feature. Do not trade it away for elegance or convenience.
 
 ## Current state (2026-11-04)
 
+2026-12-19: When a snooze comes due while the phone is off, AlarmScheduler.rearmAll
+now uses the same two-hour window from the saved snooze deadline as RingingDoseStore.
+The original dose time stays intact. A reboot retry cannot renew the window. Covered
+by AlarmRegistryTest for recent and expired snoozes. Recovery disarms expired or
+already answered snoozes even on a second boot broadcast. Delivery checks again
+before starting the service or fallback notification. Acknowledging a current Taken
+or Skip completes cancellation before clearing the action. The service rechecks a
+queued snooze in case it was answered after broadcast delivery. If registry, ringing
+store or answered-marker cleanup fails, the pending answer stays for another sync.
+Unlocked recovery also checks retained credential storage. A newer snooze deadline
+replaces the preceding ringing entry, never the reverse. A failed acknowledgement
+leaves that answer queued. Sync applies later answers before reporting the error
+so they cannot be re-armed as pending. Restore still stops before replacement.
+Recovery, service and screen use the newest accessible action. Acknowledgement
+clears superseded copies too. A replay cannot overwrite a later Today answer.
+Explicit cancellation now reports failed writes so Today warns and restore retries.
+No device test.
+
 2026-12-17 (`fix/deep-hunt-dec17`, deep hunt of alarms, dose log and saved data; each
 finding checked in the code first): **Today's Taken/Skip can be undone** (snackbar Undo,
 `DoseScheduler.undoMark` -> `revertDoseToPending`, conditional on the status it set, so a
@@ -982,8 +1000,9 @@ Normal flow for any change, agent or human:
 1. Branch off `dev`: `git checkout -b <kind>/<short-description> origin/dev`.
 2. Commit, push: `git push -u origin <branch>`.
 3. `gh pr create --base dev`.
-4. Wait for the CI check to pass on the PR.
-5. `gh pr merge --merge` (or ask the user to click merge on GitHub).
+4. Wait for CI, CodeRabbit and a fresh OpenBot Change review on the latest commit.
+   Comment `@openbotgit` after each later push and fix real findings before merging.
+5. Merge with a merge commit, delete the branch and verify CI on dev.
 
 No required review count is set (solo maintainer) — the PR + passing CI is the gate, not a
 second pair of eyes. Don't add required reviewers, CODEOWNERS, or multi-environment deploy
