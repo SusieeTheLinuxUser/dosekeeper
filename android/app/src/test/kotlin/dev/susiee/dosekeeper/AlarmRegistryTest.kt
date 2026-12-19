@@ -5,6 +5,8 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.SharedPreferences
 import android.os.UserManager
+import io.flutter.plugin.common.MethodCall
+import io.flutter.plugin.common.MethodChannel
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -269,6 +271,32 @@ class AlarmRegistryTest {
         // Both fields survive: the deadline to re-arm at, the ring start for the 2 h grace.
         assertEquals(snoozeDeadline, entry(4).getLong("armedAt"))
         assertEquals(ringStart, entry(4).getLong("triggerAt"))
+    }
+
+    @Test fun acknowledgingAnswersFinishesInterruptedCancellationButKeepsSnoozes() {
+        val now = System.currentTimeMillis()
+        val deadline = now + 600_000
+        val prefs = DeviceStorage.prefs(context, BootReceiver.PREFS)
+        val result = object : MethodChannel.Result {
+            override fun success(result: Any?) { assertEquals(true, result) }
+            override fun error(errorCode: String, errorMessage: String?, errorDetails: Any?) {
+                error(errorCode)
+            }
+            override fun notImplemented() = error("ackPendingAction missing")
+        }
+        for ((id, action) in listOf(9L to "TAKEN", 10L to "SKIPPED", 11L to "SNOOZE", 12L to "TAKEN")) {
+            AlarmScheduler.schedule(context, id, deadline, "Later", "",
+                ringStart = now - 60_000, snoozedUntil = deadline)
+            // Process died after saving the answer, before cancelling the alarm.
+            // For 12 the sync is acknowledging an older action.
+            prefs.edit().putString("pending_action_$id", action)
+                .putLong("pending_action_at_$id", if (id == 12L) now + 1 else now).commit()
+            val call = MethodCall("ackPendingAction", mapOf("doseId" to id, "at" to now))
+            assertTrue(AlarmChannel.handle(context, call, result))
+            assertEquals(id == 12L, prefs.contains("pending_action_$id"))
+        }
+        assertEquals(listOf(deadline, deadline), armed())
+        assertEquals(setOf("11", "12"), deviceRegistry().all.keys)
     }
 
     @Test fun secondRecoveryCannotExtendAnExpiredSnooze() {

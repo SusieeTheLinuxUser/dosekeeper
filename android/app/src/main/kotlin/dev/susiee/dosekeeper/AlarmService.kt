@@ -47,11 +47,12 @@ class AlarmService : Service() {
         restoreRinging()
         when (intent?.action) {
             ACTION_RING -> {
-                if (flags and START_FLAG_REDELIVERY != 0) {
-                    // The durable set has every dose from before process death; the
-                    // redelivered intent is only the last one Android received.
+                val due = dueFrom(intent)
+                // A fresh snooze can be answered between receiver and service.
+                // Like redelivery, recheck the store before starting the sound.
+                if (flags and START_FLAG_REDELIVERY != 0 || due.snoozedUntil > 0L) {
                     ringing.clear()
-                    ringingStore.readd(dueFrom(intent)).forEach { ringing[it.id] = it }
+                    ringingStore.readd(due).forEach { ringing[it.id] = it }
                     if (ringing.isEmpty()) {
                         stopSelf(startId)
                         return START_NOT_STICKY
