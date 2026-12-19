@@ -397,6 +397,8 @@ class DoseScheduler {
   /// button) recorded while Dart wasn't running.
   Future<void> applyPendingAlarmActions() async {
     final pending = await AlarmBridge.readPendingActions();
+    PlatformException? firstFailure;
+    StackTrace? firstStack;
     for (final action in pending) {
       // Row existence WITHOUT parsing: Dose.fromRow returns null for a damaged row,
       // but the answer still applies to it (setDoseStatus updates by id) -- keying
@@ -410,8 +412,16 @@ class DoseScheduler {
         }
         // SNOOZE re-arms itself natively; the dose stays pending on purpose.
       }
-      await AlarmBridge.ackPendingAction(action); // last: a sync dying before this replays it
+      try {
+        await AlarmBridge.ackPendingAction(action); // only after the database write
+      } on PlatformException catch (e, stack) {
+        // Android retains the failed answer for retry. Save the others before
+        // arming runs, but still warn Today and stop restore before replacement.
+        firstFailure ??= e;
+        firstStack ??= stack;
+      }
     }
+    if (firstFailure != null) Error.throwWithStackTrace(firstFailure, firstStack!);
   }
 
   Future<void> _cancelReplacedAlarms(void Function() recordFailure) async {

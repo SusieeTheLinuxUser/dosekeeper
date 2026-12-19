@@ -20,6 +20,7 @@ void main() {
   var cancelled = <int>[];
   var scheduleCalls = 0;
   var pendingActions = <Map<String, dynamic>>[];
+  int? failAckId;
   var statusAtAck = <int, DoseStatus?>{}; // what the database held when acked
   var firedEvents = <Map<String, dynamic>>[];
   var firedAtWhenAck = <int, DateTime?>{};
@@ -64,6 +65,7 @@ void main() {
             return pendingActions;
           case 'ackPendingAction':
             final id = args['doseId'] as int;
+            if (id == failAckId) throw PlatformException(code: 'cancel_failed');
             statusAtAck[id] = (await DoseDatabase.instance.dose(id))?.status;
             pendingActions = [
               for (final a in pendingActions)
@@ -100,6 +102,7 @@ void main() {
     cancelled = [];
     scheduleCalls = 0;
     pendingActions = [];
+    failAckId = null;
     statusAtAck = {};
     firedEvents = [];
     firedAtWhenAck = {};
@@ -361,6 +364,27 @@ void main() {
     armed.clear();
     await scheduler.sync(now: now.add(const Duration(minutes: 1)));
     expect(armed.containsKey(restored.id), isFalse);
+  });
+
+  test('a failed cancellation acknowledgement cannot block later answers', () async {
+    final at = DateTime(2026, 11, 9, 9);
+    final first = await db.ensureDose(await addMed(), at);
+    final second = await db.ensureDose(await addMed(), at);
+    pendingActions = [
+      {'doseId': first, 'action': 'TAKEN', 'at': ms(at)},
+      {'doseId': second, 'action': 'SKIPPED', 'at': ms(at)},
+    ];
+    failAckId = first;
+    final now = at.add(const Duration(minutes: 1));
+    await expectLater(scheduler.sync(now: now), throwsA(isA<PlatformException>()));
+    expect((await db.dose(second!))?.status, DoseStatus.skipped);
+    expect(armed.containsKey(second), isFalse);
+    expect(pendingActions.single['doseId'], first);
+
+    failAckId = null;
+    await scheduler.sync(now: now);
+    expect(pendingActions, isEmpty);
+    expect((await db.dose(first!))?.status, DoseStatus.taken);
   });
 
   test('a queued TAKEN action marks the dose and keeps it unarmed', () async {
