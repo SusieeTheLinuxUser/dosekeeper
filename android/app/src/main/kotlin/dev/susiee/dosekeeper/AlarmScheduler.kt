@@ -177,11 +177,7 @@ object AlarmScheduler {
     ): Boolean {
         if (deadline <= 0L) return false
         if (maxOf(start, deadline) < now - LATE_RING_WINDOW_MS) return true
-        val copies = mutableListOf(DeviceStorage.prefs(context, BootReceiver.PREFS))
-        if (DeviceStorage.isUnlocked(context)) {
-            copies += context.getSharedPreferences(BootReceiver.PREFS, Context.MODE_PRIVATE)
-        }
-        val prefs = copies.asReversed().maxBy { it.getLong("pending_action_at_$id", Long.MIN_VALUE) }
+        val prefs = DeviceStorage.latestAction(context, id)
         return when (prefs.getString("pending_action_$id", null)) {
             OutstandingNotifier.ACTION_TAKEN, OutstandingNotifier.ACTION_SKIPPED ->
                 prefs.getLong("pending_action_at_$id", Long.MIN_VALUE) >= start

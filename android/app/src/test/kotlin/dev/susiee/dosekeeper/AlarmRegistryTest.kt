@@ -278,6 +278,37 @@ class AlarmRegistryTest {
         assertEquals(ringStart, entry(4).getLong("triggerAt"))
     }
 
+    private class ChannelResult : MethodChannel.Result {
+        var failed = false
+        override fun success(result: Any?) { failed = false }
+        override fun error(errorCode: String, errorMessage: String?, errorDetails: Any?) { failed = true }
+        override fun notImplemented() = error("missing method")
+    }
+
+    @Test fun explicitCancellationReportsFailedRegistryRemoval() {
+        val storage = CountingRegistry()
+        AlarmScheduler.schedule(context, 9, System.currentTimeMillis() + 600_000, "Later", "")
+        storage.failCommits = true
+        val result = ChannelResult()
+        AlarmChannel.handle(storage.context, MethodCall("cancelDose", mapOf("doseId" to 9L)), result)
+        assertTrue(result.failed)
+    }
+
+    @Test fun olderCredentialAnswerCannotHideOrOutliveANewerSnooze() {
+        val now = System.currentTimeMillis()
+        val native = DeviceStorage.prefs(context, BootReceiver.PREFS)
+        val old = context.getSharedPreferences(BootReceiver.PREFS, 0)
+        old.edit().putString("pending_action_9", "TAKEN").putLong("pending_action_at_9", now - 3000).commit()
+        native.edit().putString("pending_action_9", "SNOOZE").putLong("pending_action_at_9", now - 2000)
+            .putLong("pending_action_snooze_until_9", now - 1000).commit()
+        val due = AlarmService.Due(9, "Later", "", now - 600_000, now - 1000)
+        assertEquals(listOf(due), RingingDoseStore(context).readd(due, now))
+        val call = MethodCall("ackPendingAction", mapOf("doseId" to 9L, "at" to now - 2000))
+        AlarmChannel.handle(context, call, ChannelResult())
+        assertFalse(old.contains("pending_action_9"))
+        assertFalse(native.contains("pending_action_9"))
+    }
+
     @Test fun failedRegistryCleanupKeepsAnswer() = checkFailedCleanup(registryName)
     @Test fun failedRingingCleanupKeepsAnswer() = checkFailedCleanup("dosekeeper_ringing_doses")
     @Test fun failedMarkerWriteKeepsAnswer() = checkFailedCleanup("dosekeeper_answered_doses")

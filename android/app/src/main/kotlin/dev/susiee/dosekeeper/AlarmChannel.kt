@@ -41,8 +41,11 @@ object AlarmChannel {
             }
 
             "cancelDose" -> {
-                AlarmScheduler.cancel(context, (call.argument<Number>("doseId")!!).toLong())
-                result.success(true)
+                if (AlarmScheduler.cancel(context, call.argument<Number>("doseId")!!.toLong())) {
+                    result.success(true)
+                } else {
+                    result.error("cancel_failed", "Could not save alarm cancellation", null)
+                }
             }
 
             /** Outcomes the native alarm screen recorded while Dart wasn't running. */
@@ -83,7 +86,7 @@ object AlarmChannel {
                 // acknowledged, the receiver can no longer see that answer. Match
                 // readPendingActions (latest timestamp, second copy wins ties).
                 val timeKey = "pending_action_at_$doseId"
-                val latest = copies.asReversed().maxBy { it.getLong(timeKey, Long.MIN_VALUE) }
+                val latest = DeviceStorage.latestAction(context, doseId)
                 if (latest.getLong(timeKey, Long.MIN_VALUE) == at) {
                     when (latest.getString("pending_action_$doseId", null)) {
                         OutstandingNotifier.ACTION_TAKEN, OutstandingNotifier.ACTION_SKIPPED -> {
@@ -96,7 +99,8 @@ object AlarmChannel {
                     }
                 }
                 copies.forEach { copy ->
-                    if (copy.getLong("pending_action_at_$doseId", 0L) == at) {
+                    // Clear superseded copies too, or the next sync replays the old answer.
+                    if (copy.getLong(timeKey, Long.MAX_VALUE) <= at) {
                         copy.edit()
                             .remove("pending_action_$doseId")
                             .remove("pending_action_at_$doseId")

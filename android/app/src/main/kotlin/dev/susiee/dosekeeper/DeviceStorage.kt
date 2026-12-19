@@ -21,6 +21,29 @@ import android.util.Log
  * dosekeeper_backup (the backup folder), which only runs unlocked.
  */
 object DeviceStorage {
+    // Before unlock only the device copy is available. Afterwards a retained
+    // pre-migration answer must not hide a newer locked-screen snooze. Match
+    // readPendingActions: the credential copy wins equal timestamps.
+    fun latestAction(context: Context, id: Long): SharedPreferences {
+        val device = prefs(context, BootReceiver.PREFS)
+        if (!isUnlocked(context)) return device
+        val credential = context.getSharedPreferences(BootReceiver.PREFS, Context.MODE_PRIVATE)
+        val key = "pending_action_at_$id"
+        return if (credential.contains("pending_action_$id") &&
+            credential.getLong(key, 0L) >= device.getLong(key, 0L)
+        ) credential else device
+    }
+
+    fun actionHidesRing(context: Context, dose: AlarmService.Due, now: Long): Boolean {
+        if (dose.triggerAt <= 0) return false
+        val prefs = latestAction(context, dose.id)
+        val action = prefs.getString("pending_action_${dose.id}", null) ?: return false
+        if (prefs.getLong("pending_action_at_${dose.id}", Long.MIN_VALUE) < dose.triggerAt) return false
+        // Snooze hides the old ring only until its own deadline.
+        return action != "SNOOZE" ||
+            now < prefs.getLong("pending_action_snooze_until_${dose.id}", Long.MIN_VALUE)
+    }
+
     private val NAMES = listOf(
         "dosekeeper_armed_alarms", BootReceiver.PREFS, "dosekeeper_answered_doses", "dosekeeper_settings",
     )

@@ -366,6 +366,21 @@ void main() {
     expect(armed.containsKey(restored.id), isFalse);
   });
 
+  test('retrying a failed acknowledgement preserves a newer Today answer', () async {
+    final at = DateTime(2026, 11, 9, 9);
+    final id = (await db.ensureDose(await addMed(), at))!;
+    pendingActions = [
+      {'doseId': id, 'action': 'SKIPPED', 'at': ms(at)},
+    ];
+    failAckId = id;
+    await expectLater(scheduler.applyPendingAlarmActions(), throwsA(isA<PlatformException>()));
+    await db.setDoseStatus(id, DoseStatus.taken, at: at.add(const Duration(minutes: 1)));
+    failAckId = null;
+    await scheduler.applyPendingAlarmActions();
+    expect((await db.dose(id))?.status, DoseStatus.taken);
+    expect(pendingActions, isEmpty);
+  });
+
   test('a failed cancellation acknowledgement cannot block later answers', () async {
     final at = DateTime(2026, 11, 9, 9);
     final first = await db.ensureDose(await addMed(), at);

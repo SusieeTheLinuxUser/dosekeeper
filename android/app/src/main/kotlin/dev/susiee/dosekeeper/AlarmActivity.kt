@@ -342,26 +342,7 @@ class AlarmActivity : Activity() {
             // stale copy in the other prefs file -- never hides a ring. Both copies are
             // read, like RingingDoseStore.wasAnsweredForThisRing: a failed migration must
             // not hide one.
-            if (dose.triggerAt <= 0) return false
-            val actionKey = "pending_action_${dose.id}"
-            val actionAtKey = "pending_action_at_${dose.id}"
-            val snoozeUntilKey = "pending_action_snooze_until_${dose.id}"
-            val copies = mutableListOf(DeviceStorage.prefs(context, BootReceiver.PREFS))
-            if (DeviceStorage.isUnlocked(context)) {
-                copies += context.getSharedPreferences(BootReceiver.PREFS, Context.MODE_PRIVATE)
-            }
-            return copies.any {
-                when (val action = it.getString(actionKey, null)) {
-                    null -> false
-                    PendingAction.SNOOZE.name -> {
-                        val until = it.getLong(snoozeUntilKey, Long.MIN_VALUE)
-                        until != Long.MIN_VALUE &&
-                            it.getLong(actionAtKey, Long.MIN_VALUE) >= dose.triggerAt &&
-                            now < until
-                    }
-                    else -> it.getLong(actionAtKey, Long.MIN_VALUE) >= dose.triggerAt
-                }
-            }
+            return DeviceStorage.actionHidesRing(context, dose, now)
         }
 
         /** Dose id -> when it was answered elsewhere. Its own file: Dart drains BootReceiver.PREFS. */

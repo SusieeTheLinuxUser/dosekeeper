@@ -31,7 +31,11 @@ store or answered-marker cleanup fails, the pending answer stays for another syn
 Unlocked recovery also checks retained credential storage. A newer snooze deadline
 replaces the preceding ringing entry, never the reverse. A failed acknowledgement
 leaves that answer queued. Sync applies later answers before reporting the error
-so they cannot be re-armed as pending. Restore still stops before replacement. No device test.
+so they cannot be re-armed as pending. Restore still stops before replacement.
+Recovery, service and screen use the newest accessible action. Acknowledgement
+clears superseded copies too. A replay cannot overwrite a later Today answer.
+Explicit cancellation now reports failed writes so Today warns and restore retries.
+No device test.
 
 2026-12-17 (`fix/deep-hunt-dec17`, deep hunt of alarms, dose log and saved data; each
 finding checked in the code first): **Today's Taken/Skip can be undone** (snackbar Undo,

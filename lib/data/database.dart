@@ -224,8 +224,9 @@ class DoseDatabase {
         'status': status.name,
         'actioned_at': (at ?? DateTime.now()).millisecondsSinceEpoch,
       },
-      where: 'id = ?',
-      whereArgs: [doseId],
+      // A replayed native action must not overwrite a later Today correction.
+      where: at == null ? 'id = ?' : 'id = ? AND (actioned_at IS NULL OR actioned_at <= ?)',
+      whereArgs: [doseId, if (at != null) at.millisecondsSinceEpoch],
     );
   }
 
