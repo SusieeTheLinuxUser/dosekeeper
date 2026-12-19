@@ -185,12 +185,11 @@ object AlarmScheduler {
             // triggerAt for both, which is what they always were.
             val triggerAt = entry?.optLong("triggerAt", 0L) ?: 0L
             val armedAt = entry?.optLong("armedAt", triggerAt) ?: triggerAt
-            // Past the grace the dose is missed and the missed-dose notification takes
-            // over -- but only once the armed deadline has also passed: a snooze whose
-            // deadline is still ahead must still ring after a reboot (without one it
-            // would have), so keep the entry while armedAt is in the future.
+            // Match RingingDoseStore: a real snooze can come due while the phone
+            // is off. A boot retry also moves armedAt, but must never renew grace.
+            val snoozedUntil = entry?.optLong("snoozedUntil", 0L) ?: 0L
             if (doseId == null || entry == null ||
-                (triggerAt < now - LATE_RING_WINDOW_MS && armedAt < now)
+                (maxOf(triggerAt, snoozedUntil) < now - LATE_RING_WINDOW_MS && armedAt < now)
             ) {
                 stale.add(key)
                 continue
@@ -203,9 +202,7 @@ object AlarmScheduler {
                 entry.optString("medName", "Medication"),
                 entry.optString("dosage", ""),
                 ringStart = triggerAt,
-                // Only a real snooze's saved deadline: a late or boot arm also has
-                // armedAt past the dose time, and must not stretch the 2 h grace.
-                snoozedUntil = entry.optLong("snoozedUntil", 0L),
+                snoozedUntil = snoozedUntil,
             )
         }
         if (stale.isNotEmpty()) {

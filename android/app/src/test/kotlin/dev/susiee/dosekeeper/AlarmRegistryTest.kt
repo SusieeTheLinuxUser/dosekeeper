@@ -271,6 +271,33 @@ class AlarmRegistryTest {
         assertEquals(ringStart, entry(4).getLong("triggerAt"))
     }
 
+    @Test fun rebootDoesNotRenewAnExpiredSnooze() {
+        val now = System.currentTimeMillis()
+        val deadline = now - AlarmScheduler.LATE_RING_WINDOW_MS - 60_000L
+        AlarmScheduler.schedule(context, 8, deadline, "Expired", "",
+            ringStart = deadline - 600_000L, snoozedUntil = deadline)
+        reboot()
+
+        AlarmScheduler.rearmAll(context, now)
+
+        assertEquals(emptyList<Long>(), armed())
+        assertFalse(deviceRegistry().contains("8"))
+    }
+
+    @Test fun rebootJustAfterALateSnoozeDeadlineStillRingsIt() {
+        val now = System.currentTimeMillis()
+        val start = now - AlarmScheduler.LATE_RING_WINDOW_MS - 5 * 60_000L
+        val deadline = now - 60_000L
+        AlarmScheduler.schedule(context, 7, deadline, "Snoozed", "", ringStart = start, snoozedUntil = deadline)
+        reboot()
+
+        AlarmScheduler.rearmAll(context, now)
+
+        assertEquals(listOf(now + 10_000), armed())
+        assertEquals(start, entry(7).getLong("triggerAt"))
+        assertEquals(deadline, entry(7).getLong("snoozedUntil"))
+    }
+
     @Test fun aSnoozePastTheGraceIsDroppedAtRebootEvenThoughItsDeadlineWasLater() {
         val now = System.currentTimeMillis()
         val ringStart = now - 2 * 60 * 60 * 1000L - 60_000 // > 2 h ago: the dose is missed
