@@ -1,6 +1,7 @@
 package dev.susiee.dosekeeper
 
 import android.content.Context
+import android.util.Log
 
 /**
  * The user's snooze length, in minutes. Stored natively (its own SharedPreferences file)
@@ -27,7 +28,16 @@ object SnoozePrefs {
     fun setSnoozeMinutes(context: Context, minutes: Int) {
         // Only the allowed choices are ever written, so the fallback above stays a fallback.
         if (minutes !in ALLOWED) return
-        prefs(context).edit().putInt(KEY_SNOOZE_MINUTES, minutes).apply()
+        // commit, not apply: the alarm screen reads this while Dart may not be running,
+        // and a kill in apply()'s ~100 ms write window would silently revert the user's
+        // choice for the next snooze. commit() still changes the in-memory copy when the
+        // disk write fails, so put the old value back -- a retry must not read as saved.
+        val prefs = prefs(context)
+        val before = prefs.getInt(KEY_SNOOZE_MINUTES, 10)
+        if (!prefs.edit().putInt(KEY_SNOOZE_MINUTES, minutes).commit()) {
+            prefs.edit().putInt(KEY_SNOOZE_MINUTES, before).apply()
+            Log.e(TAG, "couldn't persist the snooze length")
+        }
     }
 
     /**
@@ -40,9 +50,17 @@ object SnoozePrefs {
         prefs(context).getBoolean(KEY_VOLUME_RAMP, false)
 
     fun setVolumeRamp(context: Context, enabled: Boolean) {
-        prefs(context).edit().putBoolean(KEY_VOLUME_RAMP, enabled).apply()
+        // Same as setSnoozeMinutes: AlarmService reads this while ringing with no Dart.
+        val prefs = prefs(context)
+        val before = prefs.getBoolean(KEY_VOLUME_RAMP, false)
+        if (!prefs.edit().putBoolean(KEY_VOLUME_RAMP, enabled).commit()) {
+            prefs.edit().putBoolean(KEY_VOLUME_RAMP, before).apply()
+            Log.e(TAG, "couldn't persist the volume-ramp switch")
+        }
     }
 
     private fun prefs(context: Context) =
         DeviceStorage.prefs(context, PREFS)
+
+    private const val TAG = "DoseKeeper/Settings"
 }

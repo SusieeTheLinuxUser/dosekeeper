@@ -268,7 +268,16 @@ class Backup {
   }
 
   static DateTime parseTimestamp(String s) {
-    final parsed = DateTime.tryParse(s);
+    // tryParse returns null for unparseable strings but THROWS RangeError for
+    // out-of-range values (a hand-edited file can hold "+275761-01-01..."), and
+    // decode() promises a FormatException for anything damaged -- so map that
+    // case to "unparseable" too instead of leaking a raw RangeError to callers.
+    final DateTime? parsed;
+    try {
+      parsed = DateTime.tryParse(s);
+    } on RangeError {
+      parsed = null;
+    }
     if (parsed == null) throw FormatException('invalid timestamp "$s"');
     return parsed.toLocal();
   }

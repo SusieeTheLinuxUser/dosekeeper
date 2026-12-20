@@ -1,0 +1,142 @@
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+import 'package:dosekeeper/data/database.dart';
+import 'package:dosekeeper/models/medication.dart';
+import 'package:dosekeeper/services/backup_format.dart';
+import 'package:dosekeeper/services/scheduler.dart';
+import 'package:dosekeeper/ui/backup_page.dart';
+
+/// Picking a backup folder that already holds backups offers a restore before
+/// the first backup can overwrite today's file. If the NEWEST file is damaged
+/// (an interrupted write from an old version, a hand edit), that file must not
+/// abort the whole pick -- the pending-folder finally would discard the picked
+/// folder and the user could not even reach "keep this phone's data" from this
+/// attempt. The flow must say why, offer the next-oldest file, and still reach
+/// the keep-and-confirm path.
+///
+/// Own file on purpose: it completes a BackupService run (the serial-run guard
+/// is rooted in the zone of the first widget test that touches it).
+void main() {
+  setUpAll(() async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    sqfliteFfiInit();
+    databaseFactory = databaseFactoryFfi;
+    // Temp databases path, so nothing touches a real one (same as rearm_test).
+    await databaseFactory.setDatabasesPath(
+        (await Directory.systemTemp.createTemp('dosekeeper_folder_damaged')).path);
+  });
+
+  Future<void> pumpUntil(
+    WidgetTester tester,
+    Finder finder, {
+    bool untilAbsent = false,
+    int maxTurns = 300,
+  }) async {
+    for (var i = 0; i < maxTurns; i++) {
+      await tester
+          .runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+      await tester.pump();
+      final present = finder.evaluate().isNotEmpty;
+      if (present != untilAbsent) return;
+    }
+    fail('condition not reached');
+  }
+
+  testWidgets(
+      'a damaged newest backup file is skipped with a reason; the pick still '
+      'reaches keep-and-confirm instead of discarding the folder', (tester) async {
+    var confirmed = false;
+    var discarded = false;
+    var wrote = false;
+    const newest = 'dosekeeper-backup-2026-12-20.json';
+    const older = 'dosekeeper-backup-2026-12-19.json';
+    final healthy = Backup(
+      exportedAt: DateTime(2026, 12, 19, 8),
+      medications: const [
+        Medication(
+            id: 1, name: 'Old med', timesOfDay: [600], daysOfWeek: Medication.everyDay),
+      ],
+      doses: const [],
+    ).encode();
+
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      const MethodChannel('dev.susiee.dosekeeper/alarms'),
+      (call) async {
+        switch (call.method) {
+          case 'backupStatus':
+            return confirmed
+                ? <String, Object?>{'folderName': 'Old folder'}
+                : <String, Object?>{};
+          case 'googleBackupEnabled':
+            return false;
+          case 'pickBackupFolder':
+            return <String, Object?>{'folderName': 'Old folder'};
+          case 'listBackups':
+            return [newest, older];
+          case 'readBackup':
+            final name = (call.arguments as Map)['name'] as String;
+            // The newest file is damaged; the older one is a healthy backup.
+            return name == newest ? 'this is not json' : healthy;
+          case 'confirmBackupFolder':
+            confirmed = true;
+            return null;
+          case 'discardBackupFolder':
+            discarded = true;
+            return null;
+          case 'writeBackup':
+            wrote = true;
+            return null;
+          case 'readPendingActions':
+            return <Object?>[];
+          case 'readFiredEvents':
+            return <Object?>[];
+          case 'outstandingDismissedThrough':
+            return 0;
+          case 'cancelDose':
+            return true;
+          case 'scheduleDose':
+            return true;
+          default:
+            return null;
+        }
+      },
+    );
+
+    // One medication on the phone, so the keep-path backup has something to write.
+    await tester.runAsync(() async {
+      await DoseDatabase.instance.upsertMedication(const Medication(
+        name: 'Phone med',
+        timesOfDay: [540],
+        daysOfWeek: Medication.everyDay,
+      ));
+    });
+
+    await tester.pumpWidget(
+        MaterialApp(home: BackupPage(scheduler: DoseScheduler())));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Choose backup folder'));
+    // First offer: the damaged newest file. Answer Restore.
+    await pumpUntil(tester, find.text('This folder has backups'));
+    await tester.tap(find.widgetWithText(FilledButton, 'Restore'));
+    // The damaged file is reported by name and skipped, not fatal.
+    await pumpUntil(tester, find.textContaining("Couldn't read $newest"));
+    // The next-oldest file is offered instead of the pick being aborted.
+    await pumpUntil(tester, find.text("Keep this phone's data"));
+    await tester.tap(find.text("Keep this phone's data"));
+    // Keep-and-confirm ran: folder confirmed, today's backup written there.
+    await pumpUntil(
+        tester, find.textContaining('Backups will be saved to Old folder'));
+
+    expect(confirmed, isTrue, reason: 'the picked folder must be confirmed');
+    expect(wrote, isTrue, reason: 'the keep-path backup must be written');
+    expect(discarded, isFalse,
+        reason: 'a damaged file must not make the flow discard the pending folder');
+    expect(tester.takeException(), isNull);
+  });
+}

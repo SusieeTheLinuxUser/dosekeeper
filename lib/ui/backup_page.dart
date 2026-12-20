@@ -108,8 +108,21 @@ class _BackupPageState extends State<BackupPage> {
             if (!mounted) return; // nobody to ask: don't write over what is there
             final restore = await _askRestoreFromFolder(existing.first);
             if (restore != true) break; // keep this phone's data
-            final backup =
-                Backup.decode(await BackupBridge.read(existing.first, pending: true));
+            // One damaged or unreadable file must not abort the whole pick: the
+            // finally below would discard the pending folder, and the user could
+            // not even reach "keep this phone's data" from this attempt. Say why,
+            // offer the next-oldest file instead, and fall through to keep when
+            // none are readable. (A failed _restore below still aborts on purpose:
+            // then no automatic backup may overwrite the file being restored.)
+            final Backup backup;
+            try {
+              backup = Backup.decode(
+                  await BackupBridge.read(existing.first, pending: true));
+            } catch (e) {
+              _toast("Couldn't read ${existing.first}: $e");
+              existing.removeAt(0);
+              continue;
+            }
             // Confirmed once the data is replaced but before the restore's own backup:
             // that backup lands in this folder, the old folder's file for today keeps
             // the pre-restore data, and a failed restore leaves this folder unconfirmed

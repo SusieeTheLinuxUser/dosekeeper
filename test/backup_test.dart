@@ -156,6 +156,27 @@ void main() {
       );
     });
 
+    test('rejects an out-of-range timestamp as damaged, not a raw RangeError', () {
+      // DateTime.tryParse returns null for unparseable strings but THROWS
+      // RangeError for out-of-range values (a hand-edited file can hold a
+      // "+275761-..." year). decode() promises a FormatException for anything
+      // damaged, so that case must not leak to callers as a raw RangeError.
+      final bad = tampered((j) => j['exportedAt'] = '+275761-01-01T00:00:00.000Z');
+      expect(() => Backup.decode(bad), throwsFormatException);
+      expect(
+        () => Backup.decode(tampered((j) =>
+            (j['doses'] as List).first['scheduledAt'] = '+300000-01-01T00:00:00.000Z')),
+        throwsFormatException,
+      );
+      try {
+        Backup.decode(bad);
+        fail('decode should have thrown');
+      } on FormatException catch (e) {
+        expect(e.message, contains('damaged'),
+            reason: 'the caller must get the user-facing damaged message');
+      }
+    });
+
     test('rejects boundary times 24:00 and 09:60', () {
       expect(
         () => Backup.decode(
