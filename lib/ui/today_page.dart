@@ -98,7 +98,21 @@ class TodayPageState extends State<TodayPage> {
   }
 
   Future<void> _load() async {
-    await widget.scheduler.sync(); // applies alarm-screen/notification answers first
+    // sync() arms the alarms first and only then rethrows a failed pre-step (e.g.
+    // a persistently failing answer acknowledgement on a full disk). That throw
+    // must not blank the dose list: the doses are in the database and the alarms
+    // are armed. Record the failure for the warning card and load the list as
+    // stored -- the same way MedicationsPage treats a failed post-save sync
+    // ("Change saved, but alarms couldn't be updated").
+    String? syncError;
+    try {
+      await widget.scheduler.sync(); // applies alarm-screen/notification answers first
+    } catch (e, st) {
+      debugPrint('Today sync failed: $e\n$st');
+      syncError =
+          "Couldn't finish the alarm refresh. The list below is as stored. "
+          'Tap Retry to try again.';
+    }
 
     final now = DateTime.now();
     final start = DateTime(now.year, now.month, now.day);
@@ -112,8 +126,12 @@ class TodayPageState extends State<TodayPage> {
     final alarmChannelBlocked = await AlarmBridge.isAlarmChannelBlocked();
     final bootRearmStale = await AlarmBridge.bootRearmStale();
     final batteryLow = await AlarmBridge.isBatteryLow();
-    // After sync, so the backup includes anything just drained from the alarm screen.
-    final backup = await BackupService.instance.backUpQuietly();
+    // After sync, so the backup includes anything just drained from the alarm
+    // screen -- but only when sync succeeded: a failed drain means queued native
+    // answers are not in the database yet, and replacing today's recovery file
+    // with that snapshot could omit them (backUpQuietly's answersUndrained).
+    final backup = await BackupService.instance
+        .backUpQuietly(answersUndrained: syncError != null);
     final adherence = await _db.dailyAdherence(
       DateTime(now.year, now.month, now.day - 26 * 7),
       tomorrow,
@@ -162,7 +180,11 @@ class TodayPageState extends State<TodayPage> {
       _backupsOn = backup?.enabled ?? true;
       _backupError = BackupService.instance.lastError;
       _adherence = adherence;
-      _loadError = logError;
+      // Both failures must show: a damaged as-needed log AND a failed alarm
+      // refresh hide different things (the PRN section vs. alarm-screen
+      // answers), and one must not mask the other.
+      final errors = [logError, syncError].whereType<String>().toList();
+      _loadError = errors.isEmpty ? null : errors.join('\n');
       _loading = false;
     });
   }

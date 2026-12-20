@@ -77,6 +77,10 @@ object BackupStore {
             .remove(KEY_PENDING_TREE_URI)
             .apply()
         if (previous != null && previous != pending) {
+            // The last-backup timestamp belongs to the previous folder: shown under
+            // the new folder's name it would claim a fresh backup exists there
+            // before one has run in it.
+            prefs(context).edit().remove(KEY_LAST_BACKUP_AT).apply()
             releaseGrant(context, Uri.parse(previous))
         }
     }

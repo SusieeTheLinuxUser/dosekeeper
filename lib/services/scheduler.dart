@@ -438,6 +438,14 @@ class DoseScheduler {
     await _db.acknowledgeCancellations(cancelled);
   }
 
+  /// Set when the sync() at the end of [restore] failed AFTER the replacement had
+  /// already committed: the data is restored, but that run did not necessarily arm
+  /// every alarm (a DB failure in _materialiseDoses or _armAlarms aborts arming
+  /// before [unarmedAlarms] is updated, and doses never created are never counted).
+  /// The backup page reads this once, right after restore(), to toast honestly
+  /// instead of "Alarms re-armed". Cleared at the start of every restore.
+  String? lastRestoreSyncError;
+
   /// Replaces every medication and all history with [backup]'s, then re-arms alarms
   /// for the restored schedule.
   ///
@@ -450,6 +458,7 @@ class DoseScheduler {
   /// again (10 s later) even if it already rang: a dose snoozed at restore time would
   /// otherwise never ring again.
   Future<void> restore(Backup backup, {DateTime? now}) async {
+    lastRestoreSyncError = null;
     await applyPendingAlarmActions();
     await _applyFiredAlarmEvents();
     await _db.replaceAll(backup.medications, backup.doses, backup.prnLogs);
@@ -458,7 +467,21 @@ class DoseScheduler {
       for (final d in await _db.upcomingPendingDoses(at.subtract(Dose.missedAfter), at))
         if (d.id != null) d.id!,
     ]);
-    await sync(now: now);
+    // The replacement is committed by now, and sync() arms the restored alarms
+    // before it rethrows a failed pre-step (a refused answer acknowledgement).
+    // A failure here must not make the caller report the restore as failed --
+    // the data IS restored; a backup page would otherwise toast "Failed" and
+    // skip confirming the new backup folder. But it must not claim "Alarms
+    // re-armed" either: a failure inside _materialiseDoses/_armAlarms aborts
+    // arming entirely. So record it in [lastRestoreSyncError] for the caller;
+    // the failing step stays queued (answers are retried, refused cancels are
+    // counted) and the next refresh's sync reports it again on Today.
+    try {
+      await sync(now: now);
+    } catch (e, st) {
+      debugPrint('sync after restore failed: $e\n$st');
+      lastRestoreSyncError = '$e';
+    }
   }
 
   Future<void> markTaken(int doseId) =>
