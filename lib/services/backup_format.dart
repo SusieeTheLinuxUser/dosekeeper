@@ -272,7 +272,7 @@ class Backup {
     // out-of-range values (a hand-edited file can hold "+275761-01-01..."), and
     // decode() promises a FormatException for anything damaged -- so map that
     // case to "unparseable" too instead of leaking a raw RangeError to callers.
-    final DateTime? parsed;
+    DateTime? parsed;
     try {
       parsed = DateTime.tryParse(s);
     } on RangeError {
