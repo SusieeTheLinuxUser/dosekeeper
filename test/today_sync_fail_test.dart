@@ -7,6 +7,7 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import 'package:dosekeeper/data/database.dart';
 import 'package:dosekeeper/models/medication.dart';
+import 'package:dosekeeper/services/backup_service.dart';
 import 'package:dosekeeper/services/scheduler.dart';
 import 'package:dosekeeper/ui/today_page.dart';
 
@@ -35,6 +36,7 @@ void main() {
       (tester) async {
     var scheduleCalls = 0;
     var readCalls = 0;
+    var writeCalls = 0;
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
       const MethodChannel('dev.susiee.dosekeeper/alarms'),
       (call) async => switch (call.method) {
@@ -58,7 +60,10 @@ void main() {
             'hasNotificationPermission' => true,
             'isBatteryLow' => false,
             'backupStatus' => <String, Object?>{'folderName': 'Backups'},
-            'writeBackup' => null,
+            'writeBackup' => () {
+                writeCalls++;
+                return null;
+              }(),
             'listBackups' => <String>[],
             _ => null,
           },
@@ -95,6 +100,12 @@ void main() {
         reason: 'sync armed the alarms before rethrowing, and that must stay true');
     expect(find.text("Couldn't load today's doses"), findsNothing,
         reason: 'the load must not be reported as failed when the doses were read');
+    // The automatic backup must NOT have replaced today's file: the drain failed,
+    // so a snapshot now could omit the queued alarm-screen answers.
+    expect(writeCalls, 0,
+        reason: 'a degraded refresh must not overwrite the daily recovery file');
+    expect(BackupService.instance.lastError, contains('left unchanged'),
+        reason: 'the skipped backup is reported, not silent');
 
     final readsBefore = readCalls;
     await tester.tap(find.text('Retry'));
@@ -108,6 +119,8 @@ void main() {
         reason: 'Retry runs the sync again');
     expect(find.text('Sertraline'), findsOneWidget,
         reason: 'the tile stays after the retry (the failure persists in this fake)');
+    expect(writeCalls, 0,
+        reason: 'the retry also skips the backup while the drain keeps failing');
     expect(tester.takeException(), isNull);
   });
 }

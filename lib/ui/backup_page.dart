@@ -221,9 +221,11 @@ class _BackupPageState extends State<BackupPage> {
       return true;
     }
     if (syncFailed) {
+      // The cancellation queue may not have been processed either: old alarms
+      // of the replaced schedule can still be armed. Safe side: say so.
       final extra = refused > 0 ? ' Android refused $refused new alarm(s).' : '';
       _toast('Restored ${backup.medications.length} medication(s), but alarms couldn\'t be '
-          'fully updated.$extra Open Today and tap Retry.');
+          'fully updated — old alarms may still ring.$extra Open Today and tap Retry.');
       return true;
     }
     _toast(refused == 0

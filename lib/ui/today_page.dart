@@ -126,8 +126,12 @@ class TodayPageState extends State<TodayPage> {
     final alarmChannelBlocked = await AlarmBridge.isAlarmChannelBlocked();
     final bootRearmStale = await AlarmBridge.bootRearmStale();
     final batteryLow = await AlarmBridge.isBatteryLow();
-    // After sync, so the backup includes anything just drained from the alarm screen.
-    final backup = await BackupService.instance.backUpQuietly();
+    // After sync, so the backup includes anything just drained from the alarm
+    // screen -- but only when sync succeeded: a failed drain means queued native
+    // answers are not in the database yet, and replacing today's recovery file
+    // with that snapshot could omit them (backUpQuietly's answersUndrained).
+    final backup = await BackupService.instance
+        .backUpQuietly(answersUndrained: syncError != null);
     final adherence = await _db.dailyAdherence(
       DateTime(now.year, now.month, now.day - 26 * 7),
       tomorrow,

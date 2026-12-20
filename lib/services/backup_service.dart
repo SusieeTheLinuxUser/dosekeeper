@@ -120,7 +120,30 @@ class BackupService {
   /// error from the snapshot transaction (full disk) or an unexpected channel
   /// error escaping into the Today load would replace the whole dose list with
   /// "Couldn't load today's doses", while the doses are fine and the alarms armed.
-  Future<BackupFolderStatus?> backUpQuietly() async {
+  ///
+  /// [answersUndrained] is set by the caller when its sync() failed before the
+  /// native alarm-screen answers were drained into the database: a snapshot taken
+  /// now could omit them, so today's recovery file must NOT be replaced (the
+  /// guarantee at the top of this class -- taps are drained before every export --
+  /// would break, and a restore from the file could not recover answers that exist
+  /// only on this phone). The skip is recorded in [lastError]; the folder status is
+  /// still returned so the caller renders it correctly.
+  Future<BackupFolderStatus?> backUpQuietly({bool answersUndrained = false}) async {
+    if (answersUndrained) {
+      lastError = "today's backup file was left unchanged: the alarm refresh failed "
+          'before queued alarm-screen answers were imported, and a snapshot taken '
+          'now could omit them. It runs again on the next refresh.';
+      try {
+        return await BackupBridge.status();
+      } on PlatformException catch (e) {
+        lastError = e.message ?? e.code;
+        return null;
+      } catch (e, st) {
+        debugPrint('backup status failed: $e\n$st');
+        lastError = '$e';
+        return null;
+      }
+    }
     try {
       return await backUp();
     } on PlatformException catch (e) {
