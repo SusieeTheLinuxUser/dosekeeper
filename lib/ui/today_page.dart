@@ -176,7 +176,11 @@ class TodayPageState extends State<TodayPage> {
       _backupsOn = backup?.enabled ?? true;
       _backupError = BackupService.instance.lastError;
       _adherence = adherence;
-      _loadError = logError ?? syncError;
+      // Both failures must show: a damaged as-needed log AND a failed alarm
+      // refresh hide different things (the PRN section vs. alarm-screen
+      // answers), and one must not mask the other.
+      final errors = [logError, syncError].whereType<String>().toList();
+      _loadError = errors.isEmpty ? null : errors.join('\n');
       _loading = false;
     });
   }

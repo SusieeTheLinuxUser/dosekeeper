@@ -105,6 +105,11 @@ void main() {
     // committed, so the caller reported a failed restore for a landed one.
     await scheduler.restore(backup, now: now);
 
+    // The swallowed sync error is surfaced for the caller (the backup page
+    // toasts "couldn't be fully updated" instead of "Alarms re-armed").
+    expect(scheduler.lastRestoreSyncError, isNotNull);
+    expect(scheduler.lastRestoreSyncError, contains('read_failed'));
+
     final meds = await db.medications();
     expect(meds.single.name, 'Restored',
         reason: 'the backup was applied -- restore must not undo or fail it now');
