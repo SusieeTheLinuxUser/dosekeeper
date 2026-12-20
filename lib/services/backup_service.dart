@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import '../data/database.dart';
@@ -115,7 +116,10 @@ class BackupService {
 
   /// [backUp] for the automatic path: failures are recorded in [lastError] for the
   /// Today screen instead of thrown, so a broken backup never breaks the alarms'
-  /// refresh.
+  /// refresh. Every failure type is caught, not just the expected two: a sqflite
+  /// error from the snapshot transaction (full disk) or an unexpected channel
+  /// error escaping into the Today load would replace the whole dose list with
+  /// "Couldn't load today's doses", while the doses are fine and the alarms armed.
   Future<BackupFolderStatus?> backUpQuietly() async {
     try {
       return await backUp();
@@ -124,6 +128,10 @@ class BackupService {
       return null;
     } on FormatException catch (e) {
       lastError = e.message;
+      return null;
+    } catch (e, st) {
+      debugPrint('Automatic backup failed: $e\n$st');
+      lastError = '$e';
       return null;
     }
   }

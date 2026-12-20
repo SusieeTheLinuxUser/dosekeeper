@@ -458,7 +458,18 @@ class DoseScheduler {
       for (final d in await _db.upcomingPendingDoses(at.subtract(Dose.missedAfter), at))
         if (d.id != null) d.id!,
     ]);
-    await sync(now: now);
+    // The replacement is committed by now, and sync() arms the restored alarms
+    // before it rethrows a failed pre-step (a refused answer acknowledgement, a
+    // full disk). That error must not make the caller report the restore as
+    // failed -- the data IS restored and the alarms are armed; a backup page
+    // would otherwise toast "Failed" and skip confirming the new backup folder.
+    // The failing step stays queued (answers are retried, refused cancels are
+    // counted) and the next refresh's sync reports it again on Today.
+    try {
+      await sync(now: now);
+    } catch (e, st) {
+      debugPrint('sync after restore failed: $e\n$st');
+    }
   }
 
   Future<void> markTaken(int doseId) =>

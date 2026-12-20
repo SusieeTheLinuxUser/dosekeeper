@@ -98,7 +98,21 @@ class TodayPageState extends State<TodayPage> {
   }
 
   Future<void> _load() async {
-    await widget.scheduler.sync(); // applies alarm-screen/notification answers first
+    // sync() arms the alarms first and only then rethrows a failed pre-step (e.g.
+    // a persistently failing answer acknowledgement on a full disk). That throw
+    // must not blank the dose list: the doses are in the database and the alarms
+    // are armed. Record the failure for the warning card and load the list as
+    // stored -- the same way MedicationsPage treats a failed post-save sync
+    // ("Change saved, but alarms couldn't be updated").
+    String? syncError;
+    try {
+      await widget.scheduler.sync(); // applies alarm-screen/notification answers first
+    } catch (e, st) {
+      debugPrint('Today sync failed: $e\n$st');
+      syncError =
+          "Couldn't finish the alarm refresh. The list below is as stored. "
+          'Tap Retry to try again.';
+    }
 
     final now = DateTime.now();
     final start = DateTime(now.year, now.month, now.day);
@@ -162,7 +176,7 @@ class TodayPageState extends State<TodayPage> {
       _backupsOn = backup?.enabled ?? true;
       _backupError = BackupService.instance.lastError;
       _adherence = adherence;
-      _loadError = logError;
+      _loadError = logError ?? syncError;
       _loading = false;
     });
   }

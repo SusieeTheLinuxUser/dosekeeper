@@ -76,13 +76,18 @@ void main() {
         reason: 'the first load must have worked');
     expect(find.textContaining("Couldn't load today's doses"), findsNothing);
 
-    // The next refresh fails, the way resume / tab switch / pull-to-refresh
-    // trigger it: the same unawaited refresh() call.
+    // The next refresh fails in sync(), the way resume / tab switch /
+    // pull-to-refresh trigger it: the same unawaited refresh() call. sync()
+    // arms the alarms before rethrowing, so the load goes on and the failure
+    // shows as a banner above the kept doses.
     scheduler.failNextSync = true;
     tester.state<TodayPageState>(find.byType(TodayPage)).refresh();
     for (var i = 0;
         i < 400 &&
-            find.textContaining("Couldn't load today's doses").evaluate().isEmpty;
+            find
+                .textContaining("Couldn't finish the alarm refresh")
+                .evaluate()
+                .isEmpty;
         i++) {
       await tester
           .runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
@@ -91,8 +96,8 @@ void main() {
 
     expect(find.textContaining('Sertraline'), findsOneWidget,
         reason: 'a failed later refresh must not blank the loaded doses');
-    expect(find.textContaining("Couldn't load today's doses"), findsOneWidget,
-        reason: 'the failure must be visible, not silent');
+    expect(find.textContaining("Couldn't finish the alarm refresh"), findsOneWidget,
+        reason: 'the sync failure must be visible as a banner, not silent');
     expect(find.byType(CircularProgressIndicator), findsNothing);
     expect(find.text('Nothing scheduled today'), findsNothing,
         reason: 'the doses are still there; the page must not claim otherwise');
