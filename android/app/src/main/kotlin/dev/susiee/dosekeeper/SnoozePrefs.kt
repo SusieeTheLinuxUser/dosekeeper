@@ -25,19 +25,27 @@ object SnoozePrefs {
         return if (v in ALLOWED) v else 10
     }
 
-    fun setSnoozeMinutes(context: Context, minutes: Int) {
+    /**
+     * True when the value is stored (or already was). False on a refused write
+     * (full disk): the in-memory copy is rolled back, so the caller must report
+     * the failure to Dart instead of letting the tap read as saved.
+     */
+    fun setSnoozeMinutes(context: Context, minutes: Int): Boolean {
         // Only the allowed choices are ever written, so the fallback above stays a fallback.
-        if (minutes !in ALLOWED) return
+        if (minutes !in ALLOWED) return false
+        val prefs = prefs(context)
+        val before = prefs.getInt(KEY_SNOOZE_MINUTES, 10)
+        if (before == minutes) return true // unchanged: nothing to persist
         // commit, not apply: the alarm screen reads this while Dart may not be running,
         // and a kill in apply()'s ~100 ms write window would silently revert the user's
         // choice for the next snooze. commit() still changes the in-memory copy when the
         // disk write fails, so put the old value back -- a retry must not read as saved.
-        val prefs = prefs(context)
-        val before = prefs.getInt(KEY_SNOOZE_MINUTES, 10)
         if (!prefs.edit().putInt(KEY_SNOOZE_MINUTES, minutes).commit()) {
             prefs.edit().putInt(KEY_SNOOZE_MINUTES, before).apply()
             Log.e(TAG, "couldn't persist the snooze length")
+            return false
         }
+        return true
     }
 
     /**
@@ -49,14 +57,18 @@ object SnoozePrefs {
     fun volumeRamp(context: Context): Boolean =
         prefs(context).getBoolean(KEY_VOLUME_RAMP, false)
 
-    fun setVolumeRamp(context: Context, enabled: Boolean) {
-        // Same as setSnoozeMinutes: AlarmService reads this while ringing with no Dart.
+    /** Same contract as [setSnoozeMinutes]: false when the write was refused. */
+    fun setVolumeRamp(context: Context, enabled: Boolean): Boolean {
+        // AlarmService reads this while ringing with no Dart.
         val prefs = prefs(context)
         val before = prefs.getBoolean(KEY_VOLUME_RAMP, false)
+        if (before == enabled) return true
         if (!prefs.edit().putBoolean(KEY_VOLUME_RAMP, enabled).commit()) {
             prefs.edit().putBoolean(KEY_VOLUME_RAMP, before).apply()
             Log.e(TAG, "couldn't persist the volume-ramp switch")
+            return false
         }
+        return true
     }
 
     private fun prefs(context: Context) =

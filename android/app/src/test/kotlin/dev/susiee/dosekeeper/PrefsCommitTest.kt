@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.SharedPreferences
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -105,20 +106,21 @@ class PrefsCommitTest {
         }
     }
 
-    @Test fun aFailedSnoozeLengthCommitKeepsTheStoredValue() {
+    @Test fun aFailedSnoozeLengthCommitKeepsTheStoredValueAndReportsRefusal() {
         val stats = Stats().apply { failCommits = true }
         val ctx = wrapped("dosekeeper_settings", stats)
         assertEquals(10, SnoozePrefs.snoozeMinutes(ctx))
-        SnoozePrefs.setSnoozeMinutes(ctx, 30)
+        assertFalse("a refused write must be reported so the channel can error",
+            SnoozePrefs.setSnoozeMinutes(ctx, 30))
         assertEquals("the alarm path commits, it does not apply", 1, stats.commits)
         assertEquals("a failed commit must not read as saved", 10, SnoozePrefs.snoozeMinutes(ctx))
     }
 
-    @Test fun aFailedVolumeRampCommitKeepsTheStoredValue() {
+    @Test fun aFailedVolumeRampCommitKeepsTheStoredValueAndReportsRefusal() {
         val stats = Stats().apply { failCommits = true }
         val ctx = wrapped("dosekeeper_settings", stats)
         assertFalse(SnoozePrefs.volumeRamp(ctx))
-        SnoozePrefs.setVolumeRamp(ctx, true)
+        assertFalse(SnoozePrefs.setVolumeRamp(ctx, true))
         assertEquals(1, stats.commits)
         assertFalse(SnoozePrefs.volumeRamp(ctx))
     }
@@ -126,9 +128,12 @@ class PrefsCommitTest {
     @Test fun aSuccessfulSnoozeLengthWriteCommitsAndSticks() {
         val stats = Stats()
         val ctx = wrapped("dosekeeper_settings", stats)
-        SnoozePrefs.setSnoozeMinutes(ctx, 30)
+        assertTrue(SnoozePrefs.setSnoozeMinutes(ctx, 30))
         assertEquals(1, stats.commits)
         assertEquals(30, SnoozePrefs.snoozeMinutes(ctx))
+        // Re-saving the same value needs no write but still reports success.
+        assertTrue(SnoozePrefs.setSnoozeMinutes(ctx, 30))
+        assertEquals(1, stats.commits)
     }
 
     @Test fun aFailedDismissalCommitKeepsTheOldCutoff() {

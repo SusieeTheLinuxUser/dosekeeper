@@ -224,16 +224,27 @@ class MainActivity : FlutterActivity() {
                     "getSnoozeMinutes" -> result.success(SnoozePrefs.snoozeMinutes(this))
 
                     "setSnoozeMinutes" -> {
-                        SnoozePrefs.setSnoozeMinutes(this, (call.argument<Number>("minutes") ?: 10).toInt())
-                        result.success(SnoozePrefs.snoozeMinutes(this))
+                        val minutes = (call.argument<Number>("minutes") ?: 10).toInt()
+                        // A refused commit (e.g. full disk) must reach Dart as a channel
+                        // error, so the settings UI toasts "couldn't save" instead of
+                        // silently keeping the old value.
+                        if (SnoozePrefs.setSnoozeMinutes(this, minutes)) {
+                            result.success(SnoozePrefs.snoozeMinutes(this))
+                        } else {
+                            result.error("save_failed", "Could not save the snooze length", null)
+                        }
                     }
 
                     /** The volume-ramp switch; native, so AlarmService can ring without Dart. */
                     "getVolumeRamp" -> result.success(SnoozePrefs.volumeRamp(this))
 
                     "setVolumeRamp" -> {
-                        SnoozePrefs.setVolumeRamp(this, call.argument<Boolean>("enabled") == true)
-                        result.success(SnoozePrefs.volumeRamp(this))
+                        val enabled = call.argument<Boolean>("enabled") == true
+                        if (SnoozePrefs.setVolumeRamp(this, enabled)) {
+                            result.success(SnoozePrefs.volumeRamp(this))
+                        } else {
+                            result.error("save_failed", "Could not save the setting", null)
+                        }
                     }
 
                     "openUrl" -> {
