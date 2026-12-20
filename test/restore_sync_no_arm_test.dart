@@ -12,11 +12,11 @@ import 'package:dosekeeper/services/scheduler.dart';
 import 'package:dosekeeper/ui/backup_page.dart';
 
 /// A restore whose post-replacement sync fails BEFORE arming runs (a full disk in
-/// materialise/_armAlarms) must not toast "Alarms re-armed": the data is restored,
-/// but that run never reached scheduleDose. ANY post-restore sync error -- not only
-/// an arming failure -- must produce the "couldn't be fully updated" toast, and it
-/// must win over the refusal-only toasts, folding their detail in (here the seed
-/// sync left a refused cancellation behind, so old alarms may still ring).
+/// materialise/_armAlarms, or a failed read of the cancellation queue) must not
+/// toast "Alarms re-armed": the data is restored, but that run never reached
+/// scheduleDose. The toast must be "couldn't be fully updated" AND must ALWAYS say
+/// "old alarms may still ring" -- even when uncancelledOrphans == 0, because a
+/// failed queue read counts no refusals while every old alarm may still be set.
 ///
 /// Own file on purpose: BackupService's serial-run guard is rooted in the zone of
 /// the first widget test that touches it, so a test whose restore completes a full
@@ -30,71 +30,48 @@ void main() {
         (await Directory.systemTemp.createTemp('dosekeeper_restore_no_arm_test')).path);
   });
 
-  testWidgets('a restore whose post-restore sync never arms does not claim re-armed',
+  testWidgets('a failed post-restore sync never claims re-armed and always warns about old alarms',
       (tester) async {
     var scheduleCalls = 0;
-    final failCancelIds = <int>{};
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
       const MethodChannel('dev.susiee.dosekeeper/alarms'),
-      (call) async {
-        final args = call.arguments is Map
-            ? Map<Object?, Object?>.from(call.arguments as Map)
-            : const {};
-        switch (call.method) {
-          case 'backupStatus':
-            return <String, Object?>{}; // backups off: no write path
-          case 'googleBackupEnabled':
-            return false;
-          case 'pickBackupFile':
-            return Backup(
-              exportedAt: DateTime(2026, 11, 29, 8),
-              medications: const [
-                Medication(
-                    id: 1,
-                    name: 'Restored',
-                    timesOfDay: [600],
-                    daysOfWeek: Medication.everyDay),
-              ],
-              doses: const [],
-            ).encode();
-          case 'readPendingActions':
-            return <Object?>[];
-          case 'readFiredEvents':
-            return <Object?>[];
-          case 'outstandingDismissedThrough':
-            return 0;
-          case 'cancelDose':
-            if (failCancelIds.contains(args['doseId'])) {
-              throw PlatformException(code: 'cancel_failed');
-            }
-            return null;
-          case 'scheduleDose':
-            scheduleCalls++;
-            return true;
-          default:
-            return null;
-        }
-      },
+      (call) async => switch (call.method) {
+            'backupStatus' => <String, Object?>{}, // backups off: no write path
+            'googleBackupEnabled' => false,
+            'pickBackupFile' => Backup(
+                exportedAt: DateTime(2026, 11, 29, 8),
+                medications: const [
+                  Medication(
+                      id: 1,
+                      name: 'Restored',
+                      timesOfDay: [600],
+                      daysOfWeek: Medication.everyDay),
+                ],
+                doses: const [],
+              ).encode(),
+            'readPendingActions' => <Object?>[],
+            'readFiredEvents' => <Object?>[],
+            'outstandingDismissedThrough' => 0,
+            'cancelDose' => null,
+            'scheduleDose' => () {
+                scheduleCalls++;
+                return true;
+              }(),
+            _ => null,
+          },
     );
 
-    // sync() dies at entry while the flag is set -- before any arming -- exactly
-    // the shape of a materialise/_armAlarms DB failure after replaceAll committed.
+    // sync() dies at entry while the flag is set -- before any arming and before
+    // the cancellation queue is processed -- exactly the shape of a DB failure
+    // after replaceAll committed. uncancelledOrphans therefore stays 0.
     final scheduler = _NoArmScheduler();
-    // Current on-phone data, plus an orphan pending dose whose cancel is refused,
-    // so the seed sync leaves uncancelledOrphans = 1 behind.
     await tester.runAsync(() async {
-      final oldMedId = await DoseDatabase.instance.upsertMedication(const Medication(
+      await DoseDatabase.instance.upsertMedication(const Medication(
           name: 'Old', timesOfDay: [540], daysOfWeek: Medication.everyDay));
-      final now = DateTime.now();
-      // Tomorrow 07:00: guaranteed future, inside the arm window, and not on the
-      // med's schedule (09:00 only) -- an orphan whose cancel the fake refuses.
-      final orphanId = (await DoseDatabase.instance.ensureDose(
-          oldMedId, DateTime(now.year, now.month, now.day + 1, 7)))!;
-      failCancelIds.add(orphanId);
       await scheduler.sync();
     });
-    expect(scheduler.uncancelledOrphans, 1,
-        reason: 'precondition: the seed sync had a refused cancellation');
+    expect(scheduler.uncancelledOrphans, 0,
+        reason: 'precondition: the queue was never processed, so no refusals counted');
     scheduleCalls = 0;
     scheduler.failSync = true;
 
@@ -113,10 +90,12 @@ void main() {
     }
     await tester.pump(const Duration(milliseconds: 100)); // build the snackbar frame
 
-    expect(find.textContaining("couldn't be fully updated"), findsOneWidget,
-        reason: 'ANY post-restore sync error must produce this toast');
-    expect(find.textContaining('old alarms may still ring'), findsOneWidget,
-        reason: 'the refused-cancellation detail is folded into the same toast');
+    final toast = tester.widget<Text>(find.textContaining("couldn't be fully updated"));
+    expect(toast.data, contains('Restored 1 medication(s)'));
+    expect(toast.data, contains('old alarms may still ring'),
+        reason: 'ALWAYS shown on a post-restore sync failure, even with '
+            'uncancelledOrphans == 0 (a failed queue read counts no refusals, '
+            'but every old alarm may still be set)');
     expect(find.textContaining('Alarms re-armed'), findsNothing,
         reason: 'must not claim the alarms were re-armed when arming never ran');
     expect(scheduleCalls, 0, reason: 'precondition: scheduleDose was never reached');

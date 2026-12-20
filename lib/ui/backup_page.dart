@@ -218,15 +218,14 @@ class _BackupPageState extends State<BackupPage> {
     // Any post-replacement sync failure (arming pass, materialise, OR the
     // cancellation-queue read/cancels) means this restore did not fully update
     // the alarms -- and old alarms of the replaced schedule may still be armed.
-    // That toast wins over the refusal-only ones below, and folds their detail in.
+    // A failed queue READ counts no refusals, so uncancelledOrphans stays 0 even
+    // when every old alarm is still set: say "old alarms may still ring" ALWAYS
+    // here, and keep only the refused-alarm count optional. That toast wins over
+    // the refusal-only ones below.
     if (syncFailed) {
-      final notes = <String>[
-        if (oldAlarms > 0) 'old alarms may still ring',
-        if (refused > 0) 'Android refused $refused new alarm(s)',
-      ];
-      final detail = notes.isEmpty ? '' : ' (${notes.join('; ')})';
+      final extra = refused > 0 ? '; Android refused $refused new alarm(s)' : '';
       _toast('Restored ${backup.medications.length} medication(s), but alarms couldn\'t be '
-          'fully updated$detail. Open Today and tap Retry.');
+          'fully updated (old alarms may still ring$extra). Open Today and tap Retry.');
       return true;
     }
     if (oldAlarms > 0) {
