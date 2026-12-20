@@ -31,18 +31,33 @@ void main() {
         (await Directory.systemTemp.createTemp('dosekeeper_folder_damaged')).path);
   });
 
+  // Real async (sqflite ffi, the channel mocks' futures) only progresses in
+  // runAsync windows; timed pumps additionally advance route animations, so a
+  // closing dialog really leaves the tree before the next one is tapped.
   Future<void> pumpUntil(
     WidgetTester tester,
     Finder finder, {
-    bool untilAbsent = false,
     int maxTurns = 300,
   }) async {
     for (var i = 0; i < maxTurns; i++) {
       await tester
           .runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
-      await tester.pump();
-      final present = finder.evaluate().isNotEmpty;
-      if (present != untilAbsent) return;
+      await tester.pump(const Duration(milliseconds: 50));
+      if (finder.evaluate().isNotEmpty) return;
+    }
+    fail('condition not reached');
+  }
+
+  Future<void> pumpUntilExactlyOne(
+    WidgetTester tester,
+    Finder finder, {
+    int maxTurns = 300,
+  }) async {
+    for (var i = 0; i < maxTurns; i++) {
+      await tester
+          .runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+      await tester.pump(const Duration(milliseconds: 50));
+      if (finder.evaluate().length == 1) return;
     }
     fail('condition not reached');
   }
@@ -126,8 +141,9 @@ void main() {
     await tester.tap(find.widgetWithText(FilledButton, 'Restore'));
     // The damaged file is reported by name and skipped, not fatal.
     await pumpUntil(tester, find.textContaining("Couldn't read $newest"));
-    // The next-oldest file is offered instead of the pick being aborted.
-    await pumpUntil(tester, find.text("Keep this phone's data"));
+    // The next-oldest file is offered instead of the pick being aborted: wait
+    // until the first dialog has left and exactly one offer remains, then keep.
+    await pumpUntilExactlyOne(tester, find.text("Keep this phone's data"));
     await tester.tap(find.text("Keep this phone's data"));
     // Keep-and-confirm ran: folder confirmed, today's backup written there.
     await pumpUntil(
