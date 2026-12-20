@@ -48,7 +48,7 @@ class PrefsCommitTest {
         var failCommits = false
     }
 
-    private class CountingPrefs(real: SharedPreferences, private val stats: Stats) :
+    private class CountingPrefs(private val real: SharedPreferences, private val stats: Stats) :
         SharedPreferences by real {
         override fun edit(): SharedPreferences.Editor {
             val editor = real.edit()
