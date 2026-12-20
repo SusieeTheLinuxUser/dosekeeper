@@ -155,4 +155,76 @@ void main() {
         reason: 'a damaged file must not make the flow discard the pending folder');
     expect(tester.takeException(), isNull);
   });
+
+  // The page going idle again (the folder button re-enabled) means the _run
+  // finished, including its finally.
+  Future<void> pumpUntilIdle(WidgetTester tester, {int maxTurns = 300}) async {
+    for (var i = 0; i < maxTurns; i++) {
+      await tester
+          .runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+      await tester.pump(const Duration(milliseconds: 50));
+      final buttons = tester
+          .widgetList<FilledButton>(find.widgetWithText(FilledButton, 'Choose backup folder'));
+      if (buttons.isNotEmpty && buttons.first.onPressed != null) return;
+    }
+    fail('page never went idle');
+  }
+
+  testWidgets(
+      'when every backup file in the picked folder is unreadable, the pick is '
+      'cancelled and the folder is not confirmed (nothing is overwritten)',
+      (tester) async {
+    var confirmed = false;
+    var discarded = false;
+    var wrote = false;
+    const newest = 'dosekeeper-backup-2026-12-20.json';
+
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      const MethodChannel('dev.susiee.dosekeeper/alarms'),
+      (call) async {
+        switch (call.method) {
+          case 'backupStatus':
+            return <String, Object?>{};
+          case 'googleBackupEnabled':
+            return false;
+          case 'pickBackupFolder':
+            return <String, Object?>{'folderName': 'Old folder'};
+          case 'listBackups':
+            return [newest];
+          case 'readBackup':
+            return 'this is not json';
+          case 'confirmBackupFolder':
+            confirmed = true;
+            return null;
+          case 'discardBackupFolder':
+            discarded = true;
+            return null;
+          case 'writeBackup':
+            wrote = true;
+            return null;
+          default:
+            return null;
+        }
+      },
+    );
+
+    await tester.pumpWidget(
+        MaterialApp(home: BackupPage(scheduler: DoseScheduler())));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Choose backup folder'));
+    await pumpUntil(tester, find.text('This folder has backups'));
+    await tester.tap(find.widgetWithText(FilledButton, 'Restore'));
+    // The only file is unreadable: reported by name, then the pick ends.
+    await pumpUntil(tester, find.textContaining("Couldn't read $newest"));
+    await pumpUntilIdle(tester);
+
+    expect(discarded, isTrue,
+        reason: 'with nothing readable, the pending folder must be discarded');
+    expect(confirmed, isFalse,
+        reason: 'the folder must not be confirmed, or a backup would land in it');
+    expect(wrote, isFalse, reason: 'no backup may be written into the folder');
+    expect(find.textContaining('Backups will be saved to'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
 }

@@ -104,16 +104,17 @@ class _BackupPageState extends State<BackupPage> {
               Backup.newestFirst(await BackupBridge.list(pending: true));
           // Asked until answered: cancelling the restore's own confirmation comes back
           // here instead of counting as "keep".
+          var skippedUnreadable = false;
           while (existing.isNotEmpty) {
             if (!mounted) return; // nobody to ask: don't write over what is there
             final restore = await _askRestoreFromFolder(existing.first);
             if (restore != true) break; // keep this phone's data
             // One damaged or unreadable file must not abort the whole pick: the
             // finally below would discard the pending folder, and the user could
-            // not even reach "keep this phone's data" from this attempt. Say why,
-            // offer the next-oldest file instead, and fall through to keep when
-            // none are readable. (A failed _restore below still aborts on purpose:
-            // then no automatic backup may overwrite the file being restored.)
+            // not even reach "keep this phone's data" from this attempt. Say why
+            // and offer the next-oldest file instead. (A failed _restore below
+            // still aborts on purpose: then no automatic backup may overwrite
+            // the file being restored.)
             final Backup backup;
             try {
               backup = Backup.decode(
@@ -121,6 +122,7 @@ class _BackupPageState extends State<BackupPage> {
             } catch (e) {
               _toast("Couldn't read ${existing.first}: $e");
               existing.removeAt(0);
+              skippedUnreadable = true;
               continue;
             }
             // Confirmed once the data is replaced but before the restore's own backup:
@@ -133,6 +135,12 @@ class _BackupPageState extends State<BackupPage> {
             });
             if (restored) return;
           }
+          // Every offered file was unreadable and the user never chose "keep":
+          // do NOT confirm the folder and back up into it -- that would overwrite
+          // today's file there with this phone's data while the user asked for a
+          // restore. Leave the pick unconfirmed; the finally discards the pending
+          // folder, so nothing in it is touched.
+          if (skippedUnreadable && existing.isEmpty) return;
           await BackupBridge.confirmFolder();
           confirmed = true;
           await _service.backUp();
