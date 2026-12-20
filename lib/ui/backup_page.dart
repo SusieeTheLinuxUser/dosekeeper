@@ -215,17 +215,23 @@ class _BackupPageState extends State<BackupPage> {
     final syncFailed = widget.scheduler.lastRestoreSyncError != null;
     await onReplaced?.call();
     await _service.backUpQuietly();
+    // Any post-replacement sync failure (arming pass, materialise, OR the
+    // cancellation-queue read/cancels) means this restore did not fully update
+    // the alarms -- and old alarms of the replaced schedule may still be armed.
+    // That toast wins over the refusal-only ones below, and folds their detail in.
+    if (syncFailed) {
+      final notes = <String>[
+        if (oldAlarms > 0) 'old alarms may still ring',
+        if (refused > 0) 'Android refused $refused new alarm(s)',
+      ];
+      final detail = notes.isEmpty ? '' : ' (${notes.join('; ')})';
+      _toast('Restored ${backup.medications.length} medication(s), but alarms couldn\'t be '
+          'fully updated$detail. Open Today and tap Retry.');
+      return true;
+    }
     if (oldAlarms > 0) {
       final extra = refused > 0 ? ' Android refused $refused new alarm(s).' : '';
       _toast('Restored, but old alarms may still ring.$extra Refresh Today to retry.');
-      return true;
-    }
-    if (syncFailed) {
-      // The cancellation queue may not have been processed either: old alarms
-      // of the replaced schedule can still be armed. Safe side: say so.
-      final extra = refused > 0 ? ' Android refused $refused new alarm(s).' : '';
-      _toast('Restored ${backup.medications.length} medication(s), but alarms couldn\'t be '
-          'fully updated — old alarms may still ring.$extra Open Today and tap Retry.');
       return true;
     }
     _toast(refused == 0
