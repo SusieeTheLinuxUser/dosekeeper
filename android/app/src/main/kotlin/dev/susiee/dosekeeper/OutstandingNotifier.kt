@@ -233,10 +233,16 @@ object OutstandingNotifier {
 class OutstandingDismissedReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val through = intent.getLongExtra(OutstandingNotifier.KEY_DISMISSED_THROUGH, 0L)
-        DeviceStorage.prefs(context, BootReceiver.PREFS)
-            .edit()
-            .putLong(OutstandingNotifier.KEY_DISMISSED_THROUGH, through)
-            .apply()
+        // commit, not apply: a kill in apply()'s ~100 ms write window would lose the
+        // swipe, and the next sync would re-post the notification for doses the user
+        // already discarded. commit() still changes the in-memory copy when the disk
+        // write fails, so put the old cutoff back to keep memory and disk consistent.
+        val prefs = DeviceStorage.prefs(context, BootReceiver.PREFS)
+        val before = prefs.getLong(OutstandingNotifier.KEY_DISMISSED_THROUGH, 0L)
+        if (!prefs.edit().putLong(OutstandingNotifier.KEY_DISMISSED_THROUGH, through).commit()) {
+            prefs.edit().putLong(OutstandingNotifier.KEY_DISMISSED_THROUGH, before).apply()
+            Log.e("DoseKeeper/Outstanding", "couldn't persist the dismissal cutoff")
+        }
     }
 }
 

@@ -104,12 +104,31 @@ class _BackupPageState extends State<BackupPage> {
               Backup.newestFirst(await BackupBridge.list(pending: true));
           // Asked until answered: cancelling the restore's own confirmation comes back
           // here instead of counting as "keep".
+          var skippedUnreadable = false;
+          var answeredKeep = false;
           while (existing.isNotEmpty) {
             if (!mounted) return; // nobody to ask: don't write over what is there
             final restore = await _askRestoreFromFolder(existing.first);
-            if (restore != true) break; // keep this phone's data
-            final backup =
-                Backup.decode(await BackupBridge.read(existing.first, pending: true));
+            if (restore != true) {
+              answeredKeep = true; // an explicit "keep this phone's data" answer
+              break;
+            }
+            // One damaged or unreadable file must not abort the whole pick: the
+            // finally below would discard the pending folder, and the user could
+            // not even reach "keep this phone's data" from this attempt. Say why
+            // and offer the next-oldest file instead. (A failed _restore below
+            // still aborts on purpose: then no automatic backup may overwrite
+            // the file being restored.)
+            final Backup backup;
+            try {
+              backup = Backup.decode(
+                  await BackupBridge.read(existing.first, pending: true));
+            } catch (e) {
+              _toast("Couldn't read ${existing.first}: $e");
+              existing.removeAt(0);
+              skippedUnreadable = true;
+              continue;
+            }
             // Confirmed once the data is replaced but before the restore's own backup:
             // that backup lands in this folder, the old folder's file for today keeps
             // the pre-restore data, and a failed restore leaves this folder unconfirmed
@@ -119,6 +138,15 @@ class _BackupPageState extends State<BackupPage> {
               confirmed = true;
             });
             if (restored) return;
+          }
+          // Candidates ran out after unreadable files and the user never answered
+          // "keep": a Restore answer must not silently become a Keep that confirms
+          // the folder and overwrites today's file there with this phone's data.
+          // Require an explicit Keep confirmation; if the page is gone, return so
+          // the finally discards the pending folder and nothing in it is touched.
+          if (skippedUnreadable && !answeredKeep) {
+            if (!mounted) return;
+            if (await _askKeepAfterUnreadable() != true) return;
           }
           await BackupBridge.confirmFolder();
           confirmed = true;
@@ -154,6 +182,37 @@ class _BackupPageState extends State<BackupPage> {
               child: const Text('Restore'),
             ),
           ],
+          ),
+        ),
+      );
+
+  /// After every offered backup proved unreadable, only an explicit "Keep"
+  /// may confirm the picked folder and start backing up into it (which replaces
+  /// today's file there). Cancel -- or dismissing -- leaves the pending folder
+  /// to be discarded by the caller's finally.
+  Future<bool?> _askKeepAfterUnreadable() => showDialog<bool>(
+        context: context,
+        // Dismissing must not fall through to the overwrite branch.
+        barrierDismissible: false,
+        builder: (ctx) => PopScope(
+          canPop: false,
+          child: AlertDialog(
+            title: const Text('No readable backups'),
+            content: const Text(
+              'None of the backup files in this folder could be read.\n\n'
+              "Keep what is on this phone now, and back that up from here on "
+              "(this replaces today's backup file, if there is one)?",
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('Cancel'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text("Keep this phone's data"),
+              ),
+            ],
           ),
         ),
       );
