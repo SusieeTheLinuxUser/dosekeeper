@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'services/alarm_bridge.dart';
 import 'services/scheduler.dart';
 import 'ui/backup_page.dart';
+import 'ui/history_page.dart';
 import 'ui/info_page.dart';
 import 'ui/medications_page.dart';
 import 'ui/today_page.dart';
@@ -71,6 +72,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   final _scheduler = DoseScheduler();
   final _todayKey = GlobalKey<TodayPageState>();
   final _medsKey = GlobalKey<MedicationsPageState>();
+  final _historyKey = GlobalKey<HistoryPageState>();
   int _tab = 0;
 
   @override
@@ -85,12 +87,13 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     super.dispose();
   }
 
-  /// Alarms fire while the app is closed, so the Today view can be stale whenever
-  /// the user comes back. Re-sync on every resume.
+  /// Alarms fire while the app is closed, so what Today and the history show can be
+  /// stale whenever the user comes back. Re-sync on every resume.
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       _todayKey.currentState?.refresh();
+      _historyKey.currentState?.refresh();
     }
   }
 
@@ -100,6 +103,11 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
       TodayPage(key: _todayKey, scheduler: _scheduler),
       MedicationsPage(
         key: _medsKey,
+        scheduler: _scheduler,
+        onChanged: () => _todayKey.currentState?.refresh(),
+      ),
+      HistoryPage(
+        key: _historyKey,
         scheduler: _scheduler,
         onChanged: () => _todayKey.currentState?.refresh(),
       ),
@@ -118,9 +126,10 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
                   builder: (_) => BackupPage(scheduler: _scheduler),
                 ),
               );
-              // A restore may have replaced everything both tabs show.
+              // A restore may have replaced everything the tabs show.
               _todayKey.currentState?.refresh();
               _medsKey.currentState?.refresh();
+              _historyKey.currentState?.refresh();
             },
           ),
           IconButton(
@@ -168,6 +177,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
           setState(() => _tab = i);
           if (i == 0) _todayKey.currentState?.refresh();
           if (i == 1) _medsKey.currentState?.refresh();
+          if (i == 2) _historyKey.currentState?.refresh();
         },
         destinations: const [
           NavigationDestination(icon: Icon(Icons.today), label: 'Today'),
@@ -175,6 +185,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
             icon: Icon(Icons.medication_outlined),
             label: 'Medications',
           ),
+          NavigationDestination(icon: Icon(Icons.history), label: 'History'),
         ],
       ),
     );

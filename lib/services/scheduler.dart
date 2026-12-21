@@ -86,6 +86,20 @@ class DoseScheduler {
     await _updateOutstandingNotification(start);
   }
 
+  /// [sync] after a change that is already saved: logs instead of throwing. False when
+  /// an alarm may be missing or may still ring, so the caller must say so. A refused
+  /// alarm (Android said no, e.g. its per-app limit) never rings: the update is
+  /// incomplete even though sync returned.
+  Future<bool> syncAfterChange() async {
+    try {
+      await sync();
+      return unarmedAlarms == 0 && uncancelledOrphans == 0;
+    } catch (e, st) {
+      debugPrint('Sync after a saved change failed: $e\n$st');
+      return false;
+    }
+  }
+
   /// Cancels and deletes pending doses that no longer match any medication's
   /// *current* schedule -- e.g. a time that was removed from a medication after doses
   /// for it were already materialised. Without this, editing a medication's schedule

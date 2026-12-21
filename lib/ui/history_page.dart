@@ -1,0 +1,336 @@
+import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
+
+import '../data/database.dart';
+import '../models/medication.dart';
+import '../services/alarm_bridge.dart';
+import '../services/scheduler.dart';
+import 'today_page.dart' show doseLook;
+
+/// One line of the history: a scheduled [dose] or a logged as-needed one ([log]).
+typedef _Entry = ({DateTime at, Medication med, Dose? dose, PrnLog? log});
+
+/// Past doses by day, newest first: taken, skipped, missed and as-needed. A wrong
+/// answer can be changed here, and a logged as-needed dose deleted.
+class HistoryPage extends StatefulWidget {
+  const HistoryPage({super.key, required this.scheduler, this.onChanged});
+  final DoseScheduler scheduler;
+  final VoidCallback? onChanged;
+
+  @override
+  State<HistoryPage> createState() => HistoryPageState();
+}
+
+class HistoryPageState extends State<HistoryPage> {
+  final _db = DoseDatabase.instance;
+  // ponytail: the whole history in memory (a few thousand rows a year). Load it by
+  // month if that ever gets slow.
+  List<_Entry> _entries = [];
+  int? _medId; // the filter; null shows every medication
+  bool _loading = true;
+  // Why the last load failed, or null. A failed load must not look like an empty
+  // history -- that reads as the data being gone when it is only unread.
+  String? _loadError;
+  String? _logError;
+
+  @override
+  void initState() {
+    super.initState();
+    refresh();
+  }
+
+  Future<void> refresh() async {
+    try {
+      // Today's sync may still be busy storing an answer given on the alarm screen:
+      // without this, a dose just taken could read as missed here.
+      await widget.scheduler.applyPendingAlarmActions();
+    } catch (e, st) {
+      debugPrint('History: storing alarm answers failed: $e\n$st'); // Today warns
+    }
+    try {
+      await _load();
+    } catch (e, st) {
+      debugPrint('History refresh failed: $e\n$st');
+      if (!mounted) return;
+      setState(() {
+        _loadError = "Couldn't load your history. Tap Retry to try again.";
+        _loading = false;
+      });
+    }
+  }
+
+  Future<void> _load() async {
+    final now = DateTime.now();
+    // Deleted medications too: their history is kept.
+    final meds = {
+      for (final m in await _db.medications(includeDeleted: true)) m.id: m,
+    };
+    var logs = const <PrnLog>[];
+    String? logError;
+    try {
+      logs = await _db.allPrnLogs();
+    } on FormatException catch (e) {
+      // One damaged row must not hide the scheduled doses too.
+      logError = '${e.message} As-needed doses are left out below.';
+    }
+    final entries = <_Entry>[
+      for (final d in await _db.allDoses())
+        // Unanswered and still due is not history yet: Today shows those.
+        if (meds[d.medicationId] case final med?
+            when d.effectiveStatus(now) != DoseStatus.pending)
+          (at: d.scheduledAt, med: med, dose: d, log: null),
+      for (final l in logs)
+        if (meds[l.medicationId] case final med?)
+          (at: l.takenAt, med: med, dose: null, log: l),
+    ]..sort((a, b) => b.at.compareTo(a.at));
+    if (!mounted) return;
+    setState(() {
+      _entries = entries;
+      _logError = logError;
+      _loadError = null;
+      _loading = false;
+    });
+  }
+
+  Future<void> _change(Dose dose, DoseStatus to) {
+    final answered = to == DoseStatus.taken || to == DoseStatus.skipped;
+    return _save(
+      () => switch (to) {
+        DoseStatus.taken => widget.scheduler.markTaken(dose.id!),
+        DoseStatus.skipped => widget.scheduler.markSkipped(dose.id!),
+        // Back to unanswered: missed again, or still due and then re-armed by the sync.
+        _ => widget.scheduler.undoMark(dose.id!, dose.status),
+      },
+      silence: answered ? dose.id : null,
+      reopened: to == DoseStatus.pending ? dose.id : null,
+    );
+  }
+
+  Future<void> _deleteLog(_Entry e) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Delete ${e.med.name}, ${DateFormat('d MMM HH:mm').format(e.at)}?'),
+        content: const Text(
+          'It will no longer count towards the limits you set for this medication. '
+          "This can't be undone.",
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true) await _save(() => widget.scheduler.undoPrnLog(e.log!.id!));
+  }
+
+  /// Writes one correction, then brings the alarms, this list and Today in line with it.
+  /// [silence] is a dose that is answered now: past its 2 h grace it is listed as missed
+  /// here while a snooze can still be armed for it, and that must not ring any more.
+  /// [reopened] is one put back to unanswered while still due: it leaves this list.
+  /// Every step can safely run twice, so Retry is simply all of it again.
+  Future<void> _save(Future<void> Function() write, {int? silence, int? reopened}) async {
+    void say(String text, {bool retry = false}) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(
+          content: Text(text),
+          persist: false,
+          duration: const Duration(seconds: 6),
+          action: retry
+              ? SnackBarAction(
+                  label: 'Retry',
+                  onPressed: () => _save(write, silence: silence, reopened: reopened),
+                )
+              : null,
+        ));
+    }
+
+    try {
+      await write();
+    } catch (e, st) {
+      debugPrint('Saving a history change failed: $e\n$st');
+      say("Couldn't save the change.", retry: true);
+      return;
+    }
+    var alarmsUpdated = true;
+    if (silence != null) {
+      try {
+        await AlarmBridge.cancelDose(silence);
+      } catch (e, st) {
+        debugPrint('Cancelling the dose alarm failed: $e\n$st');
+        alarmsUpdated = false;
+      }
+    }
+    await refresh();
+    alarmsUpdated = await widget.scheduler.syncAfterChange() && alarmsUpdated;
+    widget.onChanged?.call();
+    if (!alarmsUpdated) {
+      say("Change saved, but alarms couldn't be updated.", retry: true);
+    } else if (reopened != null && !_entries.any((e) => e.dose?.id == reopened)) {
+      // Still listed would mean a newer answer stayed, and no alarm is on.
+      say('Not taken yet. Its alarm is on again.');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_loading) return const Center(child: CircularProgressIndicator());
+    if (_loadError != null) {
+      return Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(_loadError!, textAlign: TextAlign.center),
+            const SizedBox(height: 12),
+            FilledButton(onPressed: refresh, child: const Text('Retry')),
+          ],
+        ),
+      );
+    }
+
+    // Only medications with history, so a filter never shows an empty page. If the
+    // chosen one is gone (a restore gives new ids), fall back to all.
+    final meds = {for (final e in _entries) e.med.id: e.med}.values.toList()
+      ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+    final medId = meds.any((m) => m.id == _medId) ? _medId : null;
+    final shown = [
+      for (final e in _entries)
+        if (medId == null || e.med.id == medId) e,
+    ];
+
+    return Column(
+      children: [
+        if (_logError != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+            child: Text(_logError!, style: const TextStyle(color: Colors.orange)),
+          ),
+        if (meds.length > 1)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+            child: DropdownButton<int?>(
+              isExpanded: true,
+              value: medId,
+              items: [
+                const DropdownMenuItem(child: Text('All medications')),
+                for (final m in meds)
+                  DropdownMenuItem(value: m.id, child: Text(_name(m))),
+              ],
+              onChanged: (id) => setState(() => _medId = id),
+            ),
+          ),
+        Expanded(
+          child: RefreshIndicator(
+            onRefresh: refresh,
+            child: ListView.builder(
+              padding: const EdgeInsets.all(12),
+              itemCount: shown.isEmpty ? 1 : shown.length,
+              itemBuilder: (context, i) {
+                if (shown.isEmpty) {
+                  return const Padding(
+                    padding: EdgeInsets.only(top: 60),
+                    child: Text('No past doses yet', textAlign: TextAlign.center),
+                  );
+                }
+                final e = shown[i];
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (i == 0 || !DateUtils.isSameDay(shown[i - 1].at, e.at))
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(4, 12, 4, 6),
+                        child: Semantics(
+                          header: true,
+                          child: Text(
+                            DateFormat('EEEE, d MMMM yyyy').format(e.at),
+                            style: Theme.of(context).textTheme.titleMedium,
+                          ),
+                        ),
+                      ),
+                    _tile(e),
+                  ],
+                );
+              },
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  static String _name(Medication m) => [
+        m.deleted ? '${m.name} (deleted)' : m.name,
+        if (m.dosage.isNotEmpty) m.dosage,
+      ].join('  ·  ');
+
+  Widget _tile(_Entry e) {
+    final time = DateFormat('HH:mm').format(e.at);
+    final dose = e.dose;
+    if (dose == null) {
+      return Card(
+        child: ListTile(
+          leading: const Icon(Icons.medication_liquid,
+              size: 30, semanticLabel: 'As needed'),
+          title: Text(_name(e.med)),
+          subtitle: Text('$time · taken as needed'),
+          trailing: IconButton(
+            tooltip: 'Delete this entry',
+            icon: const Icon(Icons.delete_outline),
+            onPressed: () => _deleteLog(e),
+          ),
+        ),
+      );
+    }
+
+    final now = DateTime.now();
+    final status = dose.effectiveStatus(now);
+    final (color, icon, label) = doseLook(status);
+    final at = dose.actionedAt;
+    // "marked", not "taken at": a dose corrected days later wasn't taken then.
+    final marked = at == null
+        ? ''
+        : ', marked ${DateFormat(DateUtils.isSameDay(at, e.at) ? 'HH:mm' : 'd MMM HH:mm').format(at)}';
+    final unrung = status == DoseStatus.missed && dose.firedAt == null
+        ? ' (alarm may not have rung)'
+        : '';
+    // What this dose is without an answer: missed, or still due.
+    final unanswered = Dose(medicationId: dose.medicationId, scheduledAt: dose.scheduledAt)
+        .effectiveStatus(now);
+    return Card(
+      child: ListTile(
+        leading: Icon(icon, color: color, size: 30, semanticLabel: label),
+        title: Text(_name(e.med)),
+        subtitle: Text('$time · $label$marked$unrung'),
+        trailing: PopupMenuButton<DoseStatus>(
+          tooltip: 'Change this entry',
+          icon: const Icon(Icons.edit_outlined),
+          onSelected: (to) => _change(dose, to),
+          itemBuilder: (_) => [
+            for (final to in [
+              DoseStatus.taken,
+              DoseStatus.skipped,
+              // Still due only makes sense while the medication has an alarm for it.
+              if (unanswered == DoseStatus.missed || e.med.coversSlot(dose.scheduledAt))
+                unanswered,
+            ])
+              if (to != status)
+                PopupMenuItem(
+                  value: to,
+                  child: Text(to == DoseStatus.pending
+                      ? 'Not taken yet'
+                      : 'Change to ${doseLook(to).$3.toLowerCase()}'),
+                ),
+          ],
+        ),
+      ),
+    );
+  }
+}

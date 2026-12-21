@@ -19,6 +19,9 @@ feature. Do not trade it away for elegance or convenience.
 
 ## Current state (2026-11-04)
 
+2026-12-22 (`feat/dose-history`): **History tab** -- see "Dose history" under
+"Implemented". No database, backup or native change. Widget-tested only, no device test.
+
 2026-12-19: When a snooze comes due while the phone is off, AlarmScheduler.rearmAll
 now uses the same two-hour window from the saved snooze deadline as RingingDoseStore.
 The original dose time stays intact. A reboot retry cannot renew the window. Covered
@@ -648,7 +651,7 @@ the user's phone. `master` is branch-protected — see "Git workflow" below.
 - **Dart side** — `models/medication.dart` (Medication, Dose, status logic),
   `data/database.dart` (SQLite), `services/scheduler.dart` (materialises doses 3 days ahead,
   arms alarms, drains native outcomes), `services/alarm_bridge.dart`, and UI
-  (`today_page`, `medications_page`, `medication_edit_page`).
+  (`today_page`, `medications_page`, `medication_edit_page`, `history_page`).
 - **Self-diagnosis** — Today screen warns if exact alarms are blocked, battery
   optimisation is on, or notification permission is denied, with one-tap links to the
   system settings/dialogs that fix each.
@@ -807,8 +810,7 @@ the user's phone. `master` is branch-protected — see "Git workflow" below.
   first ("Last dose was 1h ago, the minimum gap is 4h. Log anyway?") — a warning only,
   never a block, and not medical advice. Logging stores a row in the new `prn_logs`
   table (`id`, `medication_id`, `taken_at` epoch ms) with the exact time, with an
-  Undo snackbar for a few seconds -- the only removal path in this PR; deleting a
-  wrong entry later from the History page comes with the History view (next PR).
+  Undo snackbar for a few seconds; a wrong entry can be deleted later on the History tab.
   The limit maths live in `PrnLimits` (pure, unit-tested). Schema v4
   is additive only: `medications.as_needed` (default 0), `medications.min_gap_minutes`,
   `medications.max_per_24h` (both nullable), and the `prn_logs` table — migration
@@ -816,6 +818,19 @@ the user's phone. `master` is branch-protected — see "Git workflow" below.
   format 2 adds `asNeeded`/`minGapMinutes`/`maxPer24h` per medication and a top-level
   `prnLogs` list; format-1 files still decode (new fields default, no logs) — tested in
   `test/backup_prn_test.dart`, and `replaceAll` re-ids PRN logs on restore.
+- **Dose history** (`lib/ui/history_page.dart`, the History tab) -- past doses by day,
+  newest first, with a filter per medication (deleted ones included, their history is kept).
+  - Listed: every answered dose, every missed one and every as-needed log. An unanswered dose
+    still inside its 2 h grace is Today's business and isn't listed.
+  - A wrong entry changes to taken, skipped or missed. "Marked HH:mm" is when that was
+    answered or corrected, never a claim that it was taken then. A dose still due offers "Not
+    taken yet" instead of missed, and `undoMark` + sync arm its alarm again.
+  - Answering a missed dose here also cancels its alarm: a snooze can still be armed for a
+    dose that already reads as missed, and an answered dose must not ring.
+  - An as-needed log can only be deleted (after a confirm), not moved to another time. The
+    limits need no extra step: Today reads the logs again before every "Took one".
+  - Changing an old dose to missed shows the missed-dose notification for it, like any other
+    missed dose, until it's swiped away.
 - **Backup & restore** (`BackupStore.kt`, `lib/services/backup_*.dart`,
   `lib/ui/backup_page.dart`, app-bar backup icon) — built after the 2026-09-24 wipe.
   - Where: a folder the **user picks** via the Storage Access Framework (no storage
@@ -849,7 +864,7 @@ the user's phone. `master` is branch-protected — see "Git workflow" below.
 
 ### Not implemented yet
 
-1. Dose history screen; pausing a med without deleting it (editing medications already exists; the `active` flag is not exposed in the editor).
+1. Pausing a med without deleting it (editing medications already exists; the `active` flag is not exposed in the editor).
 
 ### Future feature ideas (not prioritized, not committed to)
 

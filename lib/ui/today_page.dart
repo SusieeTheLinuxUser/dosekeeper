@@ -643,6 +643,16 @@ class _PrnTile extends StatelessWidget {
   }
 }
 
+/// How a dose's status looks here and in the history. The word goes on the icon: the
+/// status is otherwise only the icon's shape and colour, which TalkBack reads as
+/// nothing. With it, the tile reads the medicine, the time and the status together.
+(Color, IconData, String) doseLook(DoseStatus status) => switch (status) {
+      DoseStatus.taken => (const Color(0xFF6EE7A8), Icons.check_circle, 'Taken'),
+      DoseStatus.skipped => (Colors.grey, Icons.remove_circle_outline, 'Skipped'),
+      DoseStatus.missed => (Colors.redAccent, Icons.error, 'Missed'),
+      DoseStatus.pending => (Colors.blueGrey, Icons.schedule, 'Upcoming'),
+    };
+
 class _DoseTile extends StatelessWidget {
   const _DoseTile({
     required this.dose,
@@ -672,22 +682,7 @@ class _DoseTile extends StatelessWidget {
     final status = dose.effectiveStatus(now);
     final time = DateFormat('HH:mm').format(dose.scheduledAt);
 
-    final (Color color, IconData icon) = switch (status) {
-      DoseStatus.taken => (const Color(0xFF6EE7A8), Icons.check_circle),
-      DoseStatus.skipped => (Colors.grey, Icons.remove_circle_outline),
-      DoseStatus.missed => (Colors.redAccent, Icons.error),
-      DoseStatus.pending => (Colors.blueGrey, Icons.schedule),
-    };
-
-    // The status is otherwise shown only by the icon's shape and colour, which
-    // TalkBack reads as nothing; with a word on the icon, the tile reads the
-    // medicine, the time and the status together.
-    final statusLabel = switch (status) {
-      DoseStatus.taken => 'Taken',
-      DoseStatus.skipped => 'Skipped',
-      DoseStatus.missed => 'Missed',
-      DoseStatus.pending => 'Upcoming',
-    };
+    final (color, icon, statusLabel) = doseLook(status);
 
     return Card(
       margin: const EdgeInsets.only(bottom: 10),
