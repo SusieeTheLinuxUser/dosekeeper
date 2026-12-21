@@ -144,6 +144,11 @@ void main() {
     // The next-oldest file is offered instead of the pick being aborted: wait
     // until the first dialog has left and exactly one offer remains, then keep.
     await pumpUntilExactlyOne(tester, find.text("Keep this phone's data"));
+    // The second offer names the next-oldest backup, not the damaged newest.
+    await pumpUntil(tester, find.textContaining('The newest is from 2026-12-19'));
+    expect(find.textContaining('The newest is from 2026-12-19'), findsOneWidget);
+    expect(find.textContaining('The newest is from 2026-12-20'), findsNothing,
+        reason: 'the damaged newest file must not be offered again');
     await tester.tap(find.text("Keep this phone's data"));
     // Keep-and-confirm ran: folder confirmed, today's backup written there.
     await pumpUntil(
@@ -215,8 +220,12 @@ void main() {
     await tester.tap(find.text('Choose backup folder'));
     await pumpUntil(tester, find.text('This folder has backups'));
     await tester.tap(find.widgetWithText(FilledButton, 'Restore'));
-    // The only file is unreadable: reported by name, then the pick ends.
+    // The only file is unreadable: reported by name, and with no readable
+    // candidate left the pick now requires an explicit Keep answer.
     await pumpUntil(tester, find.textContaining("Couldn't read $newest"));
+    await pumpUntil(tester, find.text('No readable backups'));
+    // Answer Cancel: nothing may be confirmed or written into the folder.
+    await tester.tap(find.text('Cancel'));
     await pumpUntilIdle(tester);
 
     expect(discarded, isTrue,
