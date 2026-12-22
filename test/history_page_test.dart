@@ -230,6 +230,36 @@ void main() {
     await pumpHistory(tester, find.text('09:00 · Taken, marked 09:05'));
   });
 
+  testWidgets('an answer that could not be stored is not passed off as missed', (tester) async {
+    await tester.runAsync(() async {
+      final id = await addDose(await addMed('Alpha'), daysAgo(1, 9));
+      pendingActions.add({
+        'doseId': id,
+        'action': 'TAKEN',
+        'at': daysAgo(1, 9, 5).millisecondsSinceEpoch,
+      });
+      await (await prnDb.database).execute('''
+        CREATE TRIGGER no_writes BEFORE UPDATE ON doses
+        BEGIN SELECT RAISE(ABORT, 'simulated disk error'); END
+      ''');
+    });
+    addTearDown(() async =>
+        (await prnDb.database).execute('DROP TRIGGER IF EXISTS no_writes'));
+    await pumpHistory(tester, find.textContaining('· Missed'));
+    final warning = find.textContaining("An answer from the alarm screen couldn't be saved yet");
+    expect(warning, findsOneWidget);
+
+    await tester.runAsync(
+        () async => (await prnDb.database).execute('DROP TRIGGER no_writes'));
+    await tester.fling(find.text('Alpha'), const Offset(0, 1500), 1000); // pull to refresh
+    for (var i = 0; i < 3; i++) {
+      await tester.pump(const Duration(seconds: 1)); // let go: it settles, then refreshes
+    }
+    await waitFor(tester, find.text('09:00 · Taken, marked 09:05'));
+    expect(warning, findsNothing);
+    await tester.pumpAndSettle();
+  });
+
   testWidgets('deleting an as-needed dose corrects the limits, after asking', (tester) async {
     late int med;
     await tester.runAsync(() async {

@@ -80,6 +80,9 @@ class DoseScheduler {
     await step('reconciling orphans',
         () => _reconcileOrphanedDoses(start, recordFailure, injectedNow: now, classifyAt: classifyAt));
     uncancelledOrphans = failedCancellations;
+    // Until a ring is stored, Android takes its dose for one that rang during this sync: it
+    // answers "armed" without arming it. So store them first when a dose must ring again.
+    if (_ringAgain.isNotEmpty) await step('storing ring times', _applyFiredAlarmEvents);
     await _armAlarms(meds, start);
     if (firstError != null) Error.throwWithStackTrace(firstError!, firstStack!);
     await _applyFiredAlarmEvents();

@@ -31,7 +31,8 @@ class HistoryPageState extends State<HistoryPage> {
   // Why the last load failed, or null. A failed load must not look like an empty
   // history -- that reads as the data being gone when it is only unread.
   String? _loadError;
-  String? _logError;
+  // Shown above the list: what could not be stored or read this time.
+  List<String> _warnings = [];
   // A change still being saved or passed on to the alarms: the next one has to wait, or the
   // first could put its own answer or alarm back over it.
   bool _saving = false;
@@ -43,15 +44,18 @@ class HistoryPageState extends State<HistoryPage> {
   }
 
   Future<void> refresh() async {
+    final warnings = <String>[];
     try {
       // Today's sync may still be busy storing an answer given on the alarm screen:
       // without this, a dose just taken could read as missed here.
       await widget.scheduler.applyPendingAlarmActions();
     } catch (e, st) {
-      debugPrint('History: storing alarm answers failed: $e\n$st'); // Today warns
+      debugPrint('History: storing alarm answers failed: $e\n$st');
+      warnings.add("An answer from the alarm screen couldn't be saved yet, so a dose below may "
+          'be listed wrong. Pull down to try again.');
     }
     try {
-      await _load();
+      await _load(warnings);
     } catch (e, st) {
       debugPrint('History refresh failed: $e\n$st');
       if (!mounted) return;
@@ -62,19 +66,18 @@ class HistoryPageState extends State<HistoryPage> {
     }
   }
 
-  Future<void> _load() async {
+  Future<void> _load(List<String> warnings) async {
     final now = DateTime.now();
     // Deleted medications too: their history is kept.
     final meds = {
       for (final m in await _db.medications(includeDeleted: true)) m.id: m,
     };
     var logs = const <PrnLog>[];
-    String? logError;
     try {
       logs = await _db.allPrnLogs();
     } on FormatException catch (e) {
       // One damaged row must not hide the scheduled doses too.
-      logError = '${e.message} As-needed doses are left out below.';
+      warnings.add('${e.message} As-needed doses are left out below.');
     }
     final entries = <_Entry>[
       for (final d in await _db.allDoses())
@@ -92,7 +95,7 @@ class HistoryPageState extends State<HistoryPage> {
     if (!mounted) return;
     setState(() {
       _entries = entries;
-      _logError = logError;
+      _warnings = warnings;
       _loadError = null;
       _loading = false;
     });
@@ -225,10 +228,10 @@ class HistoryPageState extends State<HistoryPage> {
 
     return Column(
       children: [
-        if (_logError != null)
+        for (final warning in _warnings)
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
-            child: Text(_logError!, style: const TextStyle(color: Colors.orange)),
+            child: Text(warning, style: const TextStyle(color: Colors.orange)),
           ),
         if (meds.length > 1)
           Padding(

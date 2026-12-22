@@ -20,7 +20,10 @@ feature. Do not trade it away for elegance or convenience.
 ## Current state (2026-11-04)
 
 2026-12-22 (`feat/dose-history`): **History tab** -- see "Dose history" under
-"Implemented". No database, backup or native change. Widget-tested only, no device test.
+"Implemented". No database, backup or native change. Also: a sync stores
+pending ring times **before** arming when a dose must ring again (Undo, "Not taken yet"):
+Android answers "armed" without arming while a dose's ring is still unstored, so after a
+failed sync such a dose stayed silent. Widget-tested only, no device test.
 
 2026-12-19: When a snooze comes due while the phone is off, AlarmScheduler.rearmAll
 now uses the same two-hour window from the saved snooze deadline as RingingDoseStore.
@@ -835,6 +838,10 @@ the user's phone. `master` is branch-protected — see "Git workflow" below.
     limits need no extra step: Today reads the logs again before every "Took one".
   - A dose changed to missed can bring up the missed-dose notification, by the same rules as
     any other missed dose.
+  - One change at a time: the buttons are off until the alarms are updated, or the first
+    change (or its Retry) could undo the second.
+  - If an alarm-screen answer could not be stored, a line above the list says so: the dose
+    would otherwise just read as missed.
 - **Backup & restore** (`BackupStore.kt`, `lib/services/backup_*.dart`,
   `lib/ui/backup_page.dart`, app-bar backup icon) — built after the 2026-09-24 wipe.
   - Where: a folder the **user picks** via the Storage Access Framework (no storage
