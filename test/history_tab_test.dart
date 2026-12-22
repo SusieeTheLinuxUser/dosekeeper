@@ -1,6 +1,9 @@
+import 'dart:ui' show AppLifecycleState;
+
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:dosekeeper/main.dart';
+import 'package:dosekeeper/models/medication.dart';
 
 import 'prn_widget_harness.dart';
 
@@ -43,5 +46,20 @@ void main() {
     // Without opening the Today tab, which refreshes it anyway.
     await waitFor(find.text('never taken', skipOffstage: false));
     await waitFor(find.text('No past doses yet'));
+
+    // An alarm rang while the app was in the background, and only Today's sync stores that.
+    await tester.runAsync(() async {
+      final at = DateTime.now().subtract(const Duration(hours: 3));
+      final med = await prnDb.upsertMedication(const Medication(
+          name: 'Alphazine', timesOfDay: [600], daysOfWeek: Medication.everyDay));
+      firedEvents.add({
+        'doseId': (await prnDb.ensureDose(med, at))!,
+        'firedAt': at.millisecondsSinceEpoch,
+      });
+    });
+    tester.binding
+      ..handleAppLifecycleStateChanged(AppLifecycleState.inactive)
+      ..handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await waitFor(find.textContaining(RegExp(r'Missed$')));
   });
 }

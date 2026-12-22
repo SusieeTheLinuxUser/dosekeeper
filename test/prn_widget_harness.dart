@@ -30,6 +30,9 @@ final cancelledIds = <int>{};
 /// Answers from the alarm screen the app hasn't stored yet, as the platform sends them.
 final pendingActions = <Map<String, Object>>[];
 
+/// Rings the app hasn't stored yet, as the platform sends them.
+final firedEvents = <Map<String, Object>>[];
+
 Object? _alarmCall(String method, int id) {
   if (method == 'scheduleDose') {
     armedIds.add(id);
@@ -57,7 +60,7 @@ Future<void> prnHarnessSetUpAll(String tag) async {
           'cancelDose' =>
             _alarmCall(call.method, (call.arguments as Map)['doseId'] as int),
           'readPendingActions' => [...pendingActions],
-          'readFiredEvents' => <Object?>[],
+          'readFiredEvents' => [...firedEvents],
           'outstandingDismissedThrough' => 0,
           'canScheduleExact' => true,
           'isIgnoringBatteryOptimizations' => true,
@@ -75,6 +78,7 @@ Future<void> prnHarnessSetUp() async {
   armedIds.clear();
   cancelledIds.clear();
   pendingActions.clear();
+  firedEvents.clear();
   final conn = await prnDb.database;
   await conn.delete('prn_logs');
   await conn.delete('doses');

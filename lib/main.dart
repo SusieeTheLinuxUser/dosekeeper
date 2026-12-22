@@ -92,8 +92,10 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
-      _todayKey.currentState?.refresh();
       _historyKey.currentState?.refresh();
+      // And once more after Today's sync: only that stores when an alarm rang, and until then
+      // the history says "alarm may not have rung".
+      _todayKey.currentState?.refresh().then((_) => _historyKey.currentState?.refresh());
     }
   }
 
