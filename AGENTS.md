@@ -1005,7 +1005,9 @@ done; what's next is judgment, not a fixed checklist:
   - Open it with `rollbackActiveTransactionOnOpen: false`. In a debug build, sqflite otherwise
     lets the second one to open it cancel the other's running upgrade or restore.
   - No transactions in everyday code: closing the app inside one locks the database until the
-    process ends. That's why `consistentSnapshot` is one batch.
+    process ends. That's why `consistentSnapshot` is one batch, and why Back waits for a restore.
+    Stuck anyway (say, swiped away in the middle of a restore)? Force-stop the app, then open it
+    again: a force-stop also deletes its alarms.
   - Every upgrade step must work on a file that already has its change. An older build that opens
     the file lowers its version but keeps the columns, and adding one twice fails every open
     after that.

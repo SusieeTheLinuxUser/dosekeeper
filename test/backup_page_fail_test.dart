@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -96,8 +97,9 @@ void main() {
             _ => null,
           },
     );
-    await tester.pumpWidget(
-        MaterialApp(home: BackupPage(scheduler: DoseScheduler())));
+    await tester.pumpWidget(const MaterialApp(home: SizedBox()));
+    unawaited(tester.state<NavigatorState>(find.byType(Navigator)).push(
+        MaterialPageRoute<void>(builder: (_) => BackupPage(scheduler: DoseScheduler()))));
     await tester.pumpAndSettle();
 
     // A real sqflite failure for the restore's one write: the medications
@@ -109,6 +111,12 @@ void main() {
     await tester.tap(find.text('Restore from a backup file'));
     await tester.pumpAndSettle();
     await tester.tap(find.widgetWithText(FilledButton, 'Restore'));
+    await tester.pumpAndSettle();
+    // The database only gets to work in waitUntil, so the restore is still running here.
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.byType(BackupPage), findsOneWidget,
+        reason: 'closing the app in the middle of a restore would lock the database');
     await waitUntil(tester, find.text('Failed. Try again.'));
 
     expect(find.text('Failed. Try again.'), findsOneWidget,
@@ -121,5 +129,8 @@ void main() {
         reason: 'the failure must not leave the page stuck busy');
     expect(tester.takeException(), isNull,
         reason: 'the failed restore must not escape as an unhandled error');
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.byType(BackupPage), findsNothing, reason: 'and Back works again');
   });
 }

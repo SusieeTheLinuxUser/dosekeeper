@@ -180,7 +180,8 @@ class Medication {
         minGapMinutes: row['min_gap_minutes'] as int?,
         maxDosesPer24h: row['max_per_24h'] as int?,
         activeChangedAt: switch (row['active_changed_at']) {
-          final int ms when ms.abs() <= Dose._maxEpochMs => DateTime.fromMillisecondsSinceEpoch(ms),
+          final int ms when ms >= -Dose._maxEpochMs && ms <= Dose._maxEpochMs =>
+            DateTime.fromMillisecondsSinceEpoch(ms),
           _ => null,
         },
       );

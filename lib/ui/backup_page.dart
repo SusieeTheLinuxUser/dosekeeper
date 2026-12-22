@@ -23,6 +23,9 @@ class _BackupPageState extends State<BackupPage> {
   // null = the last read failed: unknown must not look like "off".
   bool? _googleBackup;
   bool _busy = false;
+  // Back waits for this: closing the app in the middle of a restore would lock the database
+  // until Android ends the process.
+  bool _restoring = false;
 
   @override
   void initState() {
@@ -261,9 +264,14 @@ class _BackupPageState extends State<BackupPage> {
         ],
       ),
     );
-    if (confirmed != true) return false;
+    if (confirmed != true || !mounted) return false;
 
-    await widget.scheduler.restore(backup);
+    setState(() => _restoring = true);
+    try {
+      await widget.scheduler.restore(backup);
+    } finally {
+      if (mounted) setState(() => _restoring = false);
+    }
     // restore() continues past a refused alarm per dose (so one failure can't leave the
     // rest unarmed), so say so here instead of claiming the alarms were re-armed.
     final refused = widget.scheduler.unarmedAlarms;
@@ -304,7 +312,9 @@ class _BackupPageState extends State<BackupPage> {
   Widget build(BuildContext context) {
     final status = _status;
     final last = status?.lastBackupAt;
-    return Scaffold(
+    return PopScope(
+      canPop: !_restoring,
+      child: Scaffold(
       appBar: AppBar(title: const Text('Backup & restore')),
       body: status == null
           ? const Center(child: CircularProgressIndicator())
@@ -394,6 +404,7 @@ class _BackupPageState extends State<BackupPage> {
                 ),
               ],
             ),
+      ),
     );
   }
 }
