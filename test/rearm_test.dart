@@ -49,6 +49,14 @@ void main() {
             scheduleCalls++;
             if (failSchedule) throw PlatformException(code: 'schedule_failed');
             if (refuseSchedule) return false;
+            // AlarmChannel: a dose whose ring is not stored yet counts as done, unless it
+            // must ring again.
+            if (args['ringAgain'] != true &&
+                firedEvents.any((e) =>
+                    e['doseId'] == args['doseId'] &&
+                    (e['firedAt'] as int) >= (args['ringStart'] as int))) {
+              return true;
+            }
             armed[args['doseId'] as int] = (args['triggerAt'] as num).toInt();
             ringStarts[args['doseId'] as int] = (args['ringStart'] as num).toInt();
             return true;
@@ -318,6 +326,44 @@ void main() {
     final now = DateTime(2026, 11, 9, 9, 4);
     await scheduler.sync(now: now);
     expect(armed[id], ms(now.add(const Duration(seconds: 10))));
+  });
+
+  test('an undone dose rings again even if its first ring could not be stored', () async {
+    // So Android still holds the record of that ring.
+    final id = (await db.ensureDose(await addMed(), DateTime(2026, 11, 9, 9, 0)))!;
+    firedEvents = [
+      {'doseId': id, 'firedAt': ms(DateTime(2026, 11, 9, 9, 0, 1))},
+    ];
+    final conn = await db.database;
+    await conn.execute('CREATE TRIGGER disk_full BEFORE UPDATE OF fired_at ON doses '
+        "BEGIN SELECT RAISE(ABORT, 'disk full'); END");
+    addTearDown(() => conn.execute('DROP TRIGGER IF EXISTS disk_full'));
+    await scheduler.markTaken(id);
+    expect(await scheduler.undoMark(id, DoseStatus.taken), isTrue);
+    final now = DateTime(2026, 11, 9, 9, 5);
+    await expectLater(scheduler.sync(now: now), throwsA(isA<DatabaseException>()));
+    expect(armed[id], ms(now.add(const Duration(seconds: 10))));
+
+    // Once: a later sync stores the ring and leaves the alarm where it is.
+    await conn.execute('DROP TRIGGER disk_full');
+    await scheduler.sync(now: now.add(const Duration(seconds: 5)));
+    expect(armed[id], ms(now.add(const Duration(seconds: 10))));
+    expect((await db.dose(id))?.firedAt, DateTime(2026, 11, 9, 9, 0, 1));
+  });
+
+  test('re-ringing an undone dose never rings another one twice', () async {
+    final medId = await addMed(timesOfDay: const [540, 550]); // 09:00, 09:10
+    final undone = (await db.ensureDose(medId, DateTime(2026, 11, 9, 9, 0)))!;
+    final other = (await db.ensureDose(medId, DateTime(2026, 11, 9, 9, 10)))!;
+    await scheduler.markTaken(undone);
+    expect(await scheduler.undoMark(undone, DoseStatus.taken), isTrue);
+    // The other one rings while this sync, started a second before it was due, still runs.
+    firedEvents = [
+      {'doseId': other, 'firedAt': ms(DateTime(2026, 11, 9, 9, 10))},
+    ];
+    await scheduler.sync(now: DateTime(2026, 11, 9, 9, 9, 59));
+    expect(armed.keys, contains(undone));
+    expect(armed.keys, isNot(contains(other)));
   });
 
   test('undoing a Skip that stopped a snooze rings the dose again', () async {

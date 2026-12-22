@@ -86,6 +86,20 @@ class DoseScheduler {
     await _updateOutstandingNotification(start);
   }
 
+  /// [sync] after a change that is already saved: logs instead of throwing. False when
+  /// an alarm may be missing or may still ring, so the caller must say so. A refused
+  /// alarm (Android said no, e.g. its per-app limit) never rings: the update is
+  /// incomplete even though sync returned.
+  Future<bool> syncAfterChange() async {
+    try {
+      await sync();
+      return unarmedAlarms == 0 && uncancelledOrphans == 0;
+    } catch (e, st) {
+      debugPrint('Sync after a saved change failed: $e\n$st');
+      return false;
+    }
+  }
+
   /// Cancels and deletes pending doses that no longer match any medication's
   /// *current* schedule -- e.g. a time that was removed from a medication after doses
   /// for it were already materialised. Without this, editing a medication's schedule
@@ -377,6 +391,7 @@ class DoseScheduler {
               ? now.add(const Duration(seconds: 10))
               : dose.scheduledAt,
           ringStart: dose.scheduledAt,
+          ringAgain: _ringAgain.contains(dose.id),
           medName: med.name,
           dosage: med.dosage,
         );
@@ -490,11 +505,11 @@ class DoseScheduler {
   Future<void> markSkipped(int doseId) =>
       _db.setDoseStatus(doseId, DoseStatus.skipped);
 
-  /// Undoes a Taken/Skip tap made on Today ([from] is what it set). Back to pending
-  /// only while nothing newer has answered the dose; the caller's refresh then re-arms
-  /// it through sync -- rung or not: the mark cancelled any snooze, and a dose inside
-  /// its grace must ring again (once), or it would never ring. False when the dose
-  /// was answered since.
+  /// Undoes a Taken/Skip ([from] is what it set): Today's Undo, or a correction in the
+  /// history. Back to pending only while nothing newer has answered the dose; the
+  /// caller's refresh then re-arms it through sync -- rung or not: the mark cancelled any
+  /// snooze, and a dose inside its grace must ring again (once), or it would never ring.
+  /// False when the dose was answered since.
   Future<bool> undoMark(int doseId, DoseStatus from) async {
     final undone = await _db.revertDoseToPending(doseId, from: from);
     if (undone) _ringAgain.add(doseId);

@@ -23,6 +23,24 @@ final prnDb = DoseDatabase.instance;
 /// Dose ids whose cancelDose calls throw, to simulate a refused platform cancel.
 final failCancelIds = <int>{};
 
+/// Dose ids the faked alarm layer has armed right now, and those it was told to cancel.
+final armedIds = <int>{};
+final cancelledIds = <int>{};
+
+/// Answers from the alarm screen the app hasn't stored yet, as the platform sends them.
+final pendingActions = <Map<String, Object>>[];
+
+Object? _alarmCall(String method, int id) {
+  if (method == 'scheduleDose') {
+    armedIds.add(id);
+    return true;
+  }
+  if (failCancelIds.contains(id)) throw PlatformException(code: 'cancel_failed');
+  armedIds.remove(id);
+  cancelledIds.add(id);
+  return null;
+}
+
 Future<void> prnHarnessSetUpAll(String tag) async {
   TestWidgetsFlutterBinding.ensureInitialized();
   sqfliteFfiInit();
@@ -35,11 +53,10 @@ Future<void> prnHarnessSetUpAll(String tag) async {
       .setMockMethodCallHandler(
     const MethodChannel('dev.susiee.dosekeeper/alarms'),
     (call) async => switch (call.method) {
-          'scheduleDose' => true,
-          'cancelDose' => failCancelIds.contains((call.arguments as Map)['doseId'])
-              ? throw PlatformException(code: 'cancel_failed')
-              : null,
-          'readPendingActions' => <Object?>[],
+          'scheduleDose' ||
+          'cancelDose' =>
+            _alarmCall(call.method, (call.arguments as Map)['doseId'] as int),
+          'readPendingActions' => [...pendingActions],
           'readFiredEvents' => <Object?>[],
           'outstandingDismissedThrough' => 0,
           'canScheduleExact' => true,
@@ -55,6 +72,9 @@ Future<void> prnHarnessSetUpAll(String tag) async {
 
 Future<void> prnHarnessSetUp() async {
   failCancelIds.clear();
+  armedIds.clear();
+  cancelledIds.clear();
+  pendingActions.clear();
   final conn = await prnDb.database;
   await conn.delete('prn_logs');
   await conn.delete('doses');

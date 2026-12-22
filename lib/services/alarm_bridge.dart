@@ -8,17 +8,22 @@ class AlarmBridge {
   /// [ringStart] is when the dose became due, if earlier than [triggerAt] (a late
   /// re-arm after a time-zone jump): the 2 h missed grace counts from it, not from
   /// when the alarm now fires. Defaults to [triggerAt].
+  /// [ringAgain]: it rang before and must ring once more (its answer was taken back).
+  /// Otherwise Android answers true without arming a dose whose ring isn't stored yet: it
+  /// takes it for one that rang during this sync.
   static Future<bool> scheduleDose({
     required int doseId,
     required DateTime triggerAt,
     required String medName,
     required String dosage,
     DateTime? ringStart,
+    bool ringAgain = false,
   }) async =>
       await _channel.invokeMethod<bool>('scheduleDose', {
         'doseId': doseId,
         'triggerAt': triggerAt.millisecondsSinceEpoch,
         'ringStart': (ringStart ?? triggerAt).millisecondsSinceEpoch,
+        'ringAgain': ringAgain,
         'medName': medName,
         'dosage': dosage,
       }) ??
