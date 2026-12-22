@@ -32,6 +32,9 @@ class HistoryPageState extends State<HistoryPage> {
   // history -- that reads as the data being gone when it is only unread.
   String? _loadError;
   String? _logError;
+  // A change still being saved or passed on to the alarms: the next one has to wait, or the
+  // first could put its own answer or alarm back over it.
+  bool _saving = false;
 
   @override
   void initState() {
@@ -139,6 +142,19 @@ class HistoryPageState extends State<HistoryPage> {
   /// [reopened] is one put back to unanswered while still due: it leaves this list.
   /// Every step can safely run twice, so Retry is simply all of it again.
   Future<void> _save(Future<void> Function() write, {int? silence, int? reopened}) async {
+    if (_saving || !mounted) return;
+    setState(() => _saving = true);
+    // The Retry of an earlier change must not put that one back over this one.
+    ScaffoldMessenger.of(context).clearSnackBars();
+    try {
+      await _saveAndSync(write, silence: silence, reopened: reopened);
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  Future<void> _saveAndSync(Future<void> Function() write,
+      {int? silence, int? reopened}) async {
     void say(String text, {bool retry = false}) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
@@ -154,8 +170,6 @@ class HistoryPageState extends State<HistoryPage> {
       ));
     }
 
-    // The Retry of an earlier change must not put that one back over this one.
-    if (mounted) ScaffoldMessenger.of(context).hideCurrentSnackBar();
     try {
       await write();
     } catch (e, st) {
@@ -290,7 +304,7 @@ class HistoryPageState extends State<HistoryPage> {
           trailing: IconButton(
             tooltip: 'Delete this entry',
             icon: const Icon(Icons.delete_outline),
-            onPressed: () => _deleteLog(e),
+            onPressed: _saving ? null : () => _deleteLog(e),
           ),
         ),
       );
@@ -317,6 +331,7 @@ class HistoryPageState extends State<HistoryPage> {
         subtitle: Text('$time · $label$marked$unrung'),
         trailing: PopupMenuButton<void>(
           tooltip: 'Change this entry',
+          enabled: !_saving,
           icon: const Icon(Icons.edit_outlined),
           itemBuilder: (_) => [
             for (final to in [

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:intl/intl.dart';
@@ -7,6 +9,14 @@ import 'package:dosekeeper/services/scheduler.dart';
 import 'package:dosekeeper/ui/history_page.dart';
 
 import 'prn_widget_harness.dart';
+
+/// A sync that takes a while, and then could not update the alarms.
+class _SlowScheduler extends DoseScheduler {
+  final done = Completer<void>();
+
+  @override
+  Future<bool> syncAfterChange() => done.future.then((_) => false);
+}
 
 /// The History page against a real database (via FFI) and a faked alarm layer: what it
 /// lists, and that a correction reaches the stored dose, its alarm and Today.
@@ -52,7 +62,8 @@ void main() {
 
   /// Pumps the page on a tall screen, so every entry is built. Returns how often it
   /// told Today to refresh.
-  Future<int Function()> pumpHistory(WidgetTester tester, Finder until) async {
+  Future<int Function()> pumpHistory(WidgetTester tester, Finder until,
+      {DoseScheduler? scheduler}) async {
     tester.view
       ..physicalSize = const Size(800, 3000)
       ..devicePixelRatio = 1;
@@ -60,7 +71,7 @@ void main() {
     var changes = 0;
     await tester.pumpWidget(MaterialApp(
       home: Scaffold(
-        body: HistoryPage(scheduler: DoseScheduler(), onChanged: () => changes++),
+        body: HistoryPage(scheduler: scheduler ?? DoseScheduler(), onChanged: () => changes++),
       ),
     ));
     await waitFor(tester, until);
@@ -68,6 +79,9 @@ void main() {
   }
 
   Future<void> choose(WidgetTester tester, String choice) async {
+    // Off while the previous change is still updating the alarms.
+    final button = find.byType(PopupMenuButton<void>);
+    await turn(tester, () => tester.widget<PopupMenuButton<void>>(button).enabled);
     await tester.tap(find.byTooltip('Change this entry'));
     await tester.pumpAndSettle();
     await tester.tap(find.text(choice));
@@ -291,6 +305,24 @@ void main() {
     await choose(tester, 'Change to taken');
     await waitFor(tester, find.textContaining('· Taken'));
     expect(find.text('Retry'), findsNothing);
+  });
+
+  testWidgets('the next change waits until the first one has updated the alarms', (tester) async {
+    await tester.runAsync(() async => addDose(await addMed('Alpha'), daysAgo(1, 9)));
+    final slow = _SlowScheduler();
+    await pumpHistory(tester, find.textContaining('Missed'), scheduler: slow);
+
+    await choose(tester, 'Change to skipped');
+    await waitFor(tester, find.textContaining('· Skipped'));
+    // Changed now, the first one would still offer a Retry that puts Skipped back.
+    await tester.tap(find.byTooltip('Change this entry'));
+    await tester.pumpAndSettle();
+    expect(find.text('Change to taken'), findsNothing);
+
+    slow.done.complete();
+    await waitFor(tester, find.text('Retry'));
+    await choose(tester, 'Change to taken');
+    await waitFor(tester, find.textContaining('· Taken'));
   });
 
   testWidgets('a history that could not be read never looks empty', (tester) async {
