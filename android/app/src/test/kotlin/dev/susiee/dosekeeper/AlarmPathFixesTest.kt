@@ -8,6 +8,8 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
 import android.content.SharedPreferences
+import io.flutter.plugin.common.MethodCall
+import io.flutter.plugin.common.MethodChannel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -99,6 +101,31 @@ class AlarmPathFixesTest {
 
         assertTrue(FiredAlarmEvents.hasFired(context, 31L))
         assertFalse(FiredAlarmEvents.hasFired(context, 32L))
+    }
+
+    @Test fun aDoseThatRangIsArmedOnlyWhenItMustRingAgain() {
+        val now = System.currentTimeMillis()
+        DeviceStorage.prefs(context, BootReceiver.PREFS).edit().putLong("fired_at_7", now - 60_000).commit()
+        val alarms = shadowOf(context.getSystemService(AlarmManager::class.java))
+        val answers = mutableListOf<Any?>()
+        val result = object : MethodChannel.Result {
+            override fun success(result: Any?) { answers += result }
+            override fun error(errorCode: String, errorMessage: String?, errorDetails: Any?) = error(errorCode)
+            override fun notImplemented() = error("scheduleDose missing")
+        }
+        fun schedule(ringAgain: Boolean) {
+            val args = mapOf(
+                "doseId" to 7L, "triggerAt" to now + 10_000, "ringStart" to now - 60_000,
+                "ringAgain" to ringAgain, "medName" to "Med", "dosage" to "",
+            )
+            AlarmChannel.handle(context, MethodCall("scheduleDose", args), result)
+        }
+
+        schedule(ringAgain = false) // it rang while this sync was running
+        assertEquals(0, alarms.scheduledAlarms.size)
+        schedule(ringAgain = true) // its answer was taken back
+        assertEquals(1, alarms.scheduledAlarms.size)
+        assertEquals(listOf<Any?>(true, true), answers)
     }
 
     @Test @Config(sdk = [31])

@@ -338,6 +338,18 @@ void main() {
     await waitFor(tester, find.textContaining('· Taken'));
     expect(cancelledIds, contains(id));
 
+    // Unanswered again meanwhile, so its alarm is on again: Retry must not cancel it.
+    failCancelIds.add(id);
+    await choose(tester, 'Change to skipped');
+    await waitFor(tester, find.text('Retry'));
+    failCancelIds.clear();
+    cancelledIds.clear();
+    await prnRun(tester, () => prnDb.revertDoseToPending(id, from: DoseStatus.skipped));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Retry'));
+    await waitFor(tester, find.textContaining('· Missed'));
+    expect(cancelledIds, isEmpty);
+
     // The next change takes an older Retry away.
     failCancelIds.add(id);
     await choose(tester, 'Change to skipped');

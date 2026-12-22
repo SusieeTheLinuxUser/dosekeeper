@@ -20,10 +20,12 @@ feature. Do not trade it away for elegance or convenience.
 ## Current state (2026-11-04)
 
 2026-12-22 (`feat/dose-history`): **History tab** -- see "Dose history" under
-"Implemented". No database, backup or native change. Also: a sync stores
-pending ring times **before** arming when a dose must ring again (Undo, "Not taken yet"):
-Android answers "armed" without arming while a dose's ring is still unstored, so after a
-failed sync such a dose stayed silent. Widget-tested only, no device test.
+"Implemented". No database or backup change. One native change: `scheduleDose` takes
+`ringAgain`, sent for a dose whose answer was taken back (Undo, "Not taken yet"). Android
+answers "armed" without arming while a dose's ring is still unstored, so after a failed sync
+such a dose stayed silent. Don't store the ring times before arming instead: that also drops
+the guard of a dose ringing during that very sync, and it would ring twice. Widget and
+Robolectric tests only, no device test.
 
 2026-12-19: When a snooze comes due while the phone is off, AlarmScheduler.rearmAll
 now uses the same two-hour window from the saved snooze deadline as RingingDoseStore.

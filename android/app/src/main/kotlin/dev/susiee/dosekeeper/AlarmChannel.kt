@@ -25,8 +25,11 @@ object AlarmChannel {
                 // still running: a fired record already exists for it. Arming the now-past
                 // time would ring it a second time at once -- so count it as done. Both
                 // copies, like FiredAlarmEvents.read: a record surviving only in the
-                // retained credential copy must still stop the re-arm.
-                val fired = FiredAlarmEvents.hasFired(context, doseId)
+                // retained credential copy must still stop the re-arm. Unless the dose must ring
+                // again (its answer was taken back): that record is then of its earlier ring,
+                // and "done" would leave it silent while the app says its alarm is on.
+                val fired = call.argument<Boolean>("ringAgain") != true &&
+                    FiredAlarmEvents.hasFired(context, doseId)
                 result.success(
                     fired && ringStart <= System.currentTimeMillis() ||
                         AlarmScheduler.schedule(

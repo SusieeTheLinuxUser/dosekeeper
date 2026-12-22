@@ -184,7 +184,10 @@ class HistoryPageState extends State<HistoryPage> {
     var alarmsUpdated = true;
     if (silence != null) {
       try {
-        await AlarmBridge.cancelDose(silence);
+        // On a Retry it may be unanswered again, with its alarm back on.
+        if ((await _db.dose(silence))?.status != DoseStatus.pending) {
+          await AlarmBridge.cancelDose(silence);
+        }
       } catch (e, st) {
         debugPrint('Cancelling the dose alarm failed: $e\n$st');
         alarmsUpdated = false;
