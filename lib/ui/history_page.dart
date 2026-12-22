@@ -143,7 +143,8 @@ class HistoryPageState extends State<HistoryPage> {
   /// [silence] is a dose that is answered now: past its 2 h grace it is listed as missed
   /// here while a snooze can still be armed for it, and that must not ring any more.
   /// [reopened] is one put back to unanswered while still due: it leaves this list.
-  /// Every step can safely run twice, so Retry is simply all of it again.
+  /// Retry runs it all again, but without [write] once that is stored: a newer answer may
+  /// have come in since.
   Future<void> _save(Future<void> Function() write, {int? silence, int? reopened}) async {
     if (_saving || !mounted) return;
     setState(() => _saving = true);
@@ -158,18 +159,18 @@ class HistoryPageState extends State<HistoryPage> {
 
   Future<void> _saveAndSync(Future<void> Function() write,
       {int? silence, int? reopened}) async {
-    void say(String text, {bool retry = false}) {
+    void say(String text, {Future<void> Function()? retry}) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
         content: Text(text),
         persist: false,
         duration: const Duration(seconds: 6),
-        action: retry
-            ? SnackBarAction(
+        action: retry == null
+            ? null
+            : SnackBarAction(
                 label: 'Retry',
-                onPressed: () => _save(write, silence: silence, reopened: reopened),
-              )
-            : null,
+                onPressed: () => _save(retry, silence: silence, reopened: reopened),
+              ),
       ));
     }
 
@@ -177,7 +178,7 @@ class HistoryPageState extends State<HistoryPage> {
       await write();
     } catch (e, st) {
       debugPrint('Saving a history change failed: $e\n$st');
-      say("Couldn't save the change.", retry: true);
+      say("Couldn't save the change.", retry: write);
       return;
     }
     var alarmsUpdated = true;
@@ -193,7 +194,7 @@ class HistoryPageState extends State<HistoryPage> {
     alarmsUpdated = await widget.scheduler.syncAfterChange() && alarmsUpdated;
     widget.onChanged?.call();
     if (!alarmsUpdated) {
-      say("Change saved, but alarms couldn't be updated.", retry: true);
+      say("Change saved, but alarms couldn't be updated.", retry: () async {});
     } else if (reopened != null && !_entries.any((e) => e.dose?.id == reopened)) {
       // Still listed would mean a newer answer stayed, and no alarm is on.
       say('Not taken yet. Its alarm is on again.');

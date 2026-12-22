@@ -330,7 +330,18 @@ void main() {
     await waitFor(tester, find.text("Change saved, but alarms couldn't be updated."));
     expect(find.textContaining('Skipped'), findsOneWidget);
 
-    // That Retry would skip it again, so the next change takes it away.
+    // Taken on the alarm screen meanwhile: Retry is about the alarm, it must not skip it again.
+    failCancelIds.clear();
+    await prnRun(tester, () => prnDb.setDoseStatus(id, DoseStatus.taken));
+    await tester.pumpAndSettle(); // the snackbar finishes sliding in
+    await tester.tap(find.text('Retry'));
+    await waitFor(tester, find.textContaining('· Taken'));
+    expect(cancelledIds, contains(id));
+
+    // The next change takes an older Retry away.
+    failCancelIds.add(id);
+    await choose(tester, 'Change to skipped');
+    await waitFor(tester, find.text('Retry'));
     failCancelIds.clear();
     await choose(tester, 'Change to taken');
     await waitFor(tester, find.textContaining('· Taken'));
