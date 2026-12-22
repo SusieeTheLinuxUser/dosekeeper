@@ -12,8 +12,11 @@ import 'adherence_grid.dart';
 import 'backup_page.dart';
 
 class TodayPage extends StatefulWidget {
-  const TodayPage({super.key, required this.scheduler});
+  const TodayPage({super.key, required this.scheduler, this.onUndo});
   final DoseScheduler scheduler;
+
+  /// After an Undo: its snackbar can also be tapped from the History tab.
+  final VoidCallback? onUndo;
 
   @override
   State<TodayPage> createState() => TodayPageState();
@@ -259,6 +262,7 @@ class TodayPageState extends State<TodayPage> {
             : null,
       ));
     }
+    widget.onUndo?.call();
     await refresh();
   }
 
@@ -398,6 +402,7 @@ class TodayPageState extends State<TodayPage> {
       }
       return;
     }
+    widget.onUndo?.call();
     await refresh();
   }
 
@@ -643,8 +648,8 @@ class _PrnTile extends StatelessWidget {
   }
 }
 
-/// How a dose's status looks here and in the history. The word goes on the icon: the
-/// status is otherwise only the icon's shape and colour, which TalkBack reads as
+/// How a dose's status looks here and in the history. Here the word goes on the icon:
+/// the status is otherwise only the icon's shape and colour, which TalkBack reads as
 /// nothing. With it, the tile reads the medicine, the time and the status together.
 (Color, IconData, String) doseLook(DoseStatus status) => switch (status) {
       DoseStatus.taken => (const Color(0xFF6EE7A8), Icons.check_circle, 'Taken'),

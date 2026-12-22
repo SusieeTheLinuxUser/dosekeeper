@@ -824,13 +824,17 @@ the user's phone. `master` is branch-protected — see "Git workflow" below.
     still inside its 2 h grace is Today's business and isn't listed.
   - A wrong entry changes to taken, skipped or missed. "Marked HH:mm" is when that was
     answered or corrected, never a claim that it was taken then. A dose still due offers "Not
-    taken yet" instead of missed, and `undoMark` + sync arm its alarm again.
+    taken yet" instead of missed (while its medication still has that time), and `undoMark` +
+    sync arm its alarm again.
+  - A menu pick goes through each item's own `onTap`, never `onSelected`: that one belongs to
+    whichever dose is in the row by then, and an alarm answered while the menu is open moves
+    the list. The pick then hit the neighbour, and could ring a dose already taken.
   - Answering a missed dose here also cancels its alarm: a snooze can still be armed for a
     dose that already reads as missed, and an answered dose must not ring.
   - An as-needed log can only be deleted (after a confirm), not moved to another time. The
     limits need no extra step: Today reads the logs again before every "Took one".
-  - Changing an old dose to missed shows the missed-dose notification for it, like any other
-    missed dose, until it's swiped away.
+  - A dose changed to missed can bring up the missed-dose notification, by the same rules as
+    any other missed dose.
 - **Backup & restore** (`BackupStore.kt`, `lib/services/backup_*.dart`,
   `lib/ui/backup_page.dart`, app-bar backup icon) — built after the 2026-09-24 wipe.
   - Where: a folder the **user picks** via the Storage Access Framework (no storage

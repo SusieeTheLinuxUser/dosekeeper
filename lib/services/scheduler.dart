@@ -504,11 +504,11 @@ class DoseScheduler {
   Future<void> markSkipped(int doseId) =>
       _db.setDoseStatus(doseId, DoseStatus.skipped);
 
-  /// Undoes a Taken/Skip tap made on Today ([from] is what it set). Back to pending
-  /// only while nothing newer has answered the dose; the caller's refresh then re-arms
-  /// it through sync -- rung or not: the mark cancelled any snooze, and a dose inside
-  /// its grace must ring again (once), or it would never ring. False when the dose
-  /// was answered since.
+  /// Undoes a Taken/Skip ([from] is what it set): Today's Undo, or a correction in the
+  /// history. Back to pending only while nothing newer has answered the dose; the
+  /// caller's refresh then re-arms it through sync -- rung or not: the mark cancelled any
+  /// snooze, and a dose inside its grace must ring again (once), or it would never ring.
+  /// False when the dose was answered since.
   Future<bool> undoMark(int doseId, DoseStatus from) async {
     final undone = await _db.revertDoseToPending(doseId, from: from);
     if (undone) _ringAgain.add(doseId);

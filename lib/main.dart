@@ -100,7 +100,11 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     final pages = [
-      TodayPage(key: _todayKey, scheduler: _scheduler),
+      TodayPage(
+        key: _todayKey,
+        scheduler: _scheduler,
+        onUndo: () => _historyKey.currentState?.refresh(),
+      ),
       MedicationsPage(
         key: _medsKey,
         scheduler: _scheduler,

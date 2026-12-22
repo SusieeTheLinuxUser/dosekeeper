@@ -170,6 +170,52 @@ void main() {
     expect(find.text('Alpha'), findsNothing, reason: 'due again: back on Today, not history');
   });
 
+  testWidgets('a dose its schedule no longer has is not offered an alarm', (tester) async {
+    await tester.runAsync(() async => addDose(
+        await addMed('Alpha'), now.subtract(const Duration(minutes: 30)), DoseStatus.taken));
+    await pumpHistory(tester, find.textContaining('· Taken'));
+
+    await tester.tap(find.byTooltip('Change this entry'));
+    await tester.pumpAndSettle();
+    expect(find.text('Change to skipped'), findsOneWidget);
+    expect(find.text('Not taken yet'), findsNothing);
+  });
+
+  testWidgets('a pick stays with its dose when the list moves under the open menu',
+      (tester) async {
+    late int mine, newer;
+    await tester.runAsync(() async => mine = await addDose(await addMed('Alpha'), daysAgo(1, 9)));
+    await pumpHistory(tester, find.textContaining('Missed'));
+    await tester.tap(find.byTooltip('Change this entry'));
+    await tester.pumpAndSettle();
+
+    // Another alarm is answered meanwhile, and its dose takes this one's place.
+    await tester.runAsync(() async {
+      newer = await addDose(await addMed('Beta'), daysAgo(1, 10), DoseStatus.taken);
+      await tester.state<HistoryPageState>(find.byType(HistoryPage)).refresh();
+    });
+    await tester.pump();
+    expect(find.text('Beta'), findsOneWidget);
+
+    await tester.tap(find.text('Change to skipped'));
+    await waitFor(tester, find.textContaining('· Skipped'));
+    expect((await prnRun(tester, () => prnDb.dose(mine)))!.status, DoseStatus.skipped);
+    expect((await prnRun(tester, () => prnDb.dose(newer)))!.status, DoseStatus.taken);
+  });
+
+  testWidgets('an answer from the alarm screen is stored before the list loads',
+      (tester) async {
+    await tester.runAsync(() async {
+      final id = await addDose(await addMed('Alpha'), daysAgo(1, 9));
+      pendingActions.add({
+        'doseId': id,
+        'action': 'TAKEN',
+        'at': daysAgo(1, 9, 5).millisecondsSinceEpoch,
+      });
+    });
+    await pumpHistory(tester, find.text('09:00 · Taken, marked 09:05'));
+  });
+
   testWidgets('deleting an as-needed dose corrects the limits, after asking', (tester) async {
     late int med;
     await tester.runAsync(() async {
@@ -239,6 +285,24 @@ void main() {
     await choose(tester, 'Change to skipped');
     await waitFor(tester, find.text("Change saved, but alarms couldn't be updated."));
     expect(find.textContaining('Skipped'), findsOneWidget);
+
+    // That Retry would skip it again, so the next change takes it away.
+    failCancelIds.clear();
+    await choose(tester, 'Change to taken');
+    await waitFor(tester, find.textContaining('· Taken'));
+    expect(find.text('Retry'), findsNothing);
+  });
+
+  testWidgets('a history that could not be read never looks empty', (tester) async {
+    await tester.runAsync(() async {
+      await addDose(await addMed('Alpha'), daysAgo(1, 9), DoseStatus.taken);
+      await (await prnDb.database).execute('ALTER TABLE doses RENAME TO doses_away');
+    });
+    await pumpHistory(tester, find.textContaining("Couldn't load your history."));
+    await tester.runAsync(() async =>
+        (await prnDb.database).execute('ALTER TABLE doses_away RENAME TO doses'));
+    await tester.tap(find.text('Retry'));
+    await waitFor(tester, find.text('Alpha'));
   });
 
   testWidgets('one damaged as-needed row does not hide the scheduled doses', (tester) async {

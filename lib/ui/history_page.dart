@@ -82,7 +82,10 @@ class HistoryPageState extends State<HistoryPage> {
       for (final l in logs)
         if (meds[l.medicationId] case final med?)
           (at: l.takenAt, med: med, dose: null, log: l),
-    ]..sort((a, b) => b.at.compareTo(a.at));
+    ]..sort((a, b) {
+        final newest = b.at.compareTo(a.at);
+        return newest != 0 ? newest : a.med.name.compareTo(b.med.name);
+      });
     if (!mounted) return;
     setState(() {
       _entries = entries;
@@ -112,7 +115,7 @@ class HistoryPageState extends State<HistoryPage> {
       builder: (ctx) => AlertDialog(
         title: Text('Delete ${e.med.name}, ${DateFormat('d MMM HH:mm').format(e.at)}?'),
         content: const Text(
-          'It will no longer count towards the limits you set for this medication. '
+          'It will no longer count towards any limits you set for this medication. '
           "This can't be undone.",
         ),
         actions: [
@@ -138,21 +141,21 @@ class HistoryPageState extends State<HistoryPage> {
   Future<void> _save(Future<void> Function() write, {int? silence, int? reopened}) async {
     void say(String text, {bool retry = false}) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context)
-        ..hideCurrentSnackBar()
-        ..showSnackBar(SnackBar(
-          content: Text(text),
-          persist: false,
-          duration: const Duration(seconds: 6),
-          action: retry
-              ? SnackBarAction(
-                  label: 'Retry',
-                  onPressed: () => _save(write, silence: silence, reopened: reopened),
-                )
-              : null,
-        ));
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(text),
+        persist: false,
+        duration: const Duration(seconds: 6),
+        action: retry
+            ? SnackBarAction(
+                label: 'Retry',
+                onPressed: () => _save(write, silence: silence, reopened: reopened),
+              )
+            : null,
+      ));
     }
 
+    // The Retry of an earlier change must not put that one back over this one.
+    if (mounted) ScaffoldMessenger.of(context).hideCurrentSnackBar();
     try {
       await write();
     } catch (e, st) {
@@ -218,11 +221,15 @@ class HistoryPageState extends State<HistoryPage> {
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
             child: DropdownButton<int?>(
               isExpanded: true,
+              itemHeight: null, // room for two lines of large text
               value: medId,
               items: [
                 const DropdownMenuItem(child: Text('All medications')),
                 for (final m in meds)
-                  DropdownMenuItem(value: m.id, child: Text(_name(m))),
+                  DropdownMenuItem(
+                    value: m.id,
+                    child: Text(_name(m), maxLines: 2, overflow: TextOverflow.ellipsis),
+                  ),
               ],
               onChanged: (id) => setState(() => _medId = id),
             ),
@@ -277,8 +284,7 @@ class HistoryPageState extends State<HistoryPage> {
     if (dose == null) {
       return Card(
         child: ListTile(
-          leading: const Icon(Icons.medication_liquid,
-              size: 30, semanticLabel: 'As needed'),
+          leading: const Icon(Icons.medication_liquid, size: 30),
           title: Text(_name(e.med)),
           subtitle: Text('$time · taken as needed'),
           trailing: IconButton(
@@ -306,13 +312,12 @@ class HistoryPageState extends State<HistoryPage> {
         .effectiveStatus(now);
     return Card(
       child: ListTile(
-        leading: Icon(icon, color: color, size: 30, semanticLabel: label),
+        leading: Icon(icon, color: color, size: 30),
         title: Text(_name(e.med)),
         subtitle: Text('$time · $label$marked$unrung'),
-        trailing: PopupMenuButton<DoseStatus>(
+        trailing: PopupMenuButton<void>(
           tooltip: 'Change this entry',
           icon: const Icon(Icons.edit_outlined),
-          onSelected: (to) => _change(dose, to),
           itemBuilder: (_) => [
             for (final to in [
               DoseStatus.taken,
@@ -323,7 +328,9 @@ class HistoryPageState extends State<HistoryPage> {
             ])
               if (to != status)
                 PopupMenuItem(
-                  value: to,
+                  // Not the button's onSelected: that belongs to whichever dose is in this
+                  // place by now. An alarm answered while the menu is open moves the list.
+                  onTap: () => _change(dose, to),
                   child: Text(to == DoseStatus.pending
                       ? 'Not taken yet'
                       : 'Change to ${doseLook(to).$3.toLowerCase()}'),
