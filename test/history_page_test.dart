@@ -195,6 +195,29 @@ void main() {
     expect(find.text('Not taken yet'), findsNothing);
   });
 
+  testWidgets('a dose from the current pause is not offered "missed", which would delete it',
+      (tester) async {
+    await tester.runAsync(() async {
+      for (final (name, hour) in [('Paused', 21), ('Resumed', 20), ('Deleted', 19)]) {
+        final med = await addMed(name);
+        // Taken a little early, and paused before it was due.
+        await addDose(med, daysAgo(2, hour), DoseStatus.taken, daysAgo(2, hour - 1, 45));
+        await prnDb.setMedicationActive(med, false, daysAgo(2, hour - 1, 50));
+        if (name == 'Resumed') await prnDb.setMedicationActive(med, true, daysAgo(2, hour - 1, 55));
+        if (name == 'Deleted') await prnDb.deleteMedication(med); // keeps its whole history
+      }
+    });
+    await pumpHistory(tester, find.text('Paused'));
+    for (final (i, missed) in [findsNothing, findsOneWidget, findsOneWidget].indexed) {
+      await tester.tap(find.byTooltip('Change this entry').at(i));
+      await tester.pumpAndSettle();
+      expect(find.text('Change to skipped'), findsOneWidget);
+      expect(find.text('Change to missed'), missed);
+      await tester.tapAt(Offset.zero); // closes the menu
+      await tester.pumpAndSettle();
+    }
+  });
+
   testWidgets('a pick stays with its dose when the list moves under the open menu',
       (tester) async {
     late int mine, newer;

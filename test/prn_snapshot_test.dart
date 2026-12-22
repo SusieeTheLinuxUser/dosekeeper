@@ -8,7 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
-/// The backup snapshot reads medications, doses and PRN logs in ONE transaction
+/// The backup snapshot reads medications, doses and PRN logs in ONE call
 /// (DoseDatabase.consistentSnapshot), so a PRN log written while the snapshot
 /// runs can never reference a medication the same snapshot missed -- the
 /// invariant that keeps Backup.decode from rejecting the encoded file.

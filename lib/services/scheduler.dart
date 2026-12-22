@@ -120,6 +120,10 @@ class DoseScheduler {
   /// grid keeps showing it. Today's dose list and the missed-dose notification
   /// already skip PRN meds, so leftover rows can't surface there. Actioned
   /// (taken/skipped) rows are never touched anywhere.
+  ///
+  /// A paused medication covers no slot either, so its upcoming doses go the same way. Its
+  /// past ones only go when they came due during the pause (its first sync failed, say):
+  /// one that was due before stays, as history, and just loses its alarm.
   Future<void> _reconcileOrphanedDoses(DateTime now, void Function() recordFailure,
       {DateTime? injectedNow, DateTime? classifyAt}) async {
     final allMeds = {for (final m in await _db.medications()) m.id: m};
@@ -143,7 +147,7 @@ class DoseScheduler {
         try {
           await AlarmBridge.cancelDose(d.id!);
         } on PlatformException catch (e) {
-          debugPrint('Cancelling a missed PRN dose alarm ${d.id} failed: $e');
+          debugPrint('Cancelling the alarm of past dose ${d.id} failed: $e');
           recordFailure();
         }
       }
@@ -201,9 +205,19 @@ class DoseScheduler {
     // and must survive -- cancel only a recent snooze alarm, never delete.
     for (final d in await _db.pendingDosesBefore(now)) {
       if (d.id == null) continue;
-      if (missedPrnHistory(d)) {
+      final med = allMeds[d.medicationId];
+      if (med != null && !med.active && !med.asNeeded) {
+        // Doses are made at most 9 days ahead, so one due later than that after the pause
+        // was not left over from it: the phone's clock was wrong then. That one is history.
+        if (med.dueInPause(d.scheduledAt) &&
+            d.scheduledAt.isBefore(med.activeChangedAt!.add(horizon + const Duration(days: 1)))) {
+          pendingById[d.id!] = d;
+        } else {
+          await cancelRecentSnooze(d);
+        }
+      } else if (missedPrnHistory(d)) {
         await cancelRecentSnooze(d);
-      } else if (allMeds[d.medicationId]?.asNeeded == true) {
+      } else if (med?.asNeeded == true) {
         pendingById[d.id!] = d;
       }
     }
@@ -280,11 +294,17 @@ class DoseScheduler {
     // Today screen hides them, so a notification about them could never be cleared.
     // As-needed meds are left out too: they have no schedule, so nothing of theirs
     // can be missed (their pending rows are reconciled away on every sync).
+    // And paused ones, plus what a resumed one had already missed by then: "1 dose missed"
+    // just as its alarms come back would read like a dose to take now.
     final meds = {for (final m in await _db.medications()) m.id: m};
     final overdue = undiscardedMissed(
       (await _db.pendingDosesBefore(now))
-          .where((d) =>
-              meds.containsKey(d.medicationId) && !meds[d.medicationId]!.asNeeded)
+          .where((d) => switch (meds[d.medicationId]) {
+                final med? => med.active &&
+                    !med.asNeeded &&
+                    !med.overAtResume(d.scheduledAt, now),
+                null => false,
+              })
           .toList(),
       now,
       await AlarmBridge.outstandingDismissedThrough(),
@@ -330,7 +350,14 @@ class DoseScheduler {
         (moved[d.medicationId] ??= []).add(d.scheduledAt);
       }
     }
-    final pastSlots = <int, List<DateTime>>{}; // of medications in [moved]
+    // A slot already missed at a resume came due while paused, so it is not created. Decided
+    // only here, no earlier: it can be the slot that a [moved] answer withholds below, and
+    // without it a dose that really is due would be withheld instead.
+    Future<void> create(Medication med, DateTime at) async {
+      if (!med.overAtResume(at, now)) await _db.ensureDose(med.id!, at);
+    }
+
+    final pastSlots = <Medication, List<DateTime>>{}; // of medications in [moved]
     for (var dayOffset = -1; dayOffset <= horizon.inDays; dayOffset++) {
       final day = DateTime(now.year, now.month, now.day + dayOffset);
       for (final med in meds) {
@@ -344,21 +371,21 @@ class DoseScheduler {
           if (at.isBefore(now.subtract(const Duration(hours: 12)))) continue;
           if (dayOffset < 0 && at.isBefore(now.subtract(Dose.missedAfter))) continue;
           if (at.isBefore(now) && moved.containsKey(med.id)) {
-            (pastSlots[med.id!] ??= []).add(at);
+            (pastSlots[med] ??= []).add(at);
             continue;
           }
-          await _db.ensureDose(med.id!, at);
+          await create(med, at);
         }
       }
     }
-    for (final MapEntry(key: medId, value: slots) in pastSlots.entries) {
-      for (final old in moved[medId]!) {
+    for (final MapEntry(key: med, value: slots) in pastSlots.entries) {
+      for (final old in moved[med.id]!) {
         if (slots.isEmpty) break;
         slots.remove(slots.reduce((a, b) =>
             a.difference(old).abs() <= b.difference(old).abs() ? a : b));
       }
       for (final at in slots) {
-        await _db.ensureDose(medId, at);
+        await create(med, at);
       }
     }
   }
@@ -374,6 +401,7 @@ class DoseScheduler {
     final late = (await _db.upcomingPendingDoses(now.subtract(Dose.missedAfter), now))
         .where((d) => d.firedAt == null || _ringAgain.contains(d.id));
     final upcoming = await _db.upcomingPendingDoses(now, now.add(horizon));
+    final armed = <int>{};
     var failed = 0;
     for (final dose in [...late, ...upcoming]) {
       final med = byId[dose.medicationId];
@@ -385,7 +413,7 @@ class DoseScheduler {
       // would never run. Count it like a refusal and keep going, the way the
       // orphan loop above does.
       try {
-        final armed = await AlarmBridge.scheduleDose(
+        final ok = await AlarmBridge.scheduleDose(
           doseId: dose.id!,
           triggerAt: dose.scheduledAt.isBefore(now)
               ? now.add(const Duration(seconds: 10))
@@ -395,7 +423,8 @@ class DoseScheduler {
           medName: med.name,
           dosage: med.dosage,
         );
-        if (armed) {
+        if (ok) {
+          armed.add(dose.id!);
           _ringAgain.remove(dose.id); // once; a refused one stays for the Retry
         } else {
           failed++;
@@ -406,6 +435,24 @@ class DoseScheduler {
       }
     }
     unarmedAlarms = failed;
+
+    // Answered, paused, edited or deleted while this loop ran: that change cancelled the
+    // alarm, and the loop may have set it again right after. Nothing would ever cancel it
+    // then (the dose is answered or gone), so look once more.
+    final current = {for (final m in await _db.medications(activeOnly: true)) m.id: m};
+    final due = {
+      for (final d in await _db.upcomingPendingDoses(
+          now.subtract(Dose.missedAfter), now.add(horizon)))
+        if (current[d.medicationId]?.coversSlot(d.scheduledAt) ?? false) d.id,
+    };
+    for (final id in armed.difference(due)) {
+      try {
+        await AlarmBridge.cancelDose(id);
+      } on PlatformException catch (e) {
+        debugPrint('Cancelling dose $id, changed while arming, failed: $e');
+        uncancelledOrphans++;
+      }
+    }
   }
 
   /// Applies outcomes the native alarm screen (or a missed-notification Taken/Skip
@@ -516,8 +563,20 @@ class DoseScheduler {
     return undone;
   }
 
+  /// Pauses or resumes a medication. The caller's sync then turns its alarms off or on.
+  /// False when nothing changed: it already was, or it has been deleted.
+  ///
+  /// Pausing cancels a snooze or a ring too, so a dose still inside its 2 h grace when the
+  /// medication is resumed rings again, like after an undo.
+  Future<bool> setPaused(int medicationId, bool paused, {DateTime? now}) async {
+    final unanswered = await _db.pendingDoseIdsForMedication(medicationId);
+    final changed = await _db.setMedicationActive(medicationId, !paused, now ?? DateTime.now());
+    if (changed && !paused) _ringAgain.addAll(unanswered);
+    return changed;
+  }
+
   /// Late doses the next sync re-rings even though they already rang ([undoMark],
-  /// [restore]), kept until an arm succeeds. An id past its grace is just ignored.
+  /// [restore], [setPaused]), kept until an arm succeeds. An id past its grace is just ignored.
   final _ringAgain = <int>{};
 
   /// Logs one dose of an as-needed medication at [at] (the exact time). Returns
@@ -529,7 +588,7 @@ class DoseScheduler {
   /// Undoes a [logAsNeeded] (Today snackbar) or deletes a wrong entry (History).
   Future<void> undoPrnLog(int logId) => _db.deletePrnLog(logId);
 
-  /// Cancels alarms for a medication's pending doses (e.g. when it's deleted/paused).
+  /// Cancels alarms for a medication's pending doses (when it's deleted).
   /// All pending rows of the medication, any scheduled time: a snoozed dose keeps
   /// its passed time while its alarm is still armed, so a window starting "now" (or
   /// a day back) can miss it -- and the parsed query would miss a damaged row too.

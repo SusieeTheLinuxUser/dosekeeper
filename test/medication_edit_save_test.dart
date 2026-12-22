@@ -109,7 +109,8 @@ void main() {
           deleted INTEGER NOT NULL DEFAULT 0,
           as_needed INTEGER NOT NULL DEFAULT 0,
           min_gap_minutes INTEGER,
-          max_per_24h INTEGER
+          max_per_24h INTEGER,
+          active_changed_at INTEGER
         )
       ''');
     });

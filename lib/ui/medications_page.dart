@@ -20,6 +20,8 @@ class MedicationsPageState extends State<MedicationsPage> {
   // load must not show "No medications yet" -- that reads as the data being
   // gone when it is only unread.
   String? _loadError;
+  // A pause or resume is being saved. A second one has to wait until the alarms are updated.
+  bool _changing = false;
 
   @override
   void initState() {
@@ -57,27 +59,68 @@ class MedicationsPageState extends State<MedicationsPage> {
     }
   }
 
-  Future<void> _delete(Medication med) async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('Delete ${med.name}?'),
-        content: const Text(
-          'Its upcoming alarms will be cancelled. Past history is kept.',
+  Future<bool> _confirm(String title, String text, String action) async =>
+      await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          scrollable: true, // large text, or a phone held sideways, would cut the text off
+          title: Text(title),
+          content: Text(text),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: Text(action),
+            ),
+          ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Delete'),
-          ),
-        ],
-      ),
+      ) ??
+      false;
+
+  /// Only pausing asks first: it is what turns alarms off.
+  Future<void> _setPaused(Medication med, bool paused) async {
+    if (paused &&
+        !await _confirm(
+          'Pause ${med.name}?',
+          "No alarms until you resume it here. Doses in that time don't count as missed. "
+              'Its history stays.\n\n'
+              'A dose that is already due stays on Today, but its alarm stops.',
+          'Pause',
+        )) {
+      return;
+    }
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).clearSnackBars(); // "alarms are on again" may be up
+    setState(() => _changing = true);
+    String? result;
+    try {
+      final changed = await widget.scheduler.setPaused(med.id!, paused);
+      if (await _refreshAfterChange() && changed && !paused && !med.asNeeded) {
+        result = 'Alarms for ${med.name} are on again. '
+            'A dose that is still due rings in a few seconds.';
+      }
+    } catch (e, st) {
+      debugPrint('Pausing or resuming failed: $e\n$st');
+      result =
+          "Couldn't ${paused ? 'pause' : 'resume'} ${med.name}. Nothing was changed. Try again.";
+    }
+    if (!mounted) return;
+    setState(() => _changing = false);
+    if (result != null) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(result)));
+    }
+  }
+
+  Future<void> _delete(Medication med) async {
+    final confirmed = await _confirm(
+      'Delete ${med.name}?',
+      'Its upcoming alarms will be cancelled. Past history is kept.',
+      'Delete',
     );
-    if (confirmed != true || med.id == null) return;
+    if (!confirmed || med.id == null) return;
 
     // The delete is written before any alarm is cancelled. The cancel also
     // turns off snoozes of doses already past their time, which sync never
@@ -168,7 +211,8 @@ class MedicationsPageState extends State<MedicationsPage> {
           : _meds.isEmpty
               ? const Center(child: Text('No medications yet'))
               : ListView.builder(
-              padding: const EdgeInsets.all(12),
+              // Room below the last one, or the Add button covers its Pause and Delete.
+              padding: const EdgeInsets.fromLTRB(12, 12, 12, 88),
               itemCount: _meds.length,
               itemBuilder: (_, i) {
                 final med = _meds[i];
@@ -177,12 +221,25 @@ class MedicationsPageState extends State<MedicationsPage> {
                     title: Text(med.dosage.isEmpty
                         ? med.name
                         : '${med.name}  ·  ${med.dosage}'),
-                    subtitle: Text(_describe(med)),
+                    subtitle:
+                        Text([if (!med.active) med.pausedLabel, _describe(med)].join('\n')),
                     onTap: () => _openEditor(med),
-                    trailing: IconButton(
-                      tooltip: 'Delete medication',
-                      icon: const Icon(Icons.delete_outline),
-                      onPressed: () => _delete(med),
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        // As-needed medications have no alarms to pause.
+                        if (!med.active || !med.asNeeded)
+                          IconButton(
+                            tooltip: med.active ? 'Pause medication' : 'Resume medication',
+                            icon: Icon(med.active ? Icons.pause : Icons.play_arrow),
+                            onPressed: _changing ? null : () => _setPaused(med, med.active),
+                          ),
+                        IconButton(
+                          tooltip: 'Delete medication',
+                          icon: const Icon(Icons.delete_outline),
+                          onPressed: () => _delete(med),
+                        ),
+                      ],
                     ),
                   ),
                 );

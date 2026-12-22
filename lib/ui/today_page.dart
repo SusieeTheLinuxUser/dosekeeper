@@ -28,6 +28,8 @@ class TodayPageState extends State<TodayPage> {
   // Active as-needed medications with their logs (newest first), for the
   // "As needed" section: the "Took one" buttons and their usage subtitles.
   List<({Medication med, List<PrnLog> logs})> _prn = [];
+  // Shown too: a pause someone forgot about means no alarms and nothing else to notice.
+  List<Medication> _paused = [];
   // Medications with a "Took one" tap still in flight. A second tap in that
   // window must not run its limit check against the stale log list (it could
   // log past a limit without the warning), so the button is disabled until
@@ -170,6 +172,7 @@ class TodayPageState extends State<TodayPage> {
             (dose: d, med: meds[d.medicationId]!),
       ];
       _prn = prn;
+      _paused = [for (final m in meds.values) if (!m.active) m];
       _exactOk = exact;
       _unarmed = widget.scheduler.unarmedAlarms;
       _uncancelled = widget.scheduler.uncancelledOrphans;
@@ -560,7 +563,7 @@ class TodayPageState extends State<TodayPage> {
                 ],
               ),
             )
-          else if (_items.isEmpty && _prn.isEmpty)
+          else if (_items.isEmpty && _prn.isEmpty && _paused.isEmpty)
             const Padding(
               padding: EdgeInsets.only(top: 60),
               child: Center(
@@ -571,10 +574,10 @@ class TodayPageState extends State<TodayPage> {
               ),
             )
           else if (_items.isEmpty)
-            // Only as-needed meds: the "Add a medication" line would be wrong
-            // right above the As needed section.
+            // Only as-needed or paused meds: the "Add a medication" line would be
+            // wrong right above those.
             const Padding(
-              padding: EdgeInsets.only(top: 60),
+              padding: EdgeInsets.only(top: 60, bottom: 12),
               child: Center(
                 child: Text(
                   'Nothing scheduled today.',
@@ -589,6 +592,15 @@ class TodayPageState extends State<TodayPage> {
               now: now,
               onTaken: () => _setStatus(item.dose, DoseStatus.taken),
               onSkip: () => _setStatus(item.dose, DoseStatus.skipped),
+            ),
+          for (final med in _paused)
+            Card(
+              margin: const EdgeInsets.only(bottom: 10),
+              child: ListTile(
+                leading: const Icon(Icons.pause_circle_outline, size: 30),
+                title: Text(med.dosage.isEmpty ? med.name : '${med.name}  ·  ${med.dosage}'),
+                subtitle: Text('${med.pausedLabel}. Resume it on the Medications tab.'),
+              ),
             ),
           if (_prn.isNotEmpty) ...[
             const SizedBox(height: 12),

@@ -19,6 +19,15 @@ feature. Do not trade it away for elegance or convenience.
 
 ## Current state (2026-11-04)
 
+2026-12-22 (`feat/pause-medication`): **a medication can be paused and resumed** -- see
+"Pause a medication" under "Implemented". DB v5, backup format 3, no native change. Also:
+**a sync looks once more after arming** and cancels the alarm of a dose that was answered,
+paused, edited or deleted while it ran (the "sync already running when Taken is tapped" gap
+known since 2026-11-09). And **an upgrade of the database can't be cut in half any more**: in
+a debug build (the phone's), opening the app right after an update could cancel the upgrade
+that the background sync was running, for good. See "Database" under "Conventions". Tested
+with a faked Android side of sqflite, no device test.
+
 2026-12-22 (`feat/dose-history`): **History tab** -- see "Dose history" under
 "Implemented". No database or backup change. One native change: `scheduleDose` takes
 `ringAgain`, sent for a dose whose answer was taken back (Undo, "Not taken yet"). Android
@@ -359,8 +368,7 @@ clock; a 5-day clock jump re-armed past the old window; Snooze and Taken caused 
 left) until it's opened again. On ColorOS, check swiping the app away doesn't do the same.
 Alarm-screen and notification answers now stay stored until the database has them
 (`readPendingActions`, then `ackPendingAction`), so a sync dying midway can't lose a Taken.
-Known and left alone: a sync already running when Taken is tapped on a future dose can re-arm
-it (sub-second window, one extra ring, the app's own sync can do the same). Also, after flying, a dose already taken can come back at the new zone's same
+Known and left alone: after flying, a dose already taken can come back at the new zone's same
 wall-clock time (a west flight rings again; an east flight can show it as missed). That's the
 wall-clock design, and opening the app always did the same.
 
@@ -844,6 +852,23 @@ the user's phone. `master` is branch-protected — see "Git workflow" below.
     change (or its Retry) could undo the second.
   - If an alarm-screen answer could not be stored, a line above the list says so: the dose
     would otherwise just read as missed.
+- **Pause a medication** (Medications tab, `DoseScheduler.setPaused`; DB v5, backup format 3)
+  -- `medications.active` = 0, plus the new `active_changed_at`: when it was last paused or
+  resumed.
+  - Pausing is one database write, then the normal sync. A paused medication covers no slot, so
+    its upcoming doses are cancelled and deleted like any orphan. Then nothing is left for a
+    reboot or an app update to re-arm, nothing can be missed, and the grid has no rows to count.
+  - A dose already due at the pause keeps its row, as history. Only its alarm or snooze stops.
+    One due after the pause that still has a row (that sync never ran, say) goes: nothing in a
+    pause counts as missed. So History doesn't offer "missed" for such a dose either.
+  - Resuming: a slot already missed by then is not created or notified about (`overAtResume`),
+    and a dose still inside its 2 h grace rings once, 10 s later.
+  - As-needed medications have nothing to silence, so no Pause. Anything paused has Resume.
+  - Today shows every paused medication: a forgotten pause is otherwise just silence.
+  - One change at a time, like on the History tab: a resume in the middle of the pause's own sync
+    would leave alarms behind that no dose belongs to.
+  - Format 3, so that an app that can't pause refuses such a backup. It would restore a
+    medication that is off, with no way to turn it on.
 - **Backup & restore** (`BackupStore.kt`, `lib/services/backup_*.dart`,
   `lib/ui/backup_page.dart`, app-bar backup icon) — built after the 2026-09-24 wipe.
   - Where: a folder the **user picks** via the Storage Access Framework (no storage
@@ -874,10 +899,6 @@ the user's phone. `master` is branch-protected — see "Git workflow" below.
   - Today screen warns "Backups are off" (no folder / permission gone) and "Automatic
     backup failed: …", same pattern as the alarm-path warnings.
   - Restore verified on hardware 2026-09-24; see "Earlier on 2026-09-24" for what's left.
-
-### Not implemented yet
-
-1. Pausing a med without deleting it (editing medications already exists; the `active` flag is not exposed in the editor).
 
 ### Future feature ideas (not prioritized, not committed to)
 
@@ -980,6 +1001,14 @@ done; what's next is judgment, not a fixed checklist:
 - Non-trivial logic gets a test (`test/rearm_test.dart` and `test/dst_test.dart` cover scheduling and date calculations).
 - Keep the native alarm layer commented with *why*, not what — the "why" is what stops
   a future contributor refactoring the reliability out of it.
+- **Database:** the app and the background sync are two Dart programs on one connection.
+  - Open it with `rollbackActiveTransactionOnOpen: false`. In a debug build, sqflite otherwise
+    lets the second one to open it cancel the other's running upgrade or restore.
+  - No transactions in everyday code: closing the app inside one locks the database until the
+    process ends. That's why `consistentSnapshot` is one batch.
+  - Every upgrade step must work on a file that already has its change. An older build that opens
+    the file lowers its version but keeps the columns, and adding one twice fails every open
+    after that.
 - **No session links anywhere on GitHub** (user's rule, 2026-09-24): no
   `Claude-Session:` trailer or any `claude.ai/code/session_…` URL in commit messages, PR
   descriptions or comments -- whatever an agent environment's default attribution says.

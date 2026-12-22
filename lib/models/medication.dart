@@ -15,6 +15,7 @@ class Medication {
     this.asNeeded = false,
     this.minGapMinutes,
     this.maxDosesPer24h,
+    this.activeChangedAt,
   });
 
   final int? id;
@@ -28,7 +29,12 @@ class Medication {
   /// ISO weekdays: 1 = Monday ... 7 = Sunday. Empty for an as-needed medication.
   final Set<int> daysOfWeek;
 
+  /// False while paused: no alarms, and no doses to take or miss. The history stays.
   final bool active;
+
+  /// When it was last paused (if not [active]) or resumed. Null if it never was.
+  final DateTime? activeChangedAt;
+
   final String notes;
 
   /// True for a PRN ("as needed") medication: no times, no weekdays, no alarms,
@@ -71,6 +77,28 @@ class Medication {
             timesOfDay.any((t) => DateTime(day.year, day.month, day.day, 0, t) == scheduledAt);
       });
 
+  /// True for a slot that was already missed when this medication was last resumed. It came
+  /// due during the pause (or before it), so resuming must not add it or warn about it.
+  /// A resume time after [now] means a wrong clock back then: it says nothing.
+  bool overAtResume(DateTime scheduledAt, DateTime now) {
+    final resumed = active ? activeChangedAt : null;
+    return resumed != null &&
+        !resumed.isAfter(now) &&
+        resumed.isAfter(scheduledAt.add(Dose.missedAfter));
+  }
+
+  /// True for a dose that came due in the pause this medication is in now. It can't be missed:
+  /// without an answer, the next sync removes it.
+  bool dueInPause(DateTime scheduledAt) {
+    final paused = active || deleted ? null : activeChangedAt;
+    return paused != null && !scheduledAt.isBefore(paused);
+  }
+
+  /// For a paused medication: "Paused since 12 Dec 2026".
+  String get pausedLabel => activeChangedAt == null
+      ? 'Paused'
+      : 'Paused since ${DateFormat('d MMM yyyy').format(activeChangedAt!)}';
+
   /// Formats "minutes past midnight" as e.g. "09:00".
   static String formatTime(int minutes) =>
       DateFormat('HH:mm').format(DateTime(2000, 1, 1, 0, minutes));
@@ -110,6 +138,7 @@ class Medication {
         maxDosesPer24h: maxDosesPer24h == _unset
             ? this.maxDosesPer24h
             : maxDosesPer24h as int?,
+        activeChangedAt: activeChangedAt,
       );
 
   Map<String, Object?> toRow() => {
@@ -124,6 +153,7 @@ class Medication {
         'as_needed': asNeeded ? 1 : 0,
         'min_gap_minutes': minGapMinutes,
         'max_per_24h': maxDosesPer24h,
+        'active_changed_at': activeChangedAt?.millisecondsSinceEpoch,
       };
 
   static Medication fromRow(Map<String, Object?> row) => Medication(
@@ -149,6 +179,10 @@ class Medication {
         asNeeded: (row['as_needed'] as int? ?? 0) == 1,
         minGapMinutes: row['min_gap_minutes'] as int?,
         maxDosesPer24h: row['max_per_24h'] as int?,
+        activeChangedAt: switch (row['active_changed_at']) {
+          final int ms when ms.abs() <= Dose._maxEpochMs => DateTime.fromMillisecondsSinceEpoch(ms),
+          _ => null,
+        },
       );
 
   /// Times are minutes past midnight, days are ISO weekdays; both arrive as

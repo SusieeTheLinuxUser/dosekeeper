@@ -301,7 +301,7 @@ void main() {
       await conn.delete('medications');
     });
 
-    testWidgets('the delete button on a medication card is labelled',
+    testWidgets('the buttons on a medication card are labelled',
         (tester) async {
       // runAsync: real database work can't progress inside the test's fake clock.
       await tester.runAsync(() => DoseDatabase.instance.upsertMedication(
@@ -322,11 +322,10 @@ void main() {
         await tester.pump();
       }
 
-      expect(find.byType(IconButton), findsOneWidget);
-      expect(
-        tester.getSemantics(find.byType(IconButton)).tooltip,
-        'Delete medication',
-      );
+      expect(find.byType(IconButton), findsNWidgets(2));
+      for (final label in ['Pause medication', 'Delete medication']) {
+        expect(tester.getSemantics(find.byTooltip(label)).tooltip, label);
+      }
       expect(tester, meetsGuideline(labeledTapTargetGuideline));
       handle.dispose();
     });
@@ -635,7 +634,8 @@ void main() {
           deleted INTEGER NOT NULL DEFAULT 0,
           as_needed INTEGER NOT NULL DEFAULT 0,
           min_gap_minutes INTEGER,
-          max_per_24h INTEGER
+          max_per_24h INTEGER,
+          active_changed_at INTEGER
         )
       ''');
       await DoseDatabase.instance.upsertMedication(const Medication(

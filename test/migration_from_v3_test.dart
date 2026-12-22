@@ -74,7 +74,7 @@ void main() {
     await v3.close();
 
     final db = await DoseDatabase.instance.database;
-    expect(await db.getVersion(), 4);
+    expect(await db.getVersion(), 5);
 
     // The v3 medication survives unchanged, and reads as a plain scheduled med:
     // the new columns exist but default.

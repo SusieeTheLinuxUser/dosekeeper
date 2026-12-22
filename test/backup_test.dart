@@ -395,6 +395,19 @@ void main() {
       expect(restored.medications, hasLength(2));
       expect(restored.medications.every((m) => !m.deleted), isTrue);
     });
+
+    test('formats 1 and 2, from before pausing, still decode', () {
+      for (final format in [1, 2]) {
+        final restored = Backup.decode(tampered((j) {
+          j['format'] = format;
+          for (final m in j['medications'] as List<dynamic>) {
+            (m as Map<String, dynamic>).remove('activeChangedAt');
+          }
+        }));
+        expect([for (final m in restored.medications) (m.active, m.activeChangedAt)],
+            [(true, null), (false, null)]);
+      }
+    });
   });
 
   group('Backup files', () {
