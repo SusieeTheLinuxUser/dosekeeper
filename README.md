@@ -38,7 +38,7 @@ See [dontkillmyapp.com](https://dontkillmyapp.com) for per-manufacturer steps.
 
 ## Features
 
-- Add medications with multiple times per day and per-weekday schedules
+- Add and edit medications with multiple times per day and per-weekday schedules
 - Full-screen ringing alarm with **Taken** / **Snooze** (default 10 min; choose 5, 10, 15, or 30 min on the Info page)
 - Doses marked taken/skipped, with missed doses detected after a grace period
 - **As-needed (PRN) medications**: no schedule or alarms — a "Took one" button on the
@@ -48,6 +48,8 @@ See [dontkillmyapp.com](https://dontkillmyapp.com) for per-manufacturer steps.
   the History tab
 - **Dose history**: past doses by day (taken, skipped, missed, as-needed), for all
   medications or just one. A wrong entry can be changed there
+- **Pause a medication** without deleting it (Medications tab): no alarms and no missed
+  doses until you resume it. Its history stays
 - Medications and dose history stored locally in SQLite
 
 - Persistent notification for any dose still outstanding past its grace period,
@@ -56,8 +58,6 @@ See [dontkillmyapp.com](https://dontkillmyapp.com) for per-manufacturer steps.
 - Automatic daily backups to a folder you choose (it survives uninstalling the app),
   and restore from a backup file
 - Optional Android Google backup, off unless you turn it on
-
-Planned: pausing a medication without deleting it. Editing medications is already supported.
 
 ## Building
 

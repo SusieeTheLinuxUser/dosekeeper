@@ -66,7 +66,7 @@ void main() {
 
     // The production open path: sees user_version 1 < 3 and runs the real onUpgrade.
     final db = await DoseDatabase.instance.database;
-    expect(await db.getVersion(), 4);
+    expect(await db.getVersion(), 5);
 
     // Everything the pre-migration app stored is still there.
     final meds = await DoseDatabase.instance.medications();

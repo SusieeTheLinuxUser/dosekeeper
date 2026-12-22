@@ -344,8 +344,11 @@ class HistoryPageState extends State<HistoryPage> {
             for (final to in [
               DoseStatus.taken,
               DoseStatus.skipped,
-              // Still due only makes sense while the medication has an alarm for it.
-              if (unanswered == DoseStatus.missed || e.med.coversSlot(dose.scheduledAt))
+              // Missed: not for a dose from the pause it is in now, the next sync would delete
+              // the entry. Still due: only while the medication has an alarm for it.
+              if (unanswered == DoseStatus.missed
+                  ? !e.med.dueInPause(dose.scheduledAt)
+                  : e.med.coversSlot(dose.scheduledAt))
                 unanswered,
             ])
               if (to != status)

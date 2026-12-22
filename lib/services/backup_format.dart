@@ -37,7 +37,9 @@ class Backup {
   // 2 adds as-needed medications (asNeeded, minGapMinutes, maxPer24h) and prnLogs.
   // Format-1 files still decode: every new field defaults (see _decodeMedication
   // and the prnLogs read in decode).
-  static const formatVersion = 2;
+  // 3 adds activeChangedAt. It comes with pausing: an app that cannot pause would restore a
+  // paused medication without alarms and without a way to turn them on, so it must refuse.
+  static const formatVersion = 3;
 
   bool get isEmpty => medications.isEmpty && doses.isEmpty && prnLogs.isEmpty;
 
@@ -54,6 +56,8 @@ class Backup {
               'times': m.timesOfDay.map(_encodeTime).toList(),
               'days': m.daysOfWeek.toList()..sort(),
               'active': m.active,
+              'activeChangedAt':
+                  m.activeChangedAt == null ? null : formatTimestamp(m.activeChangedAt!),
               'notes': m.notes,
               'deleted': m.deleted,
               'asNeeded': m.asNeeded,
@@ -196,6 +200,9 @@ class Backup {
       timesOfDay: times,
       daysOfWeek: days,
       active: m['active'] as bool? ?? true,
+      activeChangedAt: m['activeChangedAt'] == null
+          ? null
+          : parseTimestamp(m['activeChangedAt'] as String),
       notes: m['notes'] as String? ?? '',
       // `?? false` so backup files from before the flag existed still load.
       deleted: m['deleted'] as bool? ?? false,

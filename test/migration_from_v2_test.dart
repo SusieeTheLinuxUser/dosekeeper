@@ -67,7 +67,7 @@ void main() {
     await v2.close();
 
     final db = await DoseDatabase.instance.database;
-    expect(await db.getVersion(), 4);
+    expect(await db.getVersion(), 5);
 
     final meds = await DoseDatabase.instance.medications();
     expect(meds, hasLength(1), reason: 'the v2 medication must survive the upgrade');

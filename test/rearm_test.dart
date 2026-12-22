@@ -30,6 +30,8 @@ void main() {
   var refuseSchedule = false; // every scheduleDose is refused (Android's alarm limit)
   var failReadPending = false; // readPendingActions throws, as a failing step before arming
   var notificationCalls = 0; // update/clearOutstandingNotification calls
+  Map<Object?, Object?>? notification; // the missed-dose notification now showing
+  Future<void> Function()? whileArming; // runs once, in the middle of a sync's arming
 
   setUpAll(() async {
     sqfliteFfiInit();
@@ -47,6 +49,9 @@ void main() {
         switch (call.method) {
           case 'scheduleDose':
             scheduleCalls++;
+            final change = whileArming;
+            whileArming = null;
+            await change?.call();
             if (failSchedule) throw PlatformException(code: 'schedule_failed');
             if (refuseSchedule) return false;
             // AlarmChannel: a dose whose ring is not stored yet counts as done, unless it
@@ -95,6 +100,7 @@ void main() {
           case 'updateOutstandingNotification':
           case 'clearOutstandingNotification':
             notificationCalls++;
+            notification = call.arguments as Map?;
             return null;
           default:
             return null;
@@ -119,6 +125,8 @@ void main() {
     refuseSchedule = false;
     failReadPending = false;
     notificationCalls = 0;
+    notification = null;
+    whileArming = null;
     // DoseDatabase is a singleton; isolate tests by clearing its rows instead
     // of re-opening at a new path.
     final conn = await DoseDatabase.instance.database;
@@ -1107,5 +1115,239 @@ void main() {
     expect(armed.keys.toSet(), containsAll(restoredArmed),
         reason: 'every restored due dose keeps its alarm');
     expect(armed.containsKey(damagedId), isFalse);
+  });
+
+  // Pausing is one database write, then the usual sync. So these go through sync(), which is
+  // what the app, a reboot, a clock or time-zone change and a firing alarm all run.
+  group('a paused medication', () {
+    DateTime nov(int day, int hour, [int minute = 0, int second = 0]) =>
+        DateTime(2026, 11, day, hour, minute, second);
+
+    Future<void> setPaused(int med, bool paused, DateTime at) async {
+      expect(await scheduler.setPaused(med, paused, now: at), isTrue);
+      await scheduler.sync(now: at);
+    }
+
+    Future<List<DateTime>> dosesOf(int med) async => [
+          for (final d in await db.allDoses())
+            if (d.medicationId == med) d.scheduledAt,
+        ];
+    Future<int> idOf(int med, DateTime at) async =>
+        (await db.allDoses()).singleWhere((d) => d.medicationId == med && d.scheduledAt == at).id!;
+
+    /// The alarms up to [now] have rung: Android no longer has them.
+    void ring(DateTime now) => armed.removeWhere((_, at) => at <= ms(now));
+
+    /// Whose alarms are set. Null would be an alarm whose dose is gone.
+    Future<Set<int?>> armedMeds() async =>
+        {for (final id in armed.keys) (await db.dose(id))?.medicationId};
+
+    test('has no alarms and no doses until it is resumed; the others keep theirs', () async {
+      final med = await addMed(timesOfDay: [540, 1260]); // 09:00, 21:00
+      final other = await addMed(timesOfDay: [600]);
+      await scheduler.sync(now: nov(9, 8));
+      ring(nov(9, 11));
+      await db.setDoseStatus(await idOf(med, nov(9, 9)), DoseStatus.taken, at: nov(9, 9, 2));
+
+      await setPaused(med, true, nov(9, 12));
+      expect(await armedMeds(), {other});
+      for (var day = 10; day < 14; day++) {
+        await scheduler.sync(now: nov(day, 10, 0, 3));
+        expect(await armedMeds(), {other}, reason: 'Nov $day');
+      }
+      expect(await dosesOf(med), [nov(9, 9)], reason: 'the history stays, nothing is added');
+
+      final now = nov(14, 12, 30);
+      ring(now);
+      await setPaused(med, false, now);
+      // Not Nov 14 09:00: that was over by the time it was resumed.
+      expect((await dosesOf(med)).take(4), [nov(9, 9), nov(14, 21), nov(15, 9), nov(15, 21)]);
+      final upcoming = await db.upcomingPendingDoses(now, now.add(DoseScheduler.horizon));
+      expect(upcoming.where((d) => d.medicationId == med), hasLength(16));
+      expect(armed, {for (final d in upcoming) d.id: ms(d.scheduledAt)});
+      // The grid counts only the other medication on the paused days.
+      expect((await db.dailyAdherence(nov(10, 0), nov(14, 0))).values,
+          List.filled(4, (taken: 0, total: 1)));
+    });
+
+    test('a dose already due stays, without its alarm or a missed-dose notification', () async {
+      final med = await addMed(); // 09:00
+      final missed = (await db.ensureDose(med, nov(8, 9)))!;
+      final due = (await db.ensureDose(med, nov(9, 9)))!;
+      await db.setDoseFiredAt(due, nov(9, 9));
+      await scheduler.sync(now: nov(9, 9, 5));
+      expect(notification?['doseId'], missed);
+      armed[due] = ms(nov(9, 9, 15)); // snoozed
+
+      await setPaused(med, true, nov(9, 9, 10));
+      expect(armed, isEmpty);
+      expect(notification, isNull);
+      await scheduler.sync(now: nov(9, 12)); // the due one is missed by now
+      expect(notification, isNull);
+      expect(await dosesOf(med), [nov(8, 9), nov(9, 9)], reason: 'due before the pause: history');
+
+      // Those are days old. "2 doses missed" now would read like doses to take.
+      await setPaused(med, false, nov(12, 12));
+      expect(notification, isNull);
+      await scheduler.sync(now: nov(13, 12));
+      expect(notification?['doseId'], await idOf(med, nov(13, 9)));
+    });
+
+    test('a dose Android kept armed is gone once its alarm is, unless it was answered', () async {
+      final med = await addMed();
+      final answered = await addMed();
+      await scheduler.sync(now: nov(9, 8));
+      failCancel = true;
+      await setPaused(med, true, nov(9, 8, 30));
+      await setPaused(answered, true, nov(9, 8, 30));
+      expect(scheduler.uncancelledOrphans, armed.length, reason: 'Today says so');
+
+      // So both rang at 09:00 all the same.
+      ring(nov(9, 9));
+      failCancel = false;
+      pendingActions = [
+        {'doseId': await idOf(answered, nov(9, 9)), 'action': 'TAKEN', 'at': ms(nov(9, 9, 1))},
+      ];
+      await scheduler.sync(now: nov(9, 9, 2));
+      expect(armed, isEmpty);
+      expect(await dosesOf(med), isEmpty);
+      expect((await db.allDoses()).single.status, DoseStatus.taken);
+    });
+
+    test('resuming rings what is still due, once', () async {
+      final med = await addMed(timesOfDay: [540, 600]); // 09:00, 10:00
+      await scheduler.sync(now: nov(9, 8));
+      final rang = await idOf(med, nov(9, 9));
+      firedEvents = [
+        {'doseId': rang, 'firedAt': ms(nov(9, 9))},
+      ];
+      await setPaused(med, true, nov(9, 9, 5)); // unanswered, and it stops ringing
+
+      await setPaused(med, false, nov(9, 10, 30));
+      final whilePaused = await idOf(med, nov(9, 10));
+      for (final (id, at) in [(rang, nov(9, 9)), (whilePaused, nov(9, 10))]) {
+        expect(armed[id], ms(nov(9, 10, 30, 10)));
+        expect(ringStarts[id], ms(at), reason: 'the 2 h count from the dose');
+      }
+      armed.remove(rang);
+      await scheduler.sync(now: nov(9, 10, 31));
+      expect(armed.keys, isNot(contains(rang)));
+    });
+
+    test('resuming rings the dose that is due, not one taken under its old time', () async {
+      // 08:00 taken, paused, 08:00 moved to 08:30. At 15:00 only 14:00 is still due.
+      final med = await addMed(timesOfDay: [480, 840]);
+      final taken = (await db.ensureDose(med, nov(9, 8)))!;
+      await db.setDoseStatus(taken, DoseStatus.taken, at: nov(9, 8));
+      await setPaused(med, true, nov(9, 9));
+      await db.upsertMedication((await db.medication(med))!.copyWith(timesOfDay: [510, 840]));
+
+      await setPaused(med, false, nov(9, 15));
+      expect((await dosesOf(med)).take(3), [nov(9, 8), nov(9, 14), nov(10, 8, 30)]);
+      expect(armed[await idOf(med, nov(9, 14))], ms(nov(9, 15, 0, 10)));
+    });
+
+    test('a wrong clock costs neither alarms nor history', () async {
+      final med = await addMed();
+      final missed = (await db.ensureDose(med, nov(2, 9)))!;
+      expect(await scheduler.setPaused(med, true, now: DateTime(1970, 1, 2)), isTrue);
+      await scheduler.sync(now: nov(9, 8)); // right again
+      expect(await dosesOf(med), [nov(2, 9)]);
+
+      expect(await scheduler.setPaused(med, false, now: DateTime(2030)), isTrue);
+      await scheduler.sync(now: nov(9, 8));
+      expect(armed.values, containsAll([ms(nov(9, 9)), ms(nov(10, 9)), ms(nov(16, 9))]));
+      expect(await db.dose(missed), isNotNull);
+    });
+
+    test('without a pause time (from an old backup) it keeps its history too', () async {
+      final med = await addMed();
+      await db.ensureDose(med, nov(8, 9));
+      await db.ensureDose(med, nov(9, 9));
+      await (await db.database).update('medications', {'active': 0});
+      await scheduler.sync(now: nov(9, 10));
+      expect(await dosesOf(med), [nov(8, 9), nov(9, 9)]);
+      expect(armed, isEmpty);
+    });
+
+    test('a pause or an answer in the middle of another sync leaves no alarm', () async {
+      // The background sync has read its doses; then the app changes them and cancels their
+      // alarms, and the background sync sets them again.
+      final med = await addMed();
+      final other = await addMed(timesOfDay: [600]);
+      await scheduler.sync(now: nov(9, 8));
+      final taken = await idOf(other, nov(9, 10));
+      whileArming = () async {
+        await setPaused(med, true, nov(9, 8));
+        await scheduler.markTaken(taken);
+        armed.remove(taken);
+      };
+      final background = DoseScheduler();
+      await background.sync(now: nov(9, 8));
+      expect(await armedMeds(), {other});
+      expect(armed.keys, isNot(contains(taken)));
+      expect(background.uncancelledOrphans, 0);
+
+      // Android refuses to cancel this time: say so, and the next sync tries again.
+      await setPaused(med, false, nov(9, 8));
+      whileArming = () async {
+        await db.setMedicationActive(med, false, nov(9, 8));
+        failCancel = true;
+      };
+      await background.sync(now: nov(9, 8));
+      expect(background.uncancelledOrphans, greaterThan(0));
+      failCancel = false;
+      await background.sync(now: nov(9, 8));
+      expect(background.uncancelledOrphans, 0);
+      expect(await armedMeds(), {other});
+    });
+
+    test('saving an older copy of it neither pauses nor resumes it', () async {
+      final med = await addMed();
+      final before = (await db.medication(med))!;
+      await setPaused(med, true, nov(9, 8));
+      final during = (await db.medication(med))!;
+      await db.upsertMedication(before.copyWith(dosage: '10mg'));
+      expect((await db.medication(med))!.active, isFalse);
+
+      await setPaused(med, false, nov(9, 9));
+      await db.upsertMedication(during.copyWith(dosage: '20mg'));
+      final after = (await db.medication(med))!;
+      expect((after.dosage, after.active, after.activeChangedAt), ('20mg', true, nov(9, 9)));
+    });
+
+    test('pausing twice keeps the first date, and a deleted one is not revived', () async {
+      final med = await addMed();
+      await setPaused(med, true, nov(9, 8));
+      expect(await scheduler.setPaused(med, true, now: nov(10, 8)), isFalse);
+      expect((await db.medication(med))!.pausedLabel, 'Paused since 9 Nov 2026');
+      await db.deleteMedication(med);
+      expect(await scheduler.setPaused(med, false, now: nov(11, 8)), isFalse);
+      await scheduler.sync(now: nov(11, 8));
+      expect(armed, isEmpty);
+    });
+
+    test('a restore brings it back as it was in the backup', () async {
+      final med = await addMed();
+      await scheduler.sync(now: nov(9, 8));
+      Future<Backup> backup() async => Backup.decode(Backup(
+            exportedAt: nov(9, 8),
+            medications: await db.medications(),
+            doses: await db.allDoses(),
+          ).encode());
+      final before = await backup();
+      await setPaused(med, true, nov(9, 8, 30));
+      final during = await backup();
+
+      await scheduler.restore(before, now: nov(9, 10));
+      expect(armed.values, containsAll([ms(nov(9, 10, 0, 10)), ms(nov(10, 9))]));
+
+      await scheduler.restore(during, now: nov(9, 11));
+      expect(armed, isEmpty);
+      final restored = (await db.medications()).single;
+      expect((restored.active, restored.activeChangedAt), (false, nov(9, 8, 30)));
+      await setPaused(restored.id!, false, nov(9, 12));
+      expect(armed.values.first, ms(nov(10, 9)));
+    });
   });
 }

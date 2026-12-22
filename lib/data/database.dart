@@ -14,9 +14,12 @@ class DoseDatabase {
 
   Future<Database> _open() async {
     final path = p.join(await getDatabasesPath(), 'dosekeeper.db');
-    return openDatabase(
-      path,
-      version: 4,
+    final options = OpenDatabaseOptions(
+      version: 5,
+      // The app and the background sync share one connection. In a debug build, sqflite lets
+      // a second open cancel a transaction that is still running on it: the app, opened right
+      // after an update, could leave the upgrade below half done for good.
+      rollbackActiveTransactionOnOpen: false,
       onCreate: (db, _) async {
         await db.execute('''
           CREATE TABLE medications (
@@ -30,7 +33,8 @@ class DoseDatabase {
             deleted INTEGER NOT NULL DEFAULT 0,
             as_needed INTEGER NOT NULL DEFAULT 0,
             min_gap_minutes INTEGER,
-            max_per_24h INTEGER
+            max_per_24h INTEGER,
+            active_changed_at INTEGER
           )
         ''');
         await db.execute('''
@@ -63,36 +67,35 @@ class DoseDatabase {
           'CREATE INDEX idx_prn_logs_med_taken ON prn_logs (medication_id, taken_at)',
         );
       },
+      // Every step must also work on a file that already has its change. An older build that
+      // opens this file lowers its version but keeps what was added, and adding it twice would
+      // fail every open after that: no list, no sync, no alarms.
       onUpgrade: (db, oldVersion, newVersion) async {
+        Future<void> addColumn(String table, String column, String type) async {
+          final columns = await db.rawQuery('PRAGMA table_info($table)');
+          if (columns.any((c) => c['name'] == column)) return;
+          await db.execute('ALTER TABLE $table ADD COLUMN $column $type');
+        }
+
         // v1 -> v2: fired_at records when an alarm actually rang, independent of what
         // the user did about it. Lets a missed dose be attributed to "never fired"
         // (a real bug) vs. "fired and was ignored" (not a bug), instead of a mystery.
-        if (oldVersion < 2) {
-          await db.execute('ALTER TABLE doses ADD COLUMN fired_at INTEGER');
-        }
+        if (oldVersion < 2) await addColumn('doses', 'fired_at', 'INTEGER');
         // v2 -> v3: soft delete. Deleting a medication used to hard-delete the row,
         // and ON DELETE CASCADE took its whole dose history with it -- while the
         // confirm dialog promised the history was kept.
         if (oldVersion < 3) {
-          await db.execute(
-            'ALTER TABLE medications ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0',
-          );
+          await addColumn('medications', 'deleted', 'INTEGER NOT NULL DEFAULT 0');
         }
         // v3 -> v4: as-needed (PRN) medications. Additive only: new columns with
         // defaults and a new table for hand-logged PRN doses. Existing rows read
         // as plain scheduled medications with no limits, and prn_logs starts empty.
         if (oldVersion < 4) {
-          await db.execute(
-            'ALTER TABLE medications ADD COLUMN as_needed INTEGER NOT NULL DEFAULT 0',
-          );
-          await db.execute(
-            'ALTER TABLE medications ADD COLUMN min_gap_minutes INTEGER',
-          );
-          await db.execute(
-            'ALTER TABLE medications ADD COLUMN max_per_24h INTEGER',
-          );
+          await addColumn('medications', 'as_needed', 'INTEGER NOT NULL DEFAULT 0');
+          await addColumn('medications', 'min_gap_minutes', 'INTEGER');
+          await addColumn('medications', 'max_per_24h', 'INTEGER');
           await db.execute('''
-            CREATE TABLE prn_logs (
+            CREATE TABLE IF NOT EXISTS prn_logs (
               id INTEGER PRIMARY KEY AUTOINCREMENT,
               medication_id INTEGER NOT NULL,
               taken_at INTEGER NOT NULL,
@@ -100,15 +103,18 @@ class DoseDatabase {
             )
           ''');
           await db.execute(
-            'CREATE INDEX idx_prn_logs_taken ON prn_logs (taken_at)',
+            'CREATE INDEX IF NOT EXISTS idx_prn_logs_taken ON prn_logs (taken_at)',
           );
           await db.execute(
-            'CREATE INDEX idx_prn_logs_med_taken ON prn_logs (medication_id, taken_at)',
+            'CREATE INDEX IF NOT EXISTS idx_prn_logs_med_taken ON prn_logs (medication_id, taken_at)',
           );
         }
+        // v4 -> v5: when a medication was last paused or resumed.
+        if (oldVersion < 5) await addColumn('medications', 'active_changed_at', 'INTEGER');
       },
       onConfigure: (db) => db.execute('PRAGMA foreign_keys = ON'),
     );
+    return databaseFactory.openDatabase(path, options: options);
   }
 
   // --- medications ---
@@ -135,10 +141,27 @@ class DoseDatabase {
 
   Future<int> upsertMedication(Medication med) async {
     final db = await database;
-    if (med.id == null) return db.insert('medications', med.toRow());
-    await db.update('medications', med.toRow(),
-        where: 'id = ?', whereArgs: [med.id]);
+    final row = med.toRow();
+    if (med.id == null) return db.insert('medications', row);
+    // An edit never pauses, resumes or deletes. The editor can hold a copy from before one
+    // of those, and saving it back would silently leave a resumed medication without alarms.
+    row.removeWhere((column, _) => const {'active', 'active_changed_at', 'deleted'}.contains(column));
+    await db.update('medications', row, where: 'id = ?', whereArgs: [med.id]);
     return med.id!;
+  }
+
+  /// Pauses or resumes a medication as of [at]. False when there was nothing to change:
+  /// it already was, or it has been deleted.
+  Future<bool> setMedicationActive(int id, bool active, DateTime at) async {
+    final db = await database;
+    final value = active ? 1 : 0;
+    return await db.update(
+          'medications',
+          {'active': value, 'active_changed_at': at.millisecondsSinceEpoch},
+          where: 'id = ? AND deleted = 0 AND active != ?',
+          whereArgs: [id, value],
+        ) >
+        0;
   }
 
   /// Soft delete: keeps the row (and its dose history, via the doses table) and
@@ -367,33 +390,35 @@ class DoseDatabase {
     return rows.map(PrnLog.fromRow).toList();
   }
 
-  /// Medications (deleted included), all doses and all PRN logs read in ONE
-  /// transaction, so a backup snapshot is one consistent state: a PRN log written
-  /// while the snapshot runs can never end up referencing a medication the same
-  /// snapshot didn't read (which encode/decode would reject, failing the backup).
+  /// Medications (deleted included), all doses and all PRN logs from ONE call, so a
+  /// backup snapshot is one consistent state: a PRN log written while the snapshot
+  /// runs can never end up referencing a medication the same snapshot didn't read
+  /// (which encode/decode would reject, failing the backup).
   /// Count the raw dose rows in that same read so backups can detect skipped rows.
+  ///
+  /// Not a transaction: that is several calls, and closing the app between two of them leaves
+  /// the database locked until the process ends. This runs after every change, so that would
+  /// happen sooner or later. (A restore, the one other writer it must not see half of, runs in
+  /// the app too, and there this waits for it.)
   Future<({
     List<Medication> medications,
     List<Dose> doses,
     int doseRowCount,
     List<PrnLog> prnLogs,
   })> consistentSnapshot() async {
-    final db = await database;
-    return db.transaction((txn) async {
-      final meds = (await txn.query('medications', orderBy: 'name COLLATE NOCASE'))
-          .map(Medication.fromRow)
-          .toList();
-      final doseRows = await txn.query('doses', orderBy: 'scheduled_at');
-      final logs = (await txn.query('prn_logs', orderBy: 'taken_at DESC'))
-          .map(PrnLog.fromRow)
-          .toList();
-      return (
-        medications: meds,
-        doses: doseRows.map(Dose.fromRow).whereType<Dose>().toList(),
-        doseRowCount: doseRows.length,
-        prnLogs: logs,
-      );
-    });
+    final batch = (await database).batch()
+      ..query('medications', orderBy: 'name COLLATE NOCASE')
+      ..query('doses', orderBy: 'scheduled_at')
+      ..query('prn_logs', orderBy: 'taken_at DESC');
+    final [meds, doses, logs] = [
+      for (final rows in await batch.apply()) (rows as List).cast<Map<String, Object?>>(),
+    ];
+    return (
+      medications: meds.map(Medication.fromRow).toList(),
+      doses: doses.map(Dose.fromRow).whereType<Dose>().toList(),
+      doseRowCount: doses.length,
+      prnLogs: logs.map(PrnLog.fromRow).toList(),
+    );
   }
 
   /// Replaces all medications, doses and PRN logs with [meds], [doses] and
@@ -435,6 +460,7 @@ class DoseDatabase {
             asNeeded: m.asNeeded,
             minGapMinutes: m.minGapMinutes,
             maxDosesPer24h: m.maxDosesPer24h,
+            activeChangedAt: m.activeChangedAt,
           ).toRow(),
         );
       }
