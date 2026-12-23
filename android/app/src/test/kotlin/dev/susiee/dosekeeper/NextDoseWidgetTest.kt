@@ -152,7 +152,7 @@ class NextDoseWidgetTest {
         )
         assertEquals(listOf("Next 2 doses, Wed 23 Dec", "08:00", "Alphazine - 1 pill, Betamol"), shownAt(at(23, 7)))
         assertEquals(
-            listOf("Wed 23 Dec", "3 doses due", "08:00 Alphazine - 1 pill, 08:00 Betamol, 09:00 Gammacet"),
+            listOf("Wed 23 Dec", "3 doses due", "08:00 Alphazine - 1 pill, Betamol, 09:00 Gammacet"),
             shownAt(at(23, 9)),
         )
     }
@@ -315,7 +315,9 @@ class NextDoseWidgetTest {
         val opened = shadowOf(context).nextStartedActivity
         assertEquals(MainActivity::class.java.name, opened.component?.className)
         assertTrue(opened.getBooleanExtra(MainActivity.EXTRA_OPEN_TODAY, false))
-        // The launcher icon's intent: Android brings an open app back instead of a second one.
+        // Never a second copy of an app that is already open: neither now, nor from the launcher
+        // icon later (the same action and category).
+        assertEquals(Intent.FLAG_ACTIVITY_CLEAR_TOP, opened.flags and Intent.FLAG_ACTIVITY_CLEAR_TOP)
         assertEquals(Intent.ACTION_MAIN, opened.action)
         assertEquals(setOf(Intent.CATEGORY_LAUNCHER), opened.categories)
     }

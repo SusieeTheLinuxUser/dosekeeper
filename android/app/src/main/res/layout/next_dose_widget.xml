@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- These texts only show in the widget picker and until the first draw, so they name no dose.
-     Each text shrinks to fit a small widget or a big system font, and grows with the widget. -->
+     Each text is as big as fits: up to its sp size, which follows the system font. The smallest is
+     in dp, which doesn't: with a big font, sp there cut off doses in a small widget. -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/widget_root"
     android:layout_width="match_parent"
@@ -15,7 +16,7 @@
         android:layout_height="0dp"
         android:layout_weight="2"
         android:autoSizeMaxTextSize="16sp"
-        android:autoSizeMinTextSize="8sp"
+        android:autoSizeMinTextSize="8dp"
         android:autoSizeTextType="uniform"
         android:ellipsize="end"
         android:gravity="bottom"
@@ -30,7 +31,7 @@
         android:layout_height="0dp"
         android:layout_weight="3"
         android:autoSizeMaxTextSize="36sp"
-        android:autoSizeMinTextSize="10sp"
+        android:autoSizeMinTextSize="10dp"
         android:autoSizeTextType="uniform"
         android:ellipsize="end"
         android:gravity="center_vertical"
@@ -44,12 +45,12 @@
         android:id="@+id/widget_detail"
         android:layout_width="match_parent"
         android:layout_height="0dp"
-        android:layout_weight="3"
+        android:layout_weight="4"
         android:autoSizeMaxTextSize="18sp"
-        android:autoSizeMinTextSize="8sp"
+        android:autoSizeMinTextSize="8dp"
         android:autoSizeTextType="uniform"
         android:ellipsize="end"
-        android:maxLines="4"
+        android:maxLines="3"
         android:text="Medicine and time at a glance"
         android:textColor="@color/widget_text"
         android:textSize="14sp" />

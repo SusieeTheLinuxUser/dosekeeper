@@ -141,7 +141,9 @@ class NextDoseWidget : AppWidgetProvider() {
                 due.isNotEmpty() -> Shown(
                     date,
                     if (due.size == 1) "Due now" else "${due.size} doses due",
-                    due.joinToString { "${format("HH:mm", it.triggerAt)} ${it.label}" },
+                    due.groupBy { it.triggerAt }.entries.joinToString { (at, doses) ->
+                        "${format("HH:mm", at)} ${doses.joinToString { it.label }}"
+                    },
                     until,
                 )
                 current.isNotEmpty() -> Shown(
@@ -197,14 +199,17 @@ class NextDoseWidget : AppWidgetProvider() {
             }
         }
 
-        /** The launcher icon's own intent, so Android brings an open app back as it is. */
+        /**
+         * CLEAR_TOP: back to the app that is open, however it was started. Without it, a file
+         * picker still open on top got a second copy of the app over it.
+         */
         private fun openToday(context: Context): PendingIntent = PendingIntent.getActivity(
             context,
             0,
             Intent(context, MainActivity::class.java)
-                .setAction(Intent.ACTION_MAIN)
+                .setAction(Intent.ACTION_MAIN) // as the launcher icon does, for the same reason
                 .addCategory(Intent.CATEGORY_LAUNCHER)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
                 .putExtra(MainActivity.EXTRA_OPEN_TODAY, true),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
