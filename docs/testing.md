@@ -65,6 +65,9 @@ adb -s <serial> shell settings put global auto_time "$auto_time"
 adb -s <serial> shell settings put global auto_time_zone "$auto_zone"
 ```
 
+A restart puts an emulator back into the PC's time zone, and a dose can be hours late then. If it has to
+restart, start it with `emulator -avd <name> -timezone <zone>`.
+
 ### Low battery
 
 Raising the threshold in the code doesn't work: a phone on a USB cable counts as plugged in.
