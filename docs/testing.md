@@ -133,6 +133,7 @@ cancelled, a restore, swiping away the missed-dose notification, the low-battery
 - "Gradually louder", also with Taken, Snooze or a second dose while it gets louder.
 - The low-battery card going away on a charger, and where its button lands on ColorOS.
 - The backup file in the chosen folder, and the "Backups are off" card.
+- A restore that Android cuts short, and its switch to a folder just picked (seen on emulators only).
 - A Google backup with the switch on (seen on an emulator only), and any Google restore.
 - The Android 12 backup notification on a real Android 12 phone.
 - An alarm that Android refuses. That is hard to force.

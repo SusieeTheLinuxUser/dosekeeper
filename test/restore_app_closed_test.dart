@@ -285,7 +285,7 @@ void main() {
     }
   }, timeout: slow);
 
-  test('a dose that is answered or missed by the next start stays quiet', () async {
+  test('a dose that is answered before it rings, or missed by then, stays quiet', () async {
     await _run(_restore);
     await _setUpPhone();
     await _run(_restore, closeAt: _replacedAt);
@@ -331,8 +331,9 @@ void main() {
       };
       await _run(_openApp);
       await restore;
-      expect(_folders['old']!.values.map(_medicineIn), ['Old'],
-          reason: 'the restore came at call $during of $all');
+      final when = 'the restore came at call $during of $all';
+      expect(_folders['old']!.values.map(_medicineIn), ['Old'], reason: when);
+      expect(_folders['new']!.values.map(_medicineIn), everyElement('New'), reason: when);
     }
   }, timeout: slow);
 }

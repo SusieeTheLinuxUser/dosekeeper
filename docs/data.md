@@ -103,6 +103,7 @@ milliseconds when there are any.
    - The old alarms to cancel: the old pending ids go into `restore_cancellations`.
    - Late doses: a pending dose still inside its 2 hours comes back without its `fired_at`, so the
      next sync rings it once more. A dose that was snoozed at that moment would otherwise stay silent.
+     One that can't ring keeps it (its medicine is paused, say).
    - The new backup folder, if the backup came from one the user just picked: id 0 in
      `restore_cancellations`. `confirmRestoredFolder` switches to it before the next backup. In the
      old folder that backup would replace the last copy of what was on the phone.
@@ -112,6 +113,9 @@ milliseconds when there are any.
 
 `restore_app_closed_test.dart` closes the app at every call of all this, and checks what rings and
 where the backup goes.
+
+**Known and left alone:** if the app was closed right after step 2, an old alarm can still ring until
+the next sync. A Taken on it belongs to a dose that is gone, so the restored dose rings all the same.
 
 An error after step 2 is not a failed restore. The message must say that the data is back but the
 alarms may not be (`lastRestoreSyncError`). Never say "Alarms re-armed" then. The page can't be left

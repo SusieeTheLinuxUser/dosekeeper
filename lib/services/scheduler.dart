@@ -574,11 +574,14 @@ class DoseScheduler {
     await applyPendingAlarmActions();
     await _applyFiredAlarmEvents();
     final at = now ?? DateTime.now();
+    final meds = {for (final m in backup.medications) m.id: m};
     await _db.replaceAll(
       backup.medications,
       [
         for (final d in backup.doses)
-          d.effectiveStatus(at) == DoseStatus.pending
+          // One that no sync rings (its medicine is paused, say) keeps the time it rang.
+          d.effectiveStatus(at) == DoseStatus.pending &&
+                  (meds[d.medicationId]?.coversSlot(d.scheduledAt) ?? false)
               ? Dose(medicationId: d.medicationId, scheduledAt: d.scheduledAt)
               : d,
       ],

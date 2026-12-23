@@ -425,6 +425,23 @@ void main() {
     }
   });
 
+  test('a restored dose that no sync rings again keeps the time it rang', () async {
+    // Or the history would say that its alarm may not have rung.
+    final rang = DateTime(2026, 11, 9, 9);
+    final backup = Backup(
+      exportedAt: rang,
+      medications: const [
+        Medication(id: 1, name: 'Paused', timesOfDay: [540], daysOfWeek: Medication.everyDay,
+            active: false),
+        Medication(id: 2, name: 'Moved', timesOfDay: [600], daysOfWeek: Medication.everyDay),
+      ],
+      doses: [for (final med in [1, 2]) Dose(medicationId: med, scheduledAt: rang, firedAt: rang)],
+    );
+    await scheduler.restore(backup, now: DateTime(2026, 11, 9, 9, 10));
+    final restored = await db.dosesBetween(rang, DateTime(2026, 11, 9, 9, 1));
+    expect([for (final d in restored) (d.firedAt, armed[d.id])], [(rang, null), (rang, null)]);
+  });
+
   test('retrying a failed acknowledgement preserves a newer Today answer', () async {
     final at = DateTime(2026, 11, 9, 9);
     final id = (await db.ensureDose(await addMed(), at))!;
