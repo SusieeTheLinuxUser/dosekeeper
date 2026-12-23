@@ -61,14 +61,17 @@ class TodayPageState extends State<TodayPage> {
   // midnight reloads instead of rebuilding with yesterday's date-bounded data.
   DateTime? _loadedDay;
 
+  bool get _newDay {
+    final now = DateTime.now();
+    return _loadedDay != null && _loadedDay != DateTime(now.year, now.month, now.day);
+  }
+
   @override
   void initState() {
     super.initState();
     _minuteTicker = Timer.periodic(const Duration(minutes: 1), (_) {
       if (!mounted) return;
-      final now = DateTime.now();
-      final day = DateTime(now.year, now.month, now.day);
-      if (_loadedDay != null && day != _loadedDay) {
+      if (_newDay) {
         // The page stayed open across midnight: the dose list, PRN section and
         // adherence grid were queried with the previous day's bounds.
         refresh();
@@ -86,6 +89,8 @@ class TodayPageState extends State<TodayPage> {
   }
 
   Future<void> refresh() async {
+    // Yesterday's doses must not stand under today's date: a tap would answer them.
+    if (mounted && _newDay) setState(() => _loading = true);
     try {
       await _load();
     } catch (e, st) {

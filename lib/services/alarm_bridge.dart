@@ -125,8 +125,8 @@ class AlarmBridge {
         'doses': doses,
       });
 
-  /// Calls [open] when the widget is tapped while the app is already open. (An app started by
-  /// that tap opens on Today anyway.)
+  /// Calls [open] when the widget or the missed-dose notification is tapped while the app is
+  /// already open. (An app started by that tap opens on Today anyway.)
   static void onOpenToday(void Function() open) =>
       _channel.setMethodCallHandler((call) async {
         if (call.method == 'openToday') open();

@@ -345,7 +345,7 @@ class MainActivity : FlutterActivity() {
      */
     override fun popSystemNavigator(): Boolean = moveTaskToBack(true)
 
-    /** The home-screen widget was tapped while the app was already open. */
+    /** The widget or the missed-dose notification was tapped while the app was already open. */
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         if (intent.getBooleanExtra(EXTRA_OPEN_TODAY, false)) {
