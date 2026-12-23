@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
 import android.content.SharedPreferences
+import android.provider.DocumentsContract
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
@@ -154,15 +155,32 @@ class PrefsCommitTest {
         )
     }
 
+    private fun countingBackupPrefs(real: SharedPreferences, stats: Stats) =
+        object : ContextWrapper(context) {
+            override fun getSharedPreferences(name: String, mode: Int) = CountingPrefs(real, stats)
+        }
+
+    /** A restore from that folder comes next, and only this says where to back up after it. */
+    @Test fun aPickedFolderIsOnDiskOrThePickFails() {
+        val stats = Stats()
+        val real = context.getSharedPreferences("dosekeeper_backup", Context.MODE_PRIVATE)
+        val ctx = countingBackupPrefs(real, stats)
+        val picked = DocumentsContract.buildTreeDocumentUri("some.app", "Picked")
+        assertEquals(mapOf("folderName" to "Picked"), BackupStore.setPendingFolder(ctx, picked))
+        assertEquals("the pick must commit, not apply", 1, stats.commits)
+        assertEquals(mapOf("pending_tree_uri" to "$picked"), real.all)
+
+        stats.failCommits = true
+        assertThrows(IOException::class.java) { BackupStore.setPendingFolder(ctx, picked) }
+    }
+
     /** Dart forgets that a restored folder still has to be switched to once this returns. */
     @Test fun aFailedFolderSwitchThrowsAndCanBeTriedAgain() {
         val stats = Stats().apply { failCommits = true }
         val real = context.getSharedPreferences("dosekeeper_backup", Context.MODE_PRIVATE)
         val before = mapOf("tree_uri" to "content://old", "pending_tree_uri" to "content://picked")
         real.edit().apply { for ((key, uri) in before) putString(key, uri) }.commit()
-        val ctx = object : ContextWrapper(context) {
-            override fun getSharedPreferences(name: String, mode: Int) = CountingPrefs(real, stats)
-        }
+        val ctx = countingBackupPrefs(real, stats)
         assertThrows(IOException::class.java) { BackupStore.confirmPendingFolder(ctx) }
         assertEquals("the switch must commit, not apply", 1, stats.commits)
         assertEquals("a failed commit must not read as saved", before, real.all)

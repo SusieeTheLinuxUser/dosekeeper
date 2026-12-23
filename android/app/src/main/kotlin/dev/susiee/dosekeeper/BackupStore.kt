@@ -68,10 +68,12 @@ object BackupStore {
         // not release the grant we are about to rely on.
         context.contentResolver.takePersistableUriPermission(tree, GRANT_FLAGS)
         val leftover = prefs(context).getString(KEY_PENDING_TREE_URI, null)
-        prefs(context).edit().putString(KEY_PENDING_TREE_URI, tree.toString()).apply()
+        // commit, not apply: after a restore from this folder, only this still says where to back up.
+        val saved = prefs(context).edit().putString(KEY_PENDING_TREE_URI, tree.toString()).commit()
         if (leftover != null && leftover != tree.toString()) {
             releaseGrant(context, Uri.parse(leftover))
         }
+        if (!saved) throw IOException("Couldn't save the picked folder") // Dart discards it
         return mapOf("folderName" to folderName(context, tree))
     }
 
