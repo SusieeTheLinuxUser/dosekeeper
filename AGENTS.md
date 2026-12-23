@@ -68,7 +68,8 @@ Break one of these and a dose can stay silent, or ring after it was taken.
   someone takes a double dose.
 
 **Ringing**
-- `AlarmReceiver` records `fired_at` before anything else. It is the only proof that an alarm rang.
+- `AlarmReceiver` records `fired_at` before anything else. It is the only proof that Android delivered
+  an alarm. It doesn't prove that the sound played.
 - Keep the alarm stream, the foreground service, the full-screen intent, the native alarm screen and
   full volume by default. Back must not close that screen (code and manifest).
 - No `goAsync()` in `AlarmReceiver`, and nothing slow before the ring. The ring never waits for storage.
@@ -82,7 +83,8 @@ Break one of these and a dose can stay silent, or ring after it was taken.
 - `commit()`, not `apply()`, for everything the alarm path reads back, and put the old value back when
   it fails.
 - Save the answer first, then stop the ring. If saving or snoozing fails, it keeps ringing and says so.
-- A native record (answer, `fired_at`) is deleted only after SQLite has it. Never on read.
+- A native record (answer, `fired_at`) is deleted only after SQLite has it, and an answer only after the
+  widget was told too. Never on read.
 - Every Taken or Skip outside the alarm screen ends in `AlarmScheduler.cancel`. In Dart use
   `DoseScheduler.silence`, which tells the widget too. A new native way must also call
   `NextDoseWidget.refresh`.
@@ -172,8 +174,8 @@ flutter build apk --debug        # also makes android/gradlew, which isn't in gi
 
 - The Kotlin tests need Java 17. The PC's default Java fails.
 - Anything with logic gets a test. Passing tests don't prove that the phone rings: battery managers are
-  the real problem, and the owner's phone runs ColorOS, one of the worst. Say what was not tried on a
-  device.
+  the real problem, and the owner's phone runs ColorOS, one of the worst. A change to alarms needs a test
+  on the real phone, not just an emulator. Say what was not tried there.
 - Comments in the alarm layer say **why**. Keep them, or someone will tidy the reliability away.
 
 ## Git and PRs

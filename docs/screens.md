@@ -96,6 +96,8 @@ Just after midnight, a dose from before it that is still inside its 2 hours can 
 - Native answers wait for the next sync, so it reads those from where they wait:
   `pending_action_*`, and the end of a snooze in the registry or in `RingingDoseStore`. **A new
   native way to answer must call `NextDoseWidget.refresh`.**
+- The sync hands the widget its new list **before** it deletes a native answer. The other way round, an
+  app that is closed in between leaves the widget asking for a dose that was taken.
 - Due for 2 hours, then missed. After a snooze the 2 hours count from its end. Today counts from
   the dose, so it can say missed earlier. Only an answer ends a ring, so one left alone goes on
   ringing while the widget says missed.

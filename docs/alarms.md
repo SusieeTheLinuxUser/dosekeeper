@@ -72,8 +72,10 @@ that are listed.
 ## Did it ring? `fired_at`
 
 `AlarmReceiver` writes `fired_at_<dose id>` before anything else that can fail. This is how a
-missed dose can be told apart: "never rang" is a bug, "rang and was ignored" is not. Today and
-History then say "alarm may not have rung".
+missed dose can be told apart: if it is still missing after a sync, Android never delivered the
+alarm, and Today and History say "alarm may not have rung". With it, the alarm arrived and was probably ignored. It is written before
+the sound starts, so it doesn't prove that anyone could hear it. If the user heard nothing, look at the
+sound in `AlarmService` too.
 
 - The native record stays until SQLite has the time (`readFiredEvents`, then `ackFiredEvent`).
 - Both copies of the preferences are read (see [reboot.md](reboot.md)). If they differ, the

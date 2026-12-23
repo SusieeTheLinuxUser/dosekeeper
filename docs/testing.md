@@ -28,7 +28,13 @@ sqlite3 -header /tmp/dk.db "SELECT id, medication_id, status,
 rm /tmp/dk.db
 ```
 
-Don't ask the user "did it ring?". Look at `fired_at`.
+Look at `rang` (`fired_at`) before you ask the user "did it ring?":
+
+- **It has a time:** Android delivered the alarm. That doesn't prove the sound played. If the user heard
+  nothing, look for a sound problem.
+- **It is empty:** the time may still wait natively, because only a sync copies it to the database. Look
+  for `fired_at_<dose id>` before you say it never rang:
+  `adb -s <serial> shell run-as dev.susiee.dosekeeper cat /data/user_de/0/dev.susiee.dosekeeper/shared_prefs/dosekeeper_native.xml`
 
 An alarm on ColorOS can arrive minutes late: its own alarm helper once held back a test alarm. Check the
 database before you call a late ring a bug in the app.
@@ -42,13 +48,21 @@ database before you call a late ring a bug in the app.
 ### Time and time zone
 
 ```bash
+# remember what was set
+auto_time=$(adb -s <serial> shell settings get global auto_time)
+auto_zone=$(adb -s <serial> shell settings get global auto_time_zone)
+zone=$(adb -s <serial> shell getprop persist.sys.timezone)
+
 adb -s <serial> shell settings put global auto_time 0
 adb -s <serial> shell settings put global auto_time_zone 0
 adb -s <serial> shell cmd alarm set-time <ms>
 adb -s <serial> shell cmd alarm set-timezone <zone>
-# undo: the old zone back, then
-adb -s <serial> shell settings put global auto_time 1
-adb -s <serial> shell settings put global auto_time_zone 1
+
+# undo: zone, the PC's clock, then both switches as they were
+adb -s <serial> shell cmd alarm set-timezone "$zone"
+adb -s <serial> shell cmd alarm set-time "$(date +%s)000"
+adb -s <serial> shell settings put global auto_time "$auto_time"
+adb -s <serial> shell settings put global auto_time_zone "$auto_zone"
 ```
 
 ### Low battery
