@@ -171,8 +171,10 @@ class TodayPageState extends State<TodayPage> {
     }
 
     if (!mounted) return;
+    // Midnight passed during this load: these are yesterday's doses by now.
+    if (DateUtils.dateOnly(DateTime.now()) != start) return _load();
     setState(() {
-      _loadedDay = DateTime(now.year, now.month, now.day);
+      _loadedDay = start;
       _items = [
         for (final d in doses)
           // As-needed meds have no schedule: even a leftover pending row (e.g.
