@@ -338,6 +338,13 @@ class MainActivity : FlutterActivity() {
             }
     }
 
+    /**
+     * Back leaves the app in the background, like Home does (Android 16 does this by itself).
+     * Closing it would stop Dart in the middle of the sync after a change: a medication resumed
+     * just before had no alarm, while the widget said all was done.
+     */
+    override fun popSystemNavigator(): Boolean = moveTaskToBack(true)
+
     /** The home-screen widget was tapped while the app was already open. */
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
