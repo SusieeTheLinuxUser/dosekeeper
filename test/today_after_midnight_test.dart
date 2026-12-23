@@ -111,6 +111,10 @@ void main() {
     await clock(10, 1, 31);
     expect(find.textContaining('Yesterday'), findsNothing);
     expect(find.text('23:30'), findsOneWidget);
+
+    // The clock is set back: what is due again shows again, without a new load.
+    await clock(10, 0, 50);
+    expect(find.text('Yesterday 23:00 · still due'), findsOneWidget);
   });
 }
 

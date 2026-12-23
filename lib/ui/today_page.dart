@@ -136,9 +136,8 @@ class TodayPageState extends State<TodayPage> {
     final now = widget.now();
     final start = DateTime(now.year, now.month, now.day);
     final tomorrow = DateTime(now.year, now.month, now.day + 1);
-    // Just after midnight this reaches into last evening: those doses can still be due.
-    final dueSince = now.subtract(Dose.missedAfter);
-    final doses = await _db.dosesBetween(dueSince.isBefore(start) ? dueSince : start, tomorrow);
+    // From 2 h before midnight: just after it, last evening's doses can still be due.
+    final doses = await _db.dosesBetween(start.subtract(Dose.missedAfter), tomorrow);
 
     final exact = await AlarmBridge.canScheduleExact();
     final battery = await AlarmBridge.isIgnoringBatteryOptimizations();
