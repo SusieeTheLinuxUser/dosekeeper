@@ -111,10 +111,10 @@ Break one of these and a dose can stay silent, or ring after it was taken.
 
 ## Data rules
 
-- Keep `rollbackActiveTransactionOnOpen: false`, and don't close the database in the background sync. The
+- Keep `rollbackActiveTransactionOnOpen: true`, and don't close the database in the background sync. The
   app and the sync share one connection.
-- No transactions in everyday code: closing the app inside one locks the database. Use one batch
-  with `apply()`. `commit()` opens a transaction itself.
+- No sqflite transactions, nor its `version`, `onCreate` or `onUpgrade`: closing the app inside one locks
+  the database. Use one batch with `apply()`. `commit()` opens a transaction itself.
 - Every upgrade step must also work on a file that already has its change. Add a migration test.
 - Deleting a medicine is a soft delete. A real one takes its history along.
 - Saving a medicine in the editor never changes `active` or `deleted`. An old copy would silently pause

@@ -10,15 +10,20 @@ SQLite, `dosekeeper.db`, version 5. Tables: `medications`, `doses`, `prn_logs`, 
 `restore_cancellations` (made by the first restore). The app and the background sync are two Dart
 programs that share **one** connection.
 
-- **Keep `rollbackActiveTransactionOnOpen: false`.** In a debug build sqflite otherwise lets the
-  second one to open it cancel the running upgrade or restore of the first. Opening the app right
-  after an update could leave the upgrade half done for good.
-- **No transactions in everyday code.** If the app closes inside one, the database is locked until
-  the process ends. That is why `consistentSnapshot` and `activeDosesFrom` are one batch, run with
-  `apply()`. `commit()` on a batch opens a transaction itself. The exceptions are the restore, and
-  `acknowledgeCancellations` (a batch with `commit()`) in the sync after one.
-  - Stuck anyway, say after a swipe in the middle of a restore? Force-stop the app and open it
-    again. Opening it matters: a force-stop also deletes the alarms.
+- **Keep `rollbackActiveTransactionOnOpen: true`.** The connection outlives both programs. If the app
+  closes right after a restore failed, before its `ROLLBACK`, everything saved later would look fine
+  and be lost when the process ends. This undoes it at the next open.
+  - It is safe only because no transaction takes more than one call. When upgrades still did, it
+    once cancelled one halfway.
+- **No sqflite transactions, nor its `version`, `onCreate` or `onUpgrade`.** Each of those is many
+  calls to Android. If the app closes between two of them (a new system font is enough), the database is
+  locked until the process ends, and the app shows only its loading circle. That is why creating,
+  upgrading, restoring, and reads that must fit together are one batch each, run with `apply()`.
+  `commit()` on a batch opens a transaction itself.
+  - All or nothing? Put `BEGIN` and `COMMIT` in the batch, and queue a `ROLLBACK` right behind it,
+    without waiting for the batch first, like `replaceAll`. Creating and upgrading don't need that: each step is saved on its own and can run
+    again, and the version comes last.
+  - `database_app_closed_test.dart` closes the app at every call. New work of this kind belongs there.
 - **Every upgrade step must work on a file that already has its change** (`addColumn` checks,
   `IF NOT EXISTS`). An older build that opens the file lowers its version but keeps the columns.
   Adding one twice then fails every open: no list, no sync, no alarms.
