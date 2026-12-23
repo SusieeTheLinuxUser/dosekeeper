@@ -2,6 +2,8 @@ package dev.susiee.dosekeeper
 
 import android.content.Context
 import android.content.Intent
+import android.icu.text.DecimalFormatSymbols
+import android.icu.util.ULocale
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
@@ -11,6 +13,7 @@ import android.system.Os
 import android.system.OsConstants
 import java.io.File
 import java.io.FileNotFoundException
+import java.util.Locale
 
 /**
  * Reads and writes backup files in a folder the user picked (Storage Access Framework).
@@ -294,12 +297,14 @@ object BackupStore {
      */
     fun saveCsv(context: Context, doc: Uri, bytes: ByteArray) {
         val resolver = context.contentResolver
-        val file = requireNotNull(resolver.openFileDescriptor(doc, "w")) { "Could not open the file" }
+        var writing = false
         try {
+            val file = requireNotNull(resolver.openFileDescriptor(doc, "w")) { "Could not open the file" }
             ParcelFileDescriptor.AutoCloseOutputStream(file).use { out ->
                 // Since Android 10 "w" keeps the end of a longer old file, and Google Drive
                 // refuses "wt". The size is -1 for a stream to another app: nothing to cut there.
                 if (file.statSize > 0) out.channel.truncate(0)
+                writing = true
                 out.write(bytes)
                 // The write goes to a cache first, so a full disk may show up only here. Closing
                 // the file would keep quiet about it.
@@ -310,9 +315,33 @@ object BackupStore {
                 }
             }
         } catch (e: Exception) {
-            runCatching { DocumentsContract.deleteDocument(resolver, doc) }
+            // Before the first byte an older file is still whole: then only an empty one goes.
+            runCatching {
+                if (writing) DocumentsContract.deleteDocument(resolver, doc) else deleteIfEmpty(context, doc)
+            }
             throw e
         }
+    }
+
+    /**
+     * What separates the columns of that file. Excel splits only at the separator of the computer's
+     * region, and the country the [phone] is set to is the best guess there is. Not its language:
+     * the computers around an English phone in Poland are Polish.
+     *
+     * A country that writes 2,5 gets a semicolon, since a decimal comma makes Excel use one. One
+     * that writes 2.5 gets a comma. Windows' own list (.NET has a copy, IcuLocaleData.cs) has a
+     * semicolon for some of these too: Switzerland, Liechtenstein, the Spanish-speaking countries
+     * except Mexico, and a few like the Emirates that are left out here on purpose. Not done in
+     * Dart: its intl can't tell which language a country speaks.
+     */
+    fun csvSeparator(phone: Locale): String {
+        val language = ULocale.addLikelySubtags(ULocale("und_${phone.country}")).language
+        // Without the script that call adds: before Android 14, es_Latn_MX gets Spain's 2,5.
+        val local = ULocale(language, phone.country)
+        val decimalPoint = DecimalFormatSymbols.getInstance(local).decimalSeparator == '.'
+        val semicolonAnyway = phone.country in listOf("CH", "LI") ||
+            language == "es" && phone.country != "MX"
+        return if (decimalPoint && !semicolonAnyway) "," else ";"
     }
 
     /** Removes [doc] if nothing was ever written to it. */

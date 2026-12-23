@@ -71,6 +71,7 @@ Future<void> prnHarnessSetUpAll(String tag) async {
         'readPendingActions' => [...pendingActions],
         'readFiredEvents' => [...firedEvents],
         'saveCsv' => await onSaveCsv(call.arguments as Map),
+        'csvSeparator' => ';', // as in Poland
         'outstandingDismissedThrough' => 0,
         'canScheduleExact' => true,
         'isIgnoringBatteryOptimizations' => true,

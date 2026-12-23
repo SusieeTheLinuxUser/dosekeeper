@@ -18,6 +18,7 @@ import androidx.core.app.ActivityCompat
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.util.Locale
 
 /**
  * Bridges Dart (which owns the schedule and the database) to the native alarm layer
@@ -324,6 +325,8 @@ class MainActivity : FlutterActivity() {
                         REQ_PICK_BACKUP_FILE,
                     )
 
+                    "csvSeparator" -> result.success(BackupStore.csvSeparator(Locale.getDefault()))
+
                     "saveCsv" -> saveCsv(
                         call.argument<String>("name")!!,
                         call.argument<ByteArray>("bytes")!!,
@@ -411,9 +414,12 @@ class MainActivity : FlutterActivity() {
             // confirmBackupFolder makes this the backup folder (see BackupStore).
             REQ_PICK_BACKUP_FOLDER -> io(result) { BackupStore.setPendingFolder(this, uri) }
             REQ_PICK_BACKUP_FILE -> io(result) { BackupStore.readUri(this, uri) }
-            REQ_SAVE_CSV -> io(result) {
-                BackupStore.saveCsv(this, uri, pendingCsv!!)
-                true
+            REQ_SAVE_CSV -> {
+                val bytes = pendingCsv // read here, before a next export can replace it
+                io(result) {
+                    BackupStore.saveCsv(this, uri, bytes!!)
+                    true
+                }
             }
         }
     }

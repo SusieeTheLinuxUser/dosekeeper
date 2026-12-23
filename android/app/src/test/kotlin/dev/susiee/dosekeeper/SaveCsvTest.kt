@@ -10,10 +10,12 @@ import android.os.Bundle
 import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.system.ErrnoException
+import android.system.Os
 import android.system.OsConstants
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
 import java.io.FileDescriptor
+import java.util.Locale
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -29,7 +31,6 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
 import org.robolectric.shadows.ShadowActivity
-import org.robolectric.shadows.ShadowLinux
 import org.robolectric.shadows.ShadowToast
 
 /** The history export: what the save dialog is asked for, and what is in the file afterwards. */
@@ -43,7 +44,7 @@ class SaveCsvTest {
                 ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
             } else {
                 // Doesn't empty the file first, like "w" since Android 10.
-                ParcelFileDescriptor.open(writesTo, ParcelFileDescriptor.MODE_WRITE_ONLY)
+                ParcelFileDescriptor.open(writesTo, writeMode)
             }
 
         override fun call(method: String, arg: String?, extras: Bundle?): Bundle? {
@@ -59,18 +60,23 @@ class SaveCsvTest {
         override fun update(uri: Uri, values: ContentValues?, s: String?, a: Array<String>?) = 0
     }
 
-    /** Says what came of the write once the app waits for the disk. */
-    @Implements(className = "libcore.io.Linux", isInAndroidSdk = false)
-    class Disk : ShadowLinux() {
-        @Implementation
-        fun fsync(fd: FileDescriptor) {
-            if (syncError != 0) throw ErrnoException("fsync", syncError)
+    /**
+     * Says what came of the write once the app waits for the disk. The object that does the work
+     * behind [Os] can't be faked: it is shared with the test classes that ran before this one.
+     */
+    @Implements(Os::class)
+    class Disk {
+        companion object {
+            @JvmStatic @Implementation fun fsync(fd: FileDescriptor) {
+                if (syncError != 0) throw ErrnoException("fsync", syncError)
+            }
         }
     }
 
     private companion object {
         lateinit var file: File
         lateinit var writesTo: File
+        var writeMode = 0
         var syncError = 0
     }
 
@@ -80,6 +86,7 @@ class SaveCsvTest {
     @Before fun setUp() {
         file = File.createTempFile("history", ".csv") // empty, as the save dialog leaves it
         writesTo = file
+        writeMode = ParcelFileDescriptor.MODE_WRITE_ONLY
         syncError = 0
         Robolectric.setupContentProvider(Storage::class.java, "storage")
     }
@@ -166,6 +173,19 @@ class SaveCsvTest {
         assertEquals("older", file.readText())
     }
 
+    @Test fun aStorageAppThatIsGoneLeavesNoEmptyFile() {
+        writesTo = File("/gone/history.csv")
+        assertEquals("error", export())
+        assertFalse(file.exists())
+    }
+
+    @Test fun anOlderFileThatCannotBeCutStays() {
+        file.writeText("older")
+        writeMode = ParcelFileDescriptor.MODE_READ_ONLY // refuses the cut, before anything is written
+        assertEquals("error", export())
+        assertEquals("older", file.readText())
+    }
+
     @Test fun aStreamThatCannotBeSyncedIsNoError() {
         syncError = OsConstants.EINVAL
         assertEquals(true, export())
@@ -180,5 +200,15 @@ class SaveCsvTest {
         file.writeText("older")
         exportWithRestart()
         assertEquals("older", file.readText())
+    }
+
+    @Test @Config(sdk = [31, 35]) // the language data of Android 12 finds less than that of 15
+    fun theSeparatorIsTheOneExcelExpectsInThePhonesCountry() {
+        for (phone in listOf("pl-PL", "en-PL", "de-DE", "en-CH", "de-LI", "es-PE", "ar-EG")) {
+            assertEquals(phone, ";", BackupStore.csvSeparator(Locale.forLanguageTag(phone)))
+        }
+        for (phone in listOf("en-US", "es-US", "es-MX", "pl-GB", "zh-Hans-CN", "en")) {
+            assertEquals(phone, ",", BackupStore.csvSeparator(Locale.forLanguageTag(phone)))
+        }
     }
 }

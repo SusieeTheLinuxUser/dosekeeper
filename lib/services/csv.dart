@@ -1,18 +1,11 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
-import 'package:intl/intl.dart';
-
 /// [rows] as a CSV file that LibreOffice, Excel and Google Sheets open as a table.
 ///
-/// It starts with a byte order mark: without one, Excel shows ż and ü as garbage. Excel also
-/// splits only at the separator of the computer's region: a semicolon where 2.5 is written 2,5,
-/// and in Switzerland, a comma elsewhere. [locale] is the phone's, the best guess there is. The
-/// others take both.
-Uint8List csvFile(List<List<String>> rows, String locale) {
-  final known = Intl.verifiedLocale(locale, NumberFormat.localeExists, onFailure: (_) => 'en');
-  final decimalComma = NumberFormat.decimalPattern(known).format(0.5).contains(',');
-  final separator = decimalComma || locale.endsWith('_CH') ? ';' : ',';
+/// It starts with a byte order mark: without one, Excel shows ż and ü as garbage. The
+/// [separator] matters to Excel only, see BackupStore.csvSeparator.
+Uint8List csvFile(List<List<String>> rows, String separator) {
   final lines = rows.map((row) => '${row.map(_quoted).join(separator)}\r\n');
   return utf8.encode('\uFEFF${lines.join()}');
 }

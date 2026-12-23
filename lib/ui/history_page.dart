@@ -251,7 +251,7 @@ class HistoryPageState extends State<HistoryPage> {
               doseLook(e.dose?.effectiveStatus(now) ?? DoseStatus.taken).$3,
               if (e.dose?.actionedAt case final at?) '${day.format(at)} ${time.format(at)}' else '',
             ],
-        ], '${WidgetsBinding.instance.platformDispatcher.locale}'),
+        ], await BackupBridge.csvSeparator()),
       );
       if (!saved) return; // backed out of Android's dialog
       result = 'File saved.';

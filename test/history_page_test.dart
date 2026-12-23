@@ -454,8 +454,6 @@ void main() {
     }
 
     testWidgets('one line for every dose listed, with the same words', (tester) async {
-      tester.platformDispatcher.localeTestValue = const Locale('pl', 'PL');
-      addTearDown(tester.platformDispatcher.clearLocaleTestValue);
       await tester.runAsync(() async {
         final med = await addMed('Żółć; "forte"', dosage: '1/2');
         final gone = await addMed('+D3');

@@ -19,10 +19,6 @@ feature. Do not trade it away for elegance or convenience.
 
 ## Current state (2026-11-04)
 
-2026-12-23 (`feat/history-csv`): **the History list can be saved as a CSV file** for a spreadsheet
-or a doctor -- see "Export" in "Dose history" under "Implemented". No database, backup, alarm or
-permission change. Seen on Android 9, 12 and 16 emulators, not on a phone yet.
-
 2026-12-23 (`fix/dose-after-midnight`): **after midnight Today keeps last evening's doses while
 they are due.** At 00:10 a 23:30 dose was nowhere in the app: Today listed the new day only, and
 History leaves out what is still due. Only the alarm screen could answer it, and the one row with
@@ -886,18 +882,10 @@ the user's phone. `master` is branch-protected — see "Git workflow" below.
     would otherwise just read as missed.
   - **Export** (`_export`) saves every dose listed, filter included, as a CSV file through
     Android's own save dialog. It is here and not on the backup page so that nobody takes it for
-    a backup. Never make it restorable.
-    - `lib/services/csv.dart` has what spreadsheets need: a byte order mark (without one Excel
-      garbles ż), and a semicolon where the phone's language and region write 2,5 (and in
-      Switzerland). Excel splits only at its own region's separator; LibreOffice and Google
-      Sheets take either. No `sep=` line: it makes Excel ignore the byte order mark.
-    - Everything the user typed goes through `csvText`: a name like +D3 would run as a formula,
-      and LibreOffice 26.8 read the dosages "1-1-1" and "2 x 1" as dates.
-    - The column says "Current dosage": the app doesn't keep the one from back then.
-    - It says "saved" only once the disk, or the app the file goes to, has it all (`fsync`: a
-      full disk can show as late as that). `saveCsv` cuts an older, longer file itself, since
-      Google Drive refuses `"wt"`. A failed write removes the file if it can. So does a restart
-      behind the save dialog, if the file is empty.
+    a backup. Never make it restorable. Not seen on a phone yet.
+    - It starts with a byte order mark: without one Excel garbles ż. No `sep=` line: it makes
+      Excel ignore that mark.
+    - Everything the user typed goes through `csvText`: a name like +D3 would run as a formula.
 - **Pause a medication** (Medications tab, `DoseScheduler.setPaused`; DB v5, backup format 3)
   -- `medications.active` = 0, plus the new `active_changed_at`: when it was last paused or
   resumed.
@@ -987,9 +975,9 @@ Quality of life:
 
 Data ownership — fits "no account, no server":
 - ~~Local export/import~~ — built as backup & restore (see "Implemented"). Possible
-  follow-up: a background trigger so a backup also runs on days the app is never opened
-  (today it runs on every app open / change, which covers every database change -- see
-  `BackupService` for why).
+  follow-up: a background trigger so a
+  backup also runs on days the app is never opened (today it runs on every app open /
+  change, which covers every database change -- see `BackupService` for why).
 
 Deliberately NOT pursuing: multi-user profiles, cloud sync, SMS/email backup
 notifications, anything else that needs a network permission or an account. Those

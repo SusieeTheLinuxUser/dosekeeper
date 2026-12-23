@@ -7,11 +7,10 @@ import 'package:dosekeeper/services/csv.dart';
 /// The text of the history export. What it contains is tested in history_page_test.dart.
 void main() {
   /// The file without its byte order mark, which utf8.decode drops.
-  String text(List<List<String>> rows, [String locale = 'en_US']) =>
-      utf8.decode(csvFile(rows, locale));
+  String text(List<List<String>> rows) => utf8.decode(csvFile(rows, ','));
 
   test('starts with a byte order mark and keeps special letters', () {
-    expect(csvFile([], 'en_US'), [0xEF, 0xBB, 0xBF]);
+    expect(csvFile([], ','), [0xEF, 0xBB, 0xBF]);
     expect(text([['Zażółć gęślą jaźń', 'ÄÖÜß']]), 'Zażółć gęślą jaźń,ÄÖÜß\r\n');
   });
 
@@ -24,15 +23,6 @@ void main() {
       '"a,b","a;b","a\tb","a""b","a\nb","a\rb"\r\n'
       "plain name's 50 mg,\r\n",
     );
-  });
-
-  test('the separator is the one Excel expects where the phone is from', () {
-    for (final locale in ['pl_PL', 'de_DE', 'fr', 'en_ZA', 'de_CH']) {
-      expect(text([['a', 'b']], locale), 'a;b\r\n', reason: locale);
-    }
-    for (final locale in ['en_US', 'en_GB', 'zh_Hans_CN', 'ar_EG', 'xx_YY', '']) {
-      expect(text([['a', 'b']], locale), 'a,b\r\n', reason: locale);
-    }
   });
 
   test('typed text that a spreadsheet would run or turn into a date is marked as text', () {
