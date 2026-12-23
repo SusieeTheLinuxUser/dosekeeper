@@ -27,6 +27,7 @@ class TodayPage extends StatefulWidget {
 
 class TodayPageState extends State<TodayPage> {
   final _db = DoseDatabase.instance;
+  // Today's doses, and last evening's that can still be due: build() keeps the two apart.
   List<({Dose dose, Medication med})> _items = [];
   // Active as-needed medications with their logs (newest first), for the
   // "As needed" section: the "Took one" buttons and their usage subtitles.
@@ -135,7 +136,9 @@ class TodayPageState extends State<TodayPage> {
     final now = widget.now();
     final start = DateTime(now.year, now.month, now.day);
     final tomorrow = DateTime(now.year, now.month, now.day + 1);
-    final doses = await _db.dosesBetween(start, tomorrow);
+    // Just after midnight this reaches into last evening: those doses can still be due.
+    final dueSince = now.subtract(Dose.missedAfter);
+    final doses = await _db.dosesBetween(dueSince.isBefore(start) ? dueSince : start, tomorrow);
 
     final exact = await AlarmBridge.canScheduleExact();
     final battery = await AlarmBridge.isIgnoringBatteryOptimizations();
@@ -451,6 +454,26 @@ class TodayPageState extends State<TodayPage> {
     if (_loading) return const Center(child: CircularProgressIndicator());
 
     final now = widget.now();
+    final midnight = DateUtils.dateOnly(now);
+    final today = [for (final i in _items) if (!i.dose.scheduledAt.isBefore(midnight)) i];
+    // Last evening's doses get a place of their own: under today's date they would pass for
+    // tonight's. Each stays for its 2 h, snoozed or not, then History has it. One answered
+    // before midnight is done, but an answer given now must not make the row vanish at the tap.
+    final lastEvening = [
+      for (final i in _items)
+        if (i.dose.scheduledAt.isBefore(midnight) &&
+            !now.isAfter(i.dose.scheduledAt.add(Dose.missedAfter)) &&
+            !(i.dose.actionedAt?.isBefore(midnight) ?? false))
+          i,
+    ];
+    Widget tile(({Dose dose, Medication med}) item) => _DoseTile(
+          key: ValueKey(item.dose.id), // or a tap could end on the row that moves into its place
+          dose: item.dose,
+          med: item.med,
+          now: now,
+          onTaken: () => _setStatus(item.dose, DoseStatus.taken),
+          onSkip: () => _setStatus(item.dose, DoseStatus.skipped),
+        );
     final warnings = <Widget>[
       // A refresh failed after doses were already loaded: keep them (the data is
       // still in state) and put the failure above them. With nothing loaded yet
@@ -557,12 +580,21 @@ class TodayPageState extends State<TodayPage> {
         children: [
           ...warnings,
           if (warnings.isNotEmpty) const SizedBox(height: 8),
+          if (lastEvening.isNotEmpty) ...[
+            Text(
+              DateFormat("'Yesterday', d MMMM").format(lastEvening.first.dose.scheduledAt),
+              style: Theme.of(context).textTheme.titleLarge,
+            ),
+            const SizedBox(height: 8),
+            ...lastEvening.map(tile),
+            const SizedBox(height: 12),
+          ],
           Text(
             DateFormat('EEEE, d MMMM').format(now),
             style: Theme.of(context).textTheme.titleLarge,
           ),
           const SizedBox(height: 16),
-          AdherenceGrid(data: _adherence, today: DateTime(now.year, now.month, now.day)),
+          AdherenceGrid(data: _adherence, today: midnight),
           const SizedBox(height: 20),
           if (_items.isEmpty && _loadError != null)
             Padding(
@@ -588,9 +620,9 @@ class TodayPageState extends State<TodayPage> {
                 ),
               ),
             )
-          else if (_items.isEmpty)
-            // Only as-needed or paused meds: the "Add a medication" line would be
-            // wrong right above those.
+          else if (today.isEmpty)
+            // Only as-needed or paused meds, or last evening's dose: the "Add a
+            // medication" line would be wrong next to those.
             const Padding(
               padding: EdgeInsets.only(top: 60, bottom: 12),
               child: Center(
@@ -600,14 +632,7 @@ class TodayPageState extends State<TodayPage> {
                 ),
               ),
             ),
-          for (final item in _items)
-            _DoseTile(
-              dose: item.dose,
-              med: item.med,
-              now: now,
-              onTaken: () => _setStatus(item.dose, DoseStatus.taken),
-              onSkip: () => _setStatus(item.dose, DoseStatus.skipped),
-            ),
+          ...today.map(tile),
           for (final med in _paused)
             Card(
               margin: const EdgeInsets.only(bottom: 10),
@@ -687,6 +712,7 @@ class _PrnTile extends StatelessWidget {
 
 class _DoseTile extends StatelessWidget {
   const _DoseTile({
+    super.key,
     required this.dose,
     required this.med,
     required this.now,
@@ -712,14 +738,16 @@ class _DoseTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final status = dose.effectiveStatus(now);
-    final time = DateFormat('HH:mm').format(dose.scheduledAt);
+    final yesterday = dose.scheduledAt.isBefore(DateUtils.dateOnly(now));
+    final stillDue = yesterday && status == DoseStatus.pending; // the icon would say "Upcoming"
+    final time = DateFormat(yesterday ? "'Yesterday' HH:mm" : 'HH:mm').format(dose.scheduledAt);
 
     final (color, icon, statusLabel) = doseLook(status);
 
     return Card(
       margin: const EdgeInsets.only(bottom: 10),
       child: ListTile(
-        leading: Icon(icon, color: color, size: 30, semanticLabel: statusLabel),
+        leading: Icon(icon, color: color, size: 30, semanticLabel: stillDue ? null : statusLabel),
         title: Text(
           med.dosage.isEmpty ? med.name : '${med.name}  ·  ${med.dosage}',
           style: TextStyle(
@@ -728,7 +756,7 @@ class _DoseTile extends StatelessWidget {
           ),
         ),
         subtitle: Text(
-          _subtitle(status, time, dose.firedAt),
+          stillDue ? '$time · still due' : _subtitle(status, time, dose.firedAt),
           style: TextStyle(color: status == DoseStatus.missed ? color : null),
         ),
         trailing: status == DoseStatus.taken || status == DoseStatus.skipped
