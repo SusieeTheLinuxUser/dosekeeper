@@ -242,6 +242,7 @@ class AlarmActivity : Activity() {
         }
         AlarmService.stop(this, doses.map { it.id }.toLongArray())
         finish()
+        NextDoseWidget.refresh(this)
     }
 
     /** The back button must not dismiss a medication alarm. */

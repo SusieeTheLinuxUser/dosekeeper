@@ -91,6 +91,21 @@
             </intent-filter>
         </receiver>
 
+        <!-- Home-screen widget. A new time or time zone changes what it must say. -->
+        <receiver
+            android:name=".NextDoseWidget"
+            android:exported="false"
+            android:label="@string/widget_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/next_dose_widget" />
+        </receiver>
+
         <service
             android:name=".AlarmService"
             android:directBootAware="true"

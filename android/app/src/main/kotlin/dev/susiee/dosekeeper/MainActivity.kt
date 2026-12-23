@@ -338,6 +338,16 @@ class MainActivity : FlutterActivity() {
             }
     }
 
+    /** The home-screen widget was tapped while the app was already open. */
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.getBooleanExtra(EXTRA_OPEN_TODAY, false)) {
+            flutterEngine?.let {
+                MethodChannel(it.dartExecutor.binaryMessenger, CHANNEL).invokeMethod("openToday", null)
+            }
+        }
+    }
+
     private fun startPicker(result: MethodChannel.Result, intent: Intent, requestCode: Int) {
         // A second tap while a picker is open: answer the first so it never hangs.
         pendingPick?.success(null)
@@ -388,6 +398,7 @@ class MainActivity : FlutterActivity() {
 
     companion object {
         private const val CHANNEL = "dev.susiee.dosekeeper/alarms"
+        const val EXTRA_OPEN_TODAY = "openToday"
         private const val REQ_PICK_BACKUP_FOLDER = 4201
         private const val REQ_PICK_BACKUP_FILE = 4202
 

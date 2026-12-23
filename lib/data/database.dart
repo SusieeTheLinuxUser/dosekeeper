@@ -202,6 +202,26 @@ class DoseDatabase {
     return rows.map(Dose.fromRow).whereType<Dose>().toList();
   }
 
+  /// The medications that are on, and every dose from [from] on. One batch, like
+  /// [consistentSnapshot]: a restore can't land between the two. For the home-screen widget.
+  Future<({List<Medication> medications, List<Dose> doses})> activeDosesFrom(DateTime from) async {
+    final batch = (await database).batch()
+      ..query('medications', where: 'active = 1 AND deleted = 0')
+      ..query(
+        'doses',
+        where: 'scheduled_at >= ?',
+        whereArgs: [from.millisecondsSinceEpoch],
+        orderBy: 'scheduled_at',
+      );
+    final [meds, doses] = [
+      for (final rows in await batch.apply()) (rows as List).cast<Map<String, Object?>>(),
+    ];
+    return (
+      medications: meds.map(Medication.fromRow).toList(),
+      doses: doses.map(Dose.fromRow).whereType<Dose>().toList(),
+    );
+  }
+
   Future<Dose?> dose(int id) async {
     final db = await database;
     final rows = await db.query('doses', where: 'id = ?', whereArgs: [id]);

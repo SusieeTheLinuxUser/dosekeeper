@@ -294,5 +294,6 @@ class OutstandingActionReceiver : BroadcastReceiver() {
         // it became missed -- must not ring for a dose that's now resolved.
         AlarmScheduler.cancel(context, doseId)
         OutstandingNotifier.clear(context)
+        NextDoseWidget.refresh(context)
     }
 }

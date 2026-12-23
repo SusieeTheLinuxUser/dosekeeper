@@ -48,6 +48,15 @@ class DoseScheduler {
   /// optionally a later [classifyAt] to simulate a sync that stalled past a dose's
   /// 2 h grace.
   Future<void> sync({DateTime? now, DateTime? classifyAt}) async {
+    try {
+      await _sync(now, classifyAt);
+    } finally {
+      // After a failed step too: the change this sync is for is saved all the same.
+      await _updateWidget(now ?? DateTime.now());
+    }
+  }
+
+  Future<void> _sync(DateTime? now, DateTime? classifyAt) async {
     final start = now ?? DateTime.now();
     // A step before _armAlarms that throws (e.g. a full disk failing a write) would
     // otherwise stop every sync before re-arming -- and a pending action replays the
@@ -326,6 +335,45 @@ class DoseScheduler {
       shownAt: now,
       doseId: singleActionableDoseId(overdue),
     );
+  }
+
+  /// Hands the home-screen widget its doses: it can't open the database itself. Never
+  /// throws, a widget must not fail a sync. If the doses can't be read it gets none and says
+  /// it isn't up to date, which beats showing old ones.
+  Future<void> _updateWidget(DateTime now) async {
+    bool answered(Dose d) => d.status == DoseStatus.taken || d.status == DoseStatus.skipped;
+    List<Map<String, Object>>? doses;
+    try {
+      // From 2 h before today: a dose from just before midnight is still due for a while.
+      final read = await _db.activeDosesFrom(
+          DateTime(now.year, now.month, now.day).subtract(Dose.missedAfter));
+      final meds = {for (final m in read.medications) m.id: m};
+      doses = [
+        for (final d in read.doses)
+          // The same doses as the missed-dose notification, plus answered and coming ones. Not
+          // a coming one off the schedule: an orphan, there until its alarm can be cancelled.
+          if (meds[d.medicationId] case final med?
+              when !med.asNeeded &&
+                  !med.overAtResume(d.scheduledAt, now) &&
+                  (answered(d) ||
+                      !d.scheduledAt.isAfter(now) ||
+                      med.coversSlot(d.scheduledAt)))
+            {
+              'id': d.id!,
+              'at': d.scheduledAt.millisecondsSinceEpoch,
+              'name': med.name,
+              'dosage': med.dosage,
+              'done': answered(d),
+            },
+      ];
+    } catch (e, st) {
+      debugPrint('Reading the doses for the widget failed: $e\n$st');
+    }
+    try {
+      await AlarmBridge.updateWidget(now, doses);
+    } catch (e, st) {
+      debugPrint('Updating the widget failed: $e\n$st');
+    }
   }
 
   Future<void> _materialiseDoses(List<Medication> meds, DateTime now) async {

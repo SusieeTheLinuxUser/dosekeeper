@@ -156,6 +156,16 @@ object AlarmChannel {
                 )
             }
 
+            /** What the home-screen widget shows from now on. */
+            "updateWidget" -> {
+                NextDoseWidget.update(
+                    context,
+                    asOf = (call.argument<Number>("asOf")!!).toLong(),
+                    doses = call.argument<List<*>>("doses"),
+                )
+                result.success(true)
+            }
+
             /** No more overdue doses -- clear the reminder. */
             "clearOutstandingNotification" -> {
                 OutstandingNotifier.clear(context)
