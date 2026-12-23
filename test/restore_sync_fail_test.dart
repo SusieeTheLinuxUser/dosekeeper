@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:dosekeeper/data/database.dart';
@@ -26,6 +27,8 @@ void main() {
   // sync) the native read fails. Mutable so the final "healthy again" sync can
   // turn the failure off.
   var failFromRead = 4;
+  Future<void> Function()? onRead; // runs before a native read returns
+  Future<void> Function()? onCancel; // runs before a native cancel returns
 
   setUpAll(() async {
     sqfliteFfiInit();
@@ -45,12 +48,14 @@ void main() {
             return true;
           case 'cancelDose':
             cancelled.add(args['doseId'] as int);
+            await onCancel?.call();
             return null;
           case 'readPendingActions':
             reads++;
             if (reads >= failFromRead) {
               throw PlatformException(code: 'read_failed');
             }
+            await onRead?.call();
             return <Object?>[];
           case 'readFiredEvents':
             return <Object?>[];
@@ -68,6 +73,8 @@ void main() {
     cancelled = [];
     reads = 0;
     failFromRead = 4;
+    onRead = null;
+    onCancel = null;
     final conn = await DoseDatabase.instance.database;
     await conn.delete('prn_logs');
     await conn.delete('doses');
@@ -172,5 +179,82 @@ void main() {
     expect(restored, hasLength(greaterThan(1)), reason: 'the coming days are there too');
     expect(armed.keys, containsAll(restored.map((d) => d.id)),
         reason: 'also the one that rang: its snooze went with the old alarms');
+  });
+
+  test('a dose that comes due after a failed sync rings only once', () async {
+    failFromRead = 1 << 30;
+    final conn = await db.database;
+    await conn.execute('CREATE TRIGGER unreadable AFTER INSERT ON doses BEGIN '
+        "UPDATE doses SET actioned_at = CAST(x'ff' AS TEXT) WHERE id = NEW.id; END");
+    final rangAt = DateTime(2026, 11, 9, 8);
+    final due = DateTime(2026, 11, 9, 9);
+    await scheduler.restore(
+      Backup(
+        exportedAt: now,
+        medications: const [
+          Medication(
+              id: 1, name: 'Restored', timesOfDay: [480, 540], daysOfWeek: Medication.everyDay),
+        ],
+        doses: [
+          Dose(medicationId: 1, scheduledAt: rangAt, firedAt: rangAt),
+          Dose(medicationId: 1, scheduledAt: due),
+        ],
+      ),
+      now: now,
+    );
+    expect(scheduler.lastRestoreSyncError, isNotNull);
+    await conn.execute('DROP TRIGGER unreadable');
+    await conn.execute('UPDATE doses SET actioned_at = NULL');
+
+    // The sync with the app closed armed it, and it rang at 09:00.
+    final doses = await db.allDoses();
+    final id = doses.firstWhere((d) => d.scheduledAt == due).id!;
+    await db.setDoseFiredAt(id, due);
+    armed.clear();
+    await scheduler.sync(now: DateTime(2026, 11, 9, 9, 30));
+    expect(armed, contains(doses.firstWhere((d) => d.scheduledAt == rangAt).id));
+    expect(armed, isNot(contains(id)));
+  });
+
+  test('a sync that began before the restore does not keep a dose from ringing again',
+      () async {
+    failFromRead = 1 << 30;
+    await db.upsertMedication(const Medication(
+        name: 'Old', timesOfDay: [540], daysOfWeek: Medication.everyDay));
+    await scheduler.sync(now: now);
+
+    // It read the old medications at 07:59, and then waits for Android.
+    final waiting = Completer<void>(), goOn = Completer<void>();
+    reads = 0;
+    onRead = () async {
+      if (reads != 2) return;
+      waiting.complete();
+      await goOn.future;
+    };
+    final older = scheduler.sync(now: DateTime(2026, 11, 9, 7, 59));
+    await waiting.future;
+
+    // It arms its alarms right after the replacement, before the restore's own sync does.
+    onCancel = () async {
+      if (goOn.isCompleted) return;
+      goOn.complete();
+      await older;
+    };
+    final rangAt = DateTime(2026, 11, 9, 8);
+    await scheduler.restore(
+      Backup(
+        exportedAt: now,
+        medications: const [
+          Medication(
+              id: 1, name: 'Restored', timesOfDay: [480], daysOfWeek: Medication.everyDay),
+        ],
+        doses: [Dose(medicationId: 1, scheduledAt: rangAt, firedAt: rangAt)],
+      ),
+      now: now,
+    );
+
+    expect(goOn.isCompleted, isTrue);
+    final rang = (await db.allDoses()).firstWhere((d) => d.scheduledAt == rangAt);
+    expect(armed, contains(rang.id));
   });
 }

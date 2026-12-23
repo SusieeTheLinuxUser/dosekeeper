@@ -449,12 +449,16 @@ class DoseDatabase {
   /// medication's new id). AUTOINCREMENT never reuses an id, so nothing restored
   /// can collide with a native alarm or an undrained alarm-screen outcome still
   /// keyed by an old dose id.
-  Future<void> replaceAll(
+  ///
+  /// Returns the new ids of the unanswered doses and when each is due, so the caller
+  /// needs no read that could fail after the replacement.
+  Future<Map<int, DateTime>> replaceAll(
     List<Medication> meds,
     List<Dose> doses,
     List<PrnLog> prnLogs,
   ) async {
     final db = await database;
+    final unanswered = <int, DateTime>{};
     await db.transaction((txn) async {
       // Save raw ids (including unreadable rows and snoozes) in the same
       // transaction. Never cancel a single alarm if the restore rolls back.
@@ -487,7 +491,7 @@ class DoseDatabase {
       for (final d in doses) {
         final medId = newIds[d.medicationId];
         if (medId == null) continue;
-        await txn.insert(
+        final id = await txn.insert(
           'doses',
           Dose(
             medicationId: medId,
@@ -498,6 +502,7 @@ class DoseDatabase {
           ).toRow(),
           conflictAlgorithm: ConflictAlgorithm.ignore,
         );
+        if (d.status == DoseStatus.pending) unanswered[id] = d.scheduledAt;
       }
       for (final log in prnLogs) {
         final medId = newIds[log.medicationId];
@@ -508,6 +513,7 @@ class DoseDatabase {
         );
       }
     });
+    return unanswered;
   }
 
   /// Still-pending doses whose scheduled time has already passed. The caller decides
