@@ -226,11 +226,12 @@ void main() {
     expect(shown(), ['9 9:00 Betamol, done', '10 9:00 Betamol']);
   });
 
-  test('keeps a dose from just before midnight, which is still due after it', () async {
+  test('keeps the doses of yesterday: after midnight one can still be due, or snoozed', () async {
     await addMed('Alphazine', [12, 23]);
     await scheduler.sync(now: nov(8, 11));
     await scheduler.sync(now: nov(9, 0, 30));
-    expect(shown(through: 9), ['8 23:00 Alphazine', '9 12:00 Alphazine', '9 23:00 Alphazine']);
+    expect(shown(through: 9),
+        ['8 12:00 Alphazine', '8 23:00 Alphazine', '9 12:00 Alphazine', '9 23:00 Alphazine']);
   });
 
   test('is told after a failed sync step too, and never fails a sync itself', () async {

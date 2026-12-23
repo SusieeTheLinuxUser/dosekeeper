@@ -344,9 +344,8 @@ class DoseScheduler {
     bool answered(Dose d) => d.status == DoseStatus.taken || d.status == DoseStatus.skipped;
     List<Map<String, Object>>? doses;
     try {
-      // From 2 h before today: a dose from just before midnight is still due for a while.
-      final read = await _db.activeDosesFrom(
-          DateTime(now.year, now.month, now.day).subtract(Dose.missedAfter));
+      // From yesterday on: a dose from before midnight can still be due, or snoozed.
+      final read = await _db.activeDosesFrom(DateTime(now.year, now.month, now.day - 1));
       final meds = {for (final m in read.medications) m.id: m};
       doses = [
         for (final d in read.doses)
