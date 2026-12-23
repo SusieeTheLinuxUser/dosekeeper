@@ -354,8 +354,10 @@ void main() {
       await _run(_openApp);
       await restore;
       final when = 'the restore came at call $during of $all';
-      expect(_folders['old']!.values.map(_medicineIn), ['Old'], reason: when);
       expect(_folders['new']!.values.map(_medicineIn), everyElement('New'), reason: when);
+      await _openApp();
+      expect((_folder, _folders['new']!.length), ('new', 2), reason: when);
+      expect(_folders['old']!.values.map(_medicineIn), ['Old'], reason: when);
     }
   }, timeout: slow);
 }

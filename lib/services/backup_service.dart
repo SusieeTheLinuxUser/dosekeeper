@@ -112,8 +112,9 @@ class BackupService {
           'Open it, fix its times and days, and save it.';
       throw FormatException(lastError!);
     }
-    // A restore went through since the first line: this is its data, but not its folder yet.
-    if (await _db.restoredFolderWaits()) return _backUp(now: now);
+    // A restore went through since the first line: this may be its data, but the folder is still
+    // the old one. The restore makes its own backup, or the next start does.
+    if (await _db.restoredFolderWaits()) return status;
 
     try {
       await BackupBridge.write(Backup.fileNameFor(at), encoded);
