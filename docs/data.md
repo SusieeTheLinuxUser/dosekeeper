@@ -7,8 +7,8 @@ history.
 ## Database
 
 SQLite, `dosekeeper.db`, version 5. Tables: `medications`, `doses`, `prn_logs`, and
-`restore_cancellations` (made by the first restore). The app and the background sync are two Dart
-programs that share **one** connection.
+`restore_cancellations` (made by the first restore: what it still has to do). The app and the
+background sync are two Dart programs that share **one** connection.
 
 - **Keep `rollbackActiveTransactionOnOpen: true`.** The connection outlives both programs. If the app
   closes right after a restore failed, before its `ROLLBACK`, everything saved later would look fine
@@ -98,12 +98,20 @@ milliseconds when there are any.
 1. Store the answers and fired times that wait natively. They belong to the old ids. If this fails,
    the restore stops before it has changed anything.
 2. Replace everything in one transaction, with new ids. Ids are never reused (`AUTOINCREMENT`), so
-   nothing old can hit a new dose. The old pending ids go into `restore_cancellations` in the same
-   transaction.
+   nothing old can hit a new dose. **What is left to do is saved in that same transaction**, because
+   Android can close the app right after it:
+   - The old alarms to cancel: the old pending ids go into `restore_cancellations`.
+   - Late doses: a pending dose still inside its 2 hours comes back without its `fired_at`, so the
+     next sync rings it once more. A dose that was snoozed at that moment would otherwise stay silent.
+   - The new backup folder, if the backup came from one the user just picked: id 0 in
+     `restore_cancellations`. `confirmRestoredFolder` switches to it before the next backup. In the
+     old folder that backup would replace the last copy of what was on the phone.
 3. Only now cancel the old alarms, at the start of the sync. If the restore is rolled back, the old
    alarms and snoozes are still on. A failed cancel stays in the table for the next sync.
-4. Arm the new ones. A pending dose still inside its 2 hours rings again even if it already rang: a
-   dose that was snoozed at that moment would otherwise stay silent.
+4. Arm the new ones.
+
+`restore_app_closed_test.dart` closes the app at every call of all this, and checks what rings and
+where the backup goes.
 
 An error after step 2 is not a failed restore. The message must say that the data is back but the
 alarms may not be (`lastRestoreSyncError`). Never say "Alarms re-armed" then. The page can't be left

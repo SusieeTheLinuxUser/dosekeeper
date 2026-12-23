@@ -63,9 +63,10 @@ that are listed.
   - `scheduleDose` answers "armed" without arming when the dose has a fired record that isn't
     stored yet, or a dose ringing during a sync would ring twice.
 - **`ringAgain`** is the way past that guard. It is for a dose that must ring again: after Undo,
-  "Not taken yet", a restore or a resume. The id stays in `_ringAgain` until an arm worked.
+  "Not taken yet" or a resume. The id stays in `_ringAgain` until an arm worked.
   Don't solve this by storing the ring times before arming: that drops the guard for a dose that
-  rings during that very sync.
+  rings during that very sync. A restore doesn't use it: `_ringAgain` is lost if the app closes, so
+  its late doses come back as "has not rung yet" (see [data.md](data.md)).
 - **Known and left alone:** after a flight, a dose already taken can come back at the new zone's
   same clock time. Doses follow the clock on the wall, and that is on purpose.
 
@@ -80,7 +81,8 @@ sound in `AlarmService` too.
 - The native record stays until SQLite has the time (`readFiredEvents`, then `ackFiredEvent`).
 - Both copies of the preferences are read (see [reboot.md](reboot.md)). If they differ, the
   earlier time is stored first.
-- The first ring counts. A snooze or a restart before the first unlock keeps that time.
+- The first ring counts. A snooze or a restart before the first unlock keeps that time. Only a restore
+  leaves it out, for a dose that rings again.
 
 ## Ringing (native)
 
