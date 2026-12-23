@@ -13,6 +13,7 @@ import org.json.JSONArray
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
+import java.util.GregorianCalendar
 import java.util.Locale
 import java.util.TimeZone
 
@@ -20,20 +21,21 @@ import java.util.TimeZone
  * The home-screen widget: the next dose, or that today is done. It only shows. Answering a dose
  * stays in the app and the notifications, so a slip on the home screen can't log one.
  *
- * It never opens the database. Dart owns the schedule, and every DoseScheduler.sync() -- one
- * follows every change -- hands over the doses to show ([update]). Answers given on the alarm
- * screen or the missed-dose notification wait for the next sync, so those are read from where
- * they wait: a dose just taken must not show as due.
+ * It never opens the database. Dart owns the schedule, and DoseScheduler hands over the doses to
+ * show ([update]) after every sync and every answer. Answers given on the alarm screen or the
+ * missed-dose notification wait for the next sync, so those are read from where they wait: a
+ * dose just taken must not show as due.
  *
- * Medicine names show on the home screen only, never on the lock screen (not_keyguard in
- * xml/next_dose_widget.xml). The doses are in ordinary storage, locked until the first unlock.
+ * Medicine names are for the home screen: not_keyguard in xml/next_dose_widget.xml keeps them off
+ * the lock screen, from Android 16 on (an Android 15 tablet has no such switch). The doses are in
+ * ordinary storage, locked until the first unlock.
  */
 class NextDoseWidget : AppWidgetProvider() {
 
     /**
      * Every broadcast means the same: draw it again. Android sends one when a widget is added,
-     * after a restart (once unlocked), an app update, or a new time or time zone. The rest are
-     * our own alarm from [redrawAt].
+     * resized or removed, after a restart (once unlocked), an app update, or a new time or time
+     * zone. Our own alarm from [redrawAt] is one too.
      */
     override fun onReceive(context: Context, intent: Intent) = refresh(context)
 
@@ -52,24 +54,22 @@ class NextDoseWidget : AppWidgetProvider() {
 
         /**
          * Android hands an app one broadcast at a time, so a redraw at the same moment as a dose
-         * alarm could hold up the ring. A few seconds later it can't.
+         * alarm could hold up the ring. So it comes a few seconds later.
          */
         private const val AFTER_RING_MS = 5_000L
 
         private val NOT_UP_TO_DATE = Shown("DoseKeeper", "Not up to date", "Tap to open the app", 0L)
 
-        /** The doses from the last sync, as of [asOf]. Null when it couldn't read them. */
+        /** The doses from the database, as of [asOf]. Null when they couldn't be read. */
         fun update(context: Context, asOf: Long, doses: List<*>?) {
-            runCatching {
-                val edit = prefs(context).edit().clear()
-                if (doses != null) {
-                    edit.putLong(KEY_AS_OF, asOf)
-                        .putString(KEY_ZONE, TimeZone.getDefault().id)
-                        .putString(KEY_DOSES, JSONArray(doses).toString())
-                }
-                // Not saved (disk full): no doses beat old ones coming back with the next process.
-                if (!edit.commit()) context.deleteSharedPreferences(PREFS)
-            }.onFailure { Log.e(TAG, "couldn't save the doses", it) }
+            val edit = prefs(context).edit().clear()
+            if (doses != null) {
+                edit.putLong(KEY_AS_OF, asOf)
+                    .putString(KEY_ZONE, TimeZone.getDefault().id)
+                    .putString(KEY_DOSES, JSONArray(doses).toString())
+            }
+            // Couldn't save (disk full): drop the file, or the old doses are back when the app restarts.
+            if (!edit.commit()) context.deleteSharedPreferences(PREFS)
             refresh(context)
         }
 
@@ -104,7 +104,7 @@ class NextDoseWidget : AppWidgetProvider() {
             val doses = JSONArray(prefs.getString(KEY_DOSES, null) ?: return null)
             val asOf = prefs.getLong(KEY_AS_OF, 0L)
             if (prefs.getString(KEY_ZONE, null) != TimeZone.getDefault().id) return null
-            // Before that day: the clock went back, and the doses start only then.
+            // The clock was set back to before the day of this list: it has no doses for that day.
             if (now < midnight(asOf) || now > asOf + MAX_AGE_MS) return null
 
             val today = midnight(now)
@@ -116,9 +116,11 @@ class NextDoseWidget : AppWidgetProvider() {
                 val id = dose.getLong("id")
                 val at = dose.getLong("at")
                 if (at in today until tomorrow) plannedToday = true
-                if (dose.getBoolean("done") || at <= now && isAnswered(context, id)) continue
-                val snoozedUntil = if (at <= now) AlarmScheduler.snoozedUntil(context, id) else 0L
-                open += AlarmService.Due(id, dose.getString("name"), dose.getString("dosage"), at, snoozedUntil)
+                if (dose.getBoolean("done") || isAnswered(context, id)) continue
+                open += AlarmService.Due(
+                    id, dose.getString("name"), dose.getString("dosage"), at,
+                    AlarmScheduler.snoozedUntil(context, id),
+                )
             }
 
             // The same 2 h as everywhere: later than that, an unanswered dose is missed.
@@ -134,8 +136,8 @@ class NextDoseWidget : AppWidgetProvider() {
             } + listOf(tomorrow, asOf + MAX_AGE_MS + 1)
             val until = changes.filter { it > now }.min()
 
-            // The date, not "tomorrow": Android can stop the app from ever drawing this again
-            // (a force-stop), and an old "All done today" must not pass for today's.
+            // The date, not "tomorrow": after a force-stop nothing redraws this until the app is
+            // opened, and an old "All done today" must not pass for today's.
             val date = format("EEE d MMM", now)
             return when {
                 due.isNotEmpty() -> Shown(
@@ -161,11 +163,7 @@ class NextDoseWidget : AppWidgetProvider() {
                 else -> Shown(
                     date,
                     when (val count = missed.count { it.triggerAt >= today }) {
-                        0 -> when {
-                            plannedToday -> "All done today"
-                            next.isNotEmpty() -> "Nothing planned today"
-                            else -> "Nothing planned"
-                        }
+                        0 -> if (plannedToday) "All done today" else "Nothing planned today"
                         else -> "$count missed today"
                     },
                     if (next.isEmpty()) "" else {
@@ -200,27 +198,22 @@ class NextDoseWidget : AppWidgetProvider() {
         }
 
         /**
-         * CLEAR_TOP: back to the app that is open, however it was started. Without it, a file
-         * picker still open on top got a second copy of the app over it.
+         * Goes back to the app that is already open, however it was started. Without CLEAR_TOP, a
+         * tap while a file picker was open put a second copy of the app on top.
          */
         private fun openToday(context: Context): PendingIntent = PendingIntent.getActivity(
             context,
             0,
-            Intent(context, MainActivity::class.java)
-                .setAction(Intent.ACTION_MAIN) // as the launcher icon does, for the same reason
-                .addCategory(Intent.CATEGORY_LAUNCHER)
+            Intent.makeMainActivity(ComponentName(context, MainActivity::class.java)) // like the app's icon
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
                 .putExtra(MainActivity.EXTRA_OPEN_TODAY, true),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        private fun midnight(at: Long, daysLater: Int = 0): Long = Calendar.getInstance().apply {
+        private fun midnight(at: Long, daysLater: Int = 0): Long = GregorianCalendar().run {
             timeInMillis = at
-            for (field in listOf(Calendar.HOUR_OF_DAY, Calendar.MINUTE, Calendar.SECOND, Calendar.MILLISECOND)) {
-                set(field, 0)
-            }
-            add(Calendar.DAY_OF_MONTH, daysLater)
-        }.timeInMillis
+            GregorianCalendar(get(Calendar.YEAR), get(Calendar.MONTH), get(Calendar.DATE) + daysLater).timeInMillis
+        }
 
         /** English and 24-hour, like the rest of the app. */
         private fun format(pattern: String, at: Long): String =

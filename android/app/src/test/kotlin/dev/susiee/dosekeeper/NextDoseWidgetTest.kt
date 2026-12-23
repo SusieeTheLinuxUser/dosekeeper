@@ -32,7 +32,7 @@ import java.util.GregorianCalendar
 import java.util.SimpleTimeZone
 import java.util.TimeZone
 
-/** What the home-screen widget says, read from the drawn view. "Today" is Wed 23 Dec 2026. */
+/** What the home-screen widget says, read from the drawn view. The fixed dates are around Wed 23 Dec 2026. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class NextDoseWidgetTest {
@@ -67,7 +67,7 @@ class NextDoseWidgetTest {
     private fun dose(id: Long, at: Long, name: String = "Alphazine", dosage: String = "", done: Boolean = false) =
         mapOf("id" to id, "at" to at, "name" to name, "dosage" to dosage, "done" to done)
 
-    /** What Dart sends at the end of a sync. No list at all: it couldn't read the doses. */
+    /** What Dart sends after a sync or an answer. No list at all: it couldn't read the doses. */
     private fun sync(asOf: Long, vararg doses: Map<String, Any>) = send(asOf, doses.toList())
 
     private fun send(asOf: Long, doses: List<Map<String, Any>>?) {
@@ -98,8 +98,12 @@ class NextDoseWidgetTest {
         return now
     }
 
-    private fun broadcast(action: String) =
+    /** From Android, which only sends the widget what its manifest entry asks for. */
+    private fun broadcast(action: String) {
+        val receivers = context.packageManager.queryBroadcastReceivers(Intent(action), 0).map { it.activityInfo.name }
+        assertTrue("$action is not in the manifest", NextDoseWidget::class.java.name in receivers)
         NextDoseWidget().onReceive(context, Intent(action).setClass(context, NextDoseWidget::class.java))
+    }
 
     private fun alarmScreen(vararg doses: AlarmService.Due): AlarmActivity {
         shadowOf(context.getSystemService(KeyguardManager::class.java)).setKeyguardLocked(true)
@@ -142,7 +146,7 @@ class NextDoseWidgetTest {
 
         // The last medicine paused, deleted or made as-needed.
         sync(at(23, 9))
-        assertEquals(listOf("Wed 23 Dec", "Nothing planned", ""), shownAt(at(23, 9)))
+        assertEquals(listOf("Wed 23 Dec", "Nothing planned today", ""), shownAt(at(23, 9)))
     }
 
     @Test fun listsEveryDoseOfTheMoment() {
@@ -190,6 +194,7 @@ class NextDoseWidgetTest {
             context, 1, at(23, 10, 25), "Alphazine", "", ringStart = at(23, 8), snoozedUntil = at(23, 10, 25),
         )
         assertEquals(listOf("Wed 23 Dec", "Snoozed until 10:25", "Alphazine"), shownAt(at(23, 10, 10)))
+        assertEquals(at(23, 10, 25) + 5_000, redraws.single().triggerAtTime)
         // Another dose comes due meanwhile: that one can be taken now.
         sync(at(23, 9, 55), dose(1, at(23, 8)), dose(2, at(23, 10, 5), "Betamol"))
         assertEquals(listOf("Wed 23 Dec", "Due now", "10:05 Betamol"), shownAt(at(23, 10, 10)))
@@ -220,6 +225,7 @@ class NextDoseWidgetTest {
             val alarms = shadowOf(context.getSystemService(AlarmManager::class.java)).scheduledAlarms
             assertEquals(1, alarms.size)
             assertEquals(AlarmManager.RTC, redraws.single().type)
+            assertEquals(0L, redraws.single().windowLengthMs) // exact
             assertNull(redraws.single().alarmClockInfo)
             return redraws.single().triggerAtTime - 5_000 // just after a dose alarm due that moment
         }
@@ -232,7 +238,9 @@ class NextDoseWidgetTest {
     }
 
     @Test fun aNewTimeZoneNeedsANewSync() {
-        sync(at(23, 7), dose(1, at(23, 8)))
+        val now = makeItNoon()
+        sync(now, dose(1, now + 60 * 60 * 1000L))
+        assertEquals("13:00", shown()[1])
         TimeZone.setDefault(TimeZone.getTimeZone("Asia/Tokyo"))
         broadcast(Intent.ACTION_TIMEZONE_CHANGED)
         assertEquals(notUpToDate, shown())
@@ -246,6 +254,7 @@ class NextDoseWidgetTest {
         sync(at(23, 7), dose(1, at(23, 8)))
         assertEquals(notUpToDate, shownAt(at(22, 23, 59)))
         assertEquals("08:00", shownAt(at(23, 0))[1])
+        broadcast(Intent.ACTION_TIME_CHANGED) // so it hears of a new clock at all
     }
 
     @Test fun saysSoWhenItHasNoUsableDoses() {
@@ -254,7 +263,7 @@ class NextDoseWidgetTest {
 
         val now = System.currentTimeMillis()
         sync(now)
-        assertEquals("Nothing planned", shown()[1])
+        assertEquals("Nothing planned today", shown()[1])
         send(now, null) // the sync couldn't read them: not the old ones
         assertEquals(notUpToDate, shown())
 
