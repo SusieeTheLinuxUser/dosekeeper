@@ -1,14 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- These texts only show in the widget picker and until the first draw, so they name no dose.
      Each text is as big as fits: up to its sp size, which follows the system font. The smallest is
-     in dp, which doesn't: with a big font, sp there cut off doses in a small widget. -->
+     in dp, which doesn't: with a big font, sp there cut off doses in a small widget. Little
+     padding above and below: with the phone sideways one row is only about 50dp high. -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/widget_root"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="@drawable/widget_background"
     android:orientation="vertical"
-    android:padding="12dp">
+    android:paddingStart="12dp"
+    android:paddingTop="4dp"
+    android:paddingEnd="12dp"
+    android:paddingBottom="4dp">
 
     <TextView
         android:id="@+id/widget_label"
