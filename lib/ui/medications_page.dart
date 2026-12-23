@@ -59,7 +59,8 @@ class MedicationsPageState extends State<MedicationsPage> {
     }
   }
 
-  Future<bool> _confirm(String title, String text, String action) async =>
+  static Future<bool> confirm(
+          BuildContext context, String title, String text, String action) async =>
       await showDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
@@ -83,7 +84,8 @@ class MedicationsPageState extends State<MedicationsPage> {
   /// Only pausing asks first: it is what turns alarms off.
   Future<void> _setPaused(Medication med, bool paused) async {
     if (paused &&
-        !await _confirm(
+        !await confirm(
+          context,
           'Pause ${med.name}?',
           "No alarms until you resume it here. Doses in that time don't count as missed. "
               'Its history stays.\n\n'
@@ -115,7 +117,8 @@ class MedicationsPageState extends State<MedicationsPage> {
   }
 
   Future<void> _delete(Medication med) async {
-    final confirmed = await _confirm(
+    final confirmed = await confirm(
+      context,
       'Delete ${med.name}?',
       'Its upcoming alarms will be cancelled. Past history is kept.',
       'Delete',

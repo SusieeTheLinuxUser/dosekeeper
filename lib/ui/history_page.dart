@@ -1,9 +1,13 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:intl/intl.dart';
 
 import '../data/database.dart';
 import '../models/medication.dart';
+import '../services/backup_bridge.dart';
+import '../services/csv.dart';
 import '../services/scheduler.dart';
+import 'medications_page.dart' show MedicationsPageState;
 import 'today_page.dart' show doseLook;
 
 /// One line of the history: a scheduled [dose] or a logged as-needed one ([log]).
@@ -203,6 +207,65 @@ class HistoryPageState extends State<HistoryPage> {
     }
   }
 
+  /// What the filter lets through: the entries of [medId], or all of them if it is null.
+  List<_Entry> _shown(int? medId) => [
+        for (final e in _entries)
+          if (medId == null || e.med.id == medId) e,
+      ];
+
+  /// Saves the list as a CSV file, where the user wants it. [medId] is what the filter is set
+  /// to, and [which] says so in words.
+  Future<void> _export(int? medId, String which) async {
+    final confirmed = await MedicationsPageState.confirm(
+      context,
+      'Export this list?',
+      [
+        'Saves this list ($which) as a CSV file: a table you can open in a spreadsheet app or '
+            'give to your doctor.',
+        'Anyone who opens the file can read your medication names.',
+        "It is not a backup: DoseKeeper can't restore from it.",
+        if (_warnings.isNotEmpty)
+          'Some doses may be missing or wrong. The note above the list says why.',
+      ].join('\n\n'),
+      'Save as…',
+    );
+    if (!confirmed || !mounted) return;
+    final now = DateTime.now();
+    final day = DateFormat('yyyy-MM-dd');
+    final time = DateFormat('HH:mm');
+    String result;
+    try {
+      final saved = await BackupBridge.saveCsv(
+        'dosekeeper-history-${day.format(now)}.csv',
+        csvFile([
+          // "Current": the app doesn't keep the dosage a medication had back then.
+          ['Date', 'Time', 'Medication', 'Current dosage', 'Type', 'Status', 'Marked at'],
+          // Not the list from before the dialog: an alarm may have been answered since.
+          for (final e in _shown(medId))
+            [
+              day.format(e.at),
+              time.format(e.at),
+              csvText(_medName(e.med)),
+              csvText(e.med.dosage),
+              e.dose == null ? 'As needed' : 'Scheduled',
+              doseLook(e.dose?.effectiveStatus(now) ?? DoseStatus.taken).$3,
+              if (e.dose?.actionedAt case final at?) '${day.format(at)} ${time.format(at)}' else '',
+            ],
+        ], '${WidgetsBinding.instance.platformDispatcher.locale}'),
+      );
+      if (!saved) return; // backed out of Android's dialog
+      result = 'File saved.';
+    } catch (e, st) {
+      debugPrint('Exporting the history failed: $e\n$st');
+      result = "Couldn't save the file. If one is there, don't use it. "
+          '(${e is PlatformException ? e.message : e})';
+    }
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(result), duration: const Duration(seconds: 6)),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     if (_loading) return const Center(child: CircularProgressIndicator());
@@ -224,10 +287,7 @@ class HistoryPageState extends State<HistoryPage> {
     final meds = {for (final e in _entries) e.med.id: e.med}.values.toList()
       ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
     final medId = meds.any((m) => m.id == _medId) ? _medId : null;
-    final shown = [
-      for (final e in _entries)
-        if (medId == null || e.med.id == medId) e,
-    ];
+    final shown = _shown(medId);
 
     return Column(
       children: [
@@ -252,6 +312,20 @@ class HistoryPageState extends State<HistoryPage> {
                   ),
               ],
               onChanged: (id) => setState(() => _medId = id),
+            ),
+          ),
+        if (shown.isNotEmpty)
+          Align(
+            alignment: Alignment.centerRight,
+            child: TextButton.icon(
+              // The default gets smaller with large text, down to the edge of the screen.
+              style: TextButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 16)),
+              onPressed: _saving
+                  ? null
+                  : () => _export(
+                      medId, medId == null ? 'all medications' : 'only ${_name(shown[0].med)}'),
+              icon: const Icon(Icons.download),
+              label: const Text('Export'),
             ),
           ),
         Expanded(
@@ -293,8 +367,10 @@ class HistoryPageState extends State<HistoryPage> {
     );
   }
 
+  static String _medName(Medication m) => m.deleted ? '${m.name} (deleted)' : m.name;
+
   static String _name(Medication m) => [
-        m.deleted ? '${m.name} (deleted)' : m.name,
+        _medName(m),
         if (m.dosage.isNotEmpty) m.dosage,
       ].join('  ·  ');
 

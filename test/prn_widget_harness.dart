@@ -36,6 +36,10 @@ final pendingActions = <Map<String, Object>>[];
 /// Rings the app hasn't stored yet, as the platform sends them.
 final firedEvents = <Map<String, Object>>[];
 
+/// What becomes of the file handed to Android's save dialog (its name and bytes): true once it
+/// is written, null if the user backs out.
+Future<bool?> Function(Map<Object?, Object?> file) onSaveCsv = (_) async => null;
+
 Object? _alarmCall(String method, int id) {
   if (method == 'scheduleDose') {
     armedIds.add(id);
@@ -66,6 +70,7 @@ Future<void> prnHarnessSetUpAll(String tag) async {
           _alarmCall(call.method, (call.arguments as Map)['doseId'] as int),
         'readPendingActions' => [...pendingActions],
         'readFiredEvents' => [...firedEvents],
+        'saveCsv' => await onSaveCsv(call.arguments as Map),
         'outstandingDismissedThrough' => 0,
         'canScheduleExact' => true,
         'isIgnoringBatteryOptimizations' => true,

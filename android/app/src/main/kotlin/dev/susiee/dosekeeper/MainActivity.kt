@@ -13,6 +13,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
+import android.widget.Toast
 import androidx.core.app.ActivityCompat
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -24,8 +25,11 @@ import io.flutter.plugin.common.MethodChannel
  */
 class MainActivity : FlutterActivity() {
 
-    /** Waiting on a system picker (folder or file); answered from onActivityResult. */
+    /** Waiting on a system picker (folder, file or save dialog); answered from onActivityResult. */
     private var pendingPick: MethodChannel.Result? = null
+
+    /** The history export: what to write once the save dialog says where. */
+    private var pendingCsv: ByteArray? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -320,6 +324,12 @@ class MainActivity : FlutterActivity() {
                         REQ_PICK_BACKUP_FILE,
                     )
 
+                    "saveCsv" -> saveCsv(
+                        call.argument<String>("name")!!,
+                        call.argument<ByteArray>("bytes")!!,
+                        result,
+                    )
+
                     /** Fire a test alarm N seconds out, to prove the pipeline end to end. */
                     "testAlarm" -> {
                         val seconds = (call.argument<Number>("seconds") ?: 10).toLong()
@@ -367,13 +377,32 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    /** Android's own save dialog: it needs no storage permission. */
+    internal fun saveCsv(name: String, bytes: ByteArray, result: MethodChannel.Result) {
+        pendingCsv = bytes
+        startPicker(
+            result,
+            Intent(Intent.ACTION_CREATE_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE)
+                // Android's own name for a .csv file. With "text/csv" the dialog refuses to replace
+                // an older export, and Android 7 to 9 leaves ".csv" off the end of a second one.
+                .setType("text/comma-separated-values")
+                .putExtra(Intent.EXTRA_TITLE, name),
+            REQ_SAVE_CSV,
+        )
+    }
+
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode != REQ_PICK_BACKUP_FOLDER && requestCode != REQ_PICK_BACKUP_FILE) return
-        val result = pendingPick ?: return
+        if (requestCode !in REQ_PICK_BACKUP_FOLDER..REQ_SAVE_CSV) return
+        val uri = data?.data?.takeIf { resultCode == Activity.RESULT_OK }
+        val result = pendingPick
+        if (result == null) {
+            if (requestCode == REQ_SAVE_CSV && uri != null) dropLostCsv(uri)
+            return
+        }
         pendingPick = null
-        val uri = data?.data
-        if (resultCode != Activity.RESULT_OK || uri == null) {
+        if (uri == null) {
             result.success(null) // cancelled
             return
         }
@@ -382,7 +411,24 @@ class MainActivity : FlutterActivity() {
             // confirmBackupFolder makes this the backup folder (see BackupStore).
             REQ_PICK_BACKUP_FOLDER -> io(result) { BackupStore.setPendingFolder(this, uri) }
             REQ_PICK_BACKUP_FILE -> io(result) { BackupStore.readUri(this, uri) }
+            REQ_SAVE_CSV -> io(result) {
+                BackupStore.saveCsv(this, uri, pendingCsv!!)
+                true
+            }
         }
+    }
+
+    /**
+     * Android closed the app behind the save dialog, and the history to write went with it. The
+     * dialog has made the file by then: empty, but it could pass for the export.
+     */
+    private fun dropLostCsv(doc: Uri) {
+        Thread {
+            runCatching { BackupStore.deleteIfEmpty(this, doc) }
+            runOnUiThread {
+                Toast.makeText(this, "The file wasn't saved. Please export again.", Toast.LENGTH_LONG).show()
+            }
+        }.start()
     }
 
     /**
@@ -408,6 +454,7 @@ class MainActivity : FlutterActivity() {
         const val EXTRA_OPEN_TODAY = "openToday"
         private const val REQ_PICK_BACKUP_FOLDER = 4201
         private const val REQ_PICK_BACKUP_FILE = 4202
+        private const val REQ_SAVE_CSV = 4203
 
         /** At or below this (and unplugged), the Today screen warns to charge. */
         private const val LOW_BATTERY_PERCENT = 20

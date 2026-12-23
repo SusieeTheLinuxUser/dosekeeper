@@ -3,8 +3,12 @@ package dev.susiee.dosekeeper
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
+import android.system.ErrnoException
+import android.system.Os
+import android.system.OsConstants
 import java.io.File
 import java.io.FileNotFoundException
 
@@ -281,6 +285,40 @@ object BackupStore {
             requireNotNull(out) { "Could not open $doc for writing" }
             out.write(bytes)
         }
+    }
+
+    /**
+     * Writes the history export to [doc]: a file the save dialog just made, or an older one the
+     * user chose to replace. When this returns, all of [bytes] is on the disk, or with the app it
+     * goes to. If that fails, this throws and removes the cut-off file, as far as that app lets it.
+     */
+    fun saveCsv(context: Context, doc: Uri, bytes: ByteArray) {
+        val resolver = context.contentResolver
+        val file = requireNotNull(resolver.openFileDescriptor(doc, "w")) { "Could not open the file" }
+        try {
+            ParcelFileDescriptor.AutoCloseOutputStream(file).use { out ->
+                // Since Android 10 "w" keeps the end of a longer old file, and Google Drive
+                // refuses "wt". The size is -1 for a stream to another app: nothing to cut there.
+                if (file.statSize > 0) out.channel.truncate(0)
+                out.write(bytes)
+                // The write goes to a cache first, so a full disk may show up only here. Closing
+                // the file would keep quiet about it.
+                try {
+                    Os.fsync(out.fd)
+                } catch (e: ErrnoException) {
+                    if (e.errno != OsConstants.EINVAL) throw e // a stream has no disk to wait for
+                }
+            }
+        } catch (e: Exception) {
+            runCatching { DocumentsContract.deleteDocument(resolver, doc) }
+            throw e
+        }
+    }
+
+    /** Removes [doc] if nothing was ever written to it. */
+    fun deleteIfEmpty(context: Context, doc: Uri) {
+        val size = context.contentResolver.openFileDescriptor(doc, "r")?.use { it.statSize }
+        if (size == 0L) DocumentsContract.deleteDocument(context.contentResolver, doc)
     }
 
     fun delete(context: Context, name: String) {
