@@ -90,7 +90,12 @@ class TodayPageState extends State<TodayPage> {
 
   Future<void> refresh() async {
     // Yesterday's doses must not stand under today's date: a tap would answer them.
-    if (mounted && _newDay) setState(() => _loading = true);
+    if (mounted && _newDay) {
+      setState(() {
+        _loading = true;
+        _items = []; // so they don't come back when this load fails
+      });
+    }
     try {
       await _load();
     } catch (e, st) {
