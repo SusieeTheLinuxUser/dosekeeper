@@ -327,6 +327,9 @@ class AlarmPathFixesTest {
         assertTrue(text.contains("Couldn't save"))
         assertTrue(text.contains("open the app"))
         assertEquals(0, posted.notification.actions?.size ?: 0)
+        // A tap asks for Today: the app can still be open on another tab.
+        val tap = shadowOf(posted.notification.contentIntent).savedIntent
+        assertTrue(tap.getBooleanExtra(MainActivity.EXTRA_OPEN_TODAY, false))
     }
 
     /** A context whose device-protected [prefsName] always fail commit(). */

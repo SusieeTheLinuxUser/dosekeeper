@@ -36,9 +36,11 @@ void main() {
       'a mark whose alarm cancel fails still shows Taken, and says the alarm may ring',
       (tester) async {
     var failCancel = false;
+    final calls = <String>[];
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
       const MethodChannel('dev.susiee.dosekeeper/alarms'),
       (call) async {
+        calls.add(call.method);
         if (call.method == 'cancelDose' && failCancel) {
           throw PlatformException(code: 'cancel_failed', message: 'simulated');
         }
@@ -83,6 +85,7 @@ void main() {
     }
 
     failCancel = true;
+    calls.clear();
     await tester.tap(find.widgetWithText(FilledButton, 'Taken'));
     for (var i = 0;
         i < 400 &&
@@ -97,6 +100,8 @@ void main() {
     expect(find.text('Marked as taken, but its alarm may still ring.'),
         findsOneWidget,
         reason: 'the taken state saved but the alarm is in doubt: say both');
+    expect(calls.take(2), ['cancelDose', 'updateWidget'],
+        reason: 'the widget is told before the sync: the app can be gone before that ends');
     // The snackbar shows before refresh() finishes; give its database work
     // real event-loop turns until the tile flips to the stored state.
     for (var i = 0;

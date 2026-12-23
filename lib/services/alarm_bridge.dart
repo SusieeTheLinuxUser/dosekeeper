@@ -118,6 +118,20 @@ class AlarmBridge {
   static Future<void> clearOutstandingNotification() =>
       _channel.invokeMethod('clearOutstandingNotification');
 
+  /// The doses the home-screen widget shows, as of [asOf]. Null when they couldn't be read.
+  static Future<void> updateWidget(DateTime asOf, List<Map<String, Object>>? doses) =>
+      _channel.invokeMethod('updateWidget', {
+        'asOf': asOf.millisecondsSinceEpoch,
+        'doses': doses,
+      });
+
+  /// Calls [open] when the widget or the missed-dose notification is tapped while the app is
+  /// already open. (An app started by that tap opens on Today anyway.)
+  static void onOpenToday(void Function() open) =>
+      _channel.setMethodCallHandler((call) async {
+        if (call.method == 'openToday') open();
+      });
+
   /// Tells the native side a headless backgroundSync run is over, so it can tear the
   /// engine down. Only the backgroundSync entry point calls this; the foreground app
   /// never does.

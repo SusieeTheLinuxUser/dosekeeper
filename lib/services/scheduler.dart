@@ -48,6 +48,15 @@ class DoseScheduler {
   /// optionally a later [classifyAt] to simulate a sync that stalled past a dose's
   /// 2 h grace.
   Future<void> sync({DateTime? now, DateTime? classifyAt}) async {
+    try {
+      await _sync(now, classifyAt);
+    } finally {
+      // After a failed step too: the change this sync is for is saved all the same.
+      await _updateWidget(now ?? DateTime.now());
+    }
+  }
+
+  Future<void> _sync(DateTime? now, DateTime? classifyAt) async {
     final start = now ?? DateTime.now();
     // A step before _armAlarms that throws (e.g. a full disk failing a write) would
     // otherwise stop every sync before re-arming -- and a pending action replays the
@@ -328,6 +337,41 @@ class DoseScheduler {
     );
   }
 
+  /// Hands the home-screen widget its doses: it never opens the database itself. Never
+  /// throws, a widget must not fail a sync. If the doses can't be read it gets none and says
+  /// it isn't up to date, which beats showing old ones.
+  Future<void> _updateWidget(DateTime now) async {
+    bool answered(Dose d) => d.status == DoseStatus.taken || d.status == DoseStatus.skipped;
+    List<Map<String, Object>>? doses;
+    try {
+      // From yesterday on: a dose from before midnight can still be due, or snoozed.
+      final read = await _db.activeDosesFrom(DateTime(now.year, now.month, now.day - 1));
+      final meds = {for (final m in read.medications) m.id: m};
+      doses = [
+        for (final d in read.doses)
+          // What Today lists. Not a coming dose off the schedule: that is an orphan, there
+          // until its alarm can be cancelled.
+          if (meds[d.medicationId] case final med?
+              when !med.asNeeded &&
+                  (answered(d) || !d.scheduledAt.isAfter(now) || med.coversSlot(d.scheduledAt)))
+            {
+              'id': d.id!,
+              'at': d.scheduledAt.millisecondsSinceEpoch,
+              'name': med.name,
+              'dosage': med.dosage,
+              'done': answered(d),
+            },
+      ];
+    } catch (e, st) {
+      debugPrint('Reading the doses for the widget failed: $e\n$st');
+    }
+    try {
+      await AlarmBridge.updateWidget(now, doses);
+    } catch (e, st) {
+      debugPrint('Updating the widget failed: $e\n$st');
+    }
+  }
+
   Future<void> _materialiseDoses(List<Medication> meds, DateTime now) async {
     // From yesterday, for slots still inside the 2 h missed grace: a time-zone jump
     // east across midnight (22:30 -> 00:30) turns last night's 23:30 alarm into an
@@ -474,6 +518,8 @@ class DoseScheduler {
         }
         // SNOOZE re-arms itself natively; the dose stays pending on purpose.
       }
+      // The widget reads this answer from where it waits, and the next line deletes it there.
+      await _updateWidget(DateTime.now());
       try {
         await AlarmBridge.ackPendingAction(action); // only after the database write
       } on PlatformException catch (e, stack) {
@@ -552,6 +598,17 @@ class DoseScheduler {
   Future<void> markSkipped(int doseId) =>
       _db.setDoseStatus(doseId, DoseStatus.skipped);
 
+  /// Turns off the alarm of a dose that was just answered, which no sync does, then tells the
+  /// widget. The caller's sync tells it too, but the app can be gone before that ends (swiped
+  /// away, say), and the widget must not go on asking for a dose that was taken.
+  Future<void> silence(int doseId) async {
+    try {
+      await AlarmBridge.cancelDose(doseId);
+    } finally {
+      await _updateWidget(DateTime.now());
+    }
+  }
+
   /// Undoes a Taken/Skip ([from] is what it set): Today's Undo, or a correction in the
   /// history. Back to pending only while nothing newer has answered the dose; the
   /// caller's refresh then re-arms it through sync -- rung or not: the mark cancelled any
@@ -559,7 +616,10 @@ class DoseScheduler {
   /// False when the dose was answered since.
   Future<bool> undoMark(int doseId, DoseStatus from) async {
     final undone = await _db.revertDoseToPending(doseId, from: from);
-    if (undone) _ringAgain.add(doseId);
+    if (undone) {
+      _ringAgain.add(doseId);
+      await _updateWidget(DateTime.now()); // at once, like [silence]
+    }
     return undone;
   }
 

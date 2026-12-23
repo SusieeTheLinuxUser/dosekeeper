@@ -1,0 +1,216 @@
+package dev.susiee.dosekeeper
+
+import android.app.AlarmManager
+import android.app.PendingIntent
+import android.appwidget.AppWidgetManager
+import android.appwidget.AppWidgetProvider
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.util.Log
+import android.widget.RemoteViews
+import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.GregorianCalendar
+import java.util.Locale
+import java.util.TimeZone
+
+/**
+ * The home-screen widget: the next dose, or that today is done. It only shows. Answering a dose
+ * stays in the app and the notifications, so a slip on the home screen can't log one.
+ *
+ * It never opens the database. Dart owns the schedule, and DoseScheduler hands over the doses to
+ * show ([update]) after every sync and every answer. Answers given on the alarm screen or the
+ * missed-dose notification wait for the next sync, so those are read from where they wait: a
+ * dose just taken must not show as due.
+ *
+ * Medicine names are for the home screen: not_keyguard in xml/next_dose_widget.xml keeps them off
+ * the lock screen, from Android 16 on (an Android 15 tablet has no such switch). The doses are in
+ * ordinary storage, locked until the first unlock.
+ */
+class NextDoseWidget : AppWidgetProvider() {
+
+    /**
+     * Every broadcast means the same: draw it again. Android sends one when a widget is added,
+     * resized or removed, after a restart (once unlocked), an app update, or a new time or time
+     * zone. Our own alarm from [redrawAt] is one too.
+     */
+    override fun onReceive(context: Context, intent: Intent) = refresh(context)
+
+    /** What it says; [until] is when that stops being true, 0 if time doesn't change it. */
+    private class Shown(val label: String, val headline: String, val detail: String, val until: Long)
+
+    companion object {
+        private const val TAG = "DoseKeeper/Widget"
+        private const val PREFS = "dosekeeper_widget"
+        private const val KEY_LIST = "list"
+
+        /** The daily safety net syncs at least every 42 h or so. No sync for longer: something's wrong. */
+        private const val MAX_AGE_MS = 48 * 60 * 60 * 1000L
+
+        /**
+         * Android hands an app one broadcast at a time, so a redraw at the same moment as a dose
+         * alarm could hold up the ring. So it comes a few seconds later.
+         */
+        private const val AFTER_RING_MS = 5_000L
+
+        private val NOT_UP_TO_DATE = Shown("DoseKeeper", "Not up to date", "Tap to open the app", 0L)
+
+        /** [list]: the "doses" from the database, null when they couldn't be read, and "asOf" when. */
+        fun update(context: Context, list: Map<String, Any?>) {
+            val json = JSONObject(list).put("zone", TimeZone.getDefault().id).toString()
+            // Couldn't save (disk full): drop the file, or the old doses are back when the app restarts.
+            if (!prefs(context).edit().putString(KEY_LIST, json).commit()) context.deleteSharedPreferences(PREFS)
+            refresh(context)
+        }
+
+        /** Draws the widget again, if there is one. Never throws: the alarm screen calls it too. */
+        fun refresh(context: Context, now: Long = System.currentTimeMillis()) {
+            runCatching {
+                if (!DeviceStorage.isUnlocked(context)) return
+                val widgets = AppWidgetManager.getInstance(context) ?: return
+                val ids = widgets.getAppWidgetIds(ComponentName(context, NextDoseWidget::class.java))
+                if (ids.isEmpty()) return
+                val shown = runCatching { describe(context, now) }
+                    .onFailure { Log.e(TAG, "couldn't read the doses", it) }
+                    .getOrNull() ?: NOT_UP_TO_DATE
+                val views = RemoteViews(context.packageName, R.layout.next_dose_widget)
+                views.setTextViewText(R.id.widget_label, shown.label)
+                views.setTextViewText(R.id.widget_headline, shown.headline)
+                views.setTextViewText(R.id.widget_detail, shown.detail)
+                views.setContentDescription(
+                    R.id.widget_root,
+                    listOf("DoseKeeper", shown.label, shown.headline, shown.detail)
+                        .distinct().filter { it.isNotEmpty() }.joinToString(". "),
+                )
+                views.setOnClickPendingIntent(R.id.widget_root, openToday(context))
+                widgets.updateAppWidget(ids, views)
+                if (shown.until > 0) redrawAt(context, shown.until + AFTER_RING_MS)
+            }.onFailure { Log.e(TAG, "couldn't draw the widget", it) }
+        }
+
+        /** Null when the doses are missing or can't be trusted: too old, or from another time zone. */
+        private fun describe(context: Context, now: Long): Shown? {
+            val list = JSONObject(prefs(context).getString(KEY_LIST, null) ?: return null)
+            if (list.isNull("doses") || list.getString("zone") != TimeZone.getDefault().id) return null
+            val doses = list.getJSONArray("doses")
+            val asOf = list.getLong("asOf")
+            // The clock was set back to before the day of this list: it may not have that day's doses.
+            if (now < midnight(asOf) || now > asOf + MAX_AGE_MS) return null
+
+            val today = midnight(now)
+            val tomorrow = midnight(now, daysLater = 1)
+            var plannedToday = false
+            val open = mutableListOf<AlarmService.Due>() // not answered, in order of time
+            for (i in 0 until doses.length()) {
+                val dose = doses.getJSONObject(i)
+                val id = dose.getLong("id")
+                val at = dose.getLong("at")
+                if (at in today until tomorrow) plannedToday = true
+                if (dose.getBoolean("done") || isAnswered(context, id)) continue
+                open += AlarmService.Due(
+                    id, dose.getString("name"), dose.getString("dosage"), at,
+                    AlarmScheduler.snoozedUntil(context, id),
+                )
+            }
+
+            // Not answered within 2 h: missed. A snooze counts from its end, like the ring after it.
+            fun missedFrom(dose: AlarmService.Due) =
+                maxOf(dose.triggerAt, dose.snoozedUntil) + AlarmScheduler.LATE_RING_WINDOW_MS + 1
+            val (current, missed) = open.filter { it.triggerAt <= now }.partition { now < missedFrom(it) }
+            val due = current.filter { it.snoozedUntil <= now }
+            val ahead = open.filter { it.triggerAt > now }
+            val next = ahead.filter { it.triggerAt == ahead.first().triggerAt }
+
+            val changes = open.flatMap { listOf(it.triggerAt, it.snoozedUntil, missedFrom(it)) } +
+                listOf(tomorrow, asOf + MAX_AGE_MS + 1)
+            val until = changes.filter { it > now }.min()
+
+            // The date, not "tomorrow": after a force-stop nothing redraws this until the app is
+            // opened, and an old "All done today" must not pass for today's.
+            val date = format("EEE d MMM", now)
+            return when {
+                due.isNotEmpty() -> Shown(
+                    date,
+                    if (due.size == 1) "Due now" else "${due.size} doses due",
+                    due.groupBy { it.triggerAt }.entries.joinToString { (at, doses) ->
+                        "${format("HH:mm", at)} ${doses.joinToString { it.label }}"
+                    },
+                    until,
+                )
+                current.isNotEmpty() -> Shown(
+                    date,
+                    "Snoozed until ${format("HH:mm", current.minOf { it.snoozedUntil })}",
+                    current.joinToString { it.label },
+                    until,
+                )
+                next.isNotEmpty() && next.first().triggerAt < tomorrow -> Shown(
+                    "${if (next.size == 1) "Next dose" else "Next ${next.size} doses"}, $date",
+                    format("HH:mm", next.first().triggerAt),
+                    next.joinToString { it.label },
+                    until,
+                )
+                else -> Shown(
+                    date,
+                    when (val count = missed.count { it.triggerAt >= today }) {
+                        0 -> if (plannedToday) "All done today" else "Nothing planned today"
+                        else -> "$count missed today"
+                    },
+                    if (next.isEmpty()) "" else {
+                        "Next: ${format("EEE d MMM, HH:mm", next.first().triggerAt)} ${next.joinToString { it.label }}"
+                    },
+                    until,
+                )
+            }
+        }
+
+        /** Taken or skipped natively, and waiting for the next sync to reach the database. */
+        private fun isAnswered(context: Context, doseId: Long): Boolean =
+            when (DeviceStorage.latestAction(context, doseId).getString("pending_action_$doseId", null)) {
+                OutstandingNotifier.ACTION_TAKEN, OutstandingNotifier.ACTION_SKIPPED -> true
+                else -> false
+            }
+
+        /** Not a wakeup: it waits until the phone is awake, and nobody looks at it before that. */
+        private fun redrawAt(context: Context, at: Long) {
+            val alarms = context.getSystemService(AlarmManager::class.java)
+            val redraw = PendingIntent.getBroadcast(
+                context,
+                0,
+                Intent(context, NextDoseWidget::class.java),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            if (AlarmScheduler.canScheduleExact(context)) {
+                alarms.setExact(AlarmManager.RTC, at, redraw)
+            } else {
+                alarms.set(AlarmManager.RTC, at, redraw)
+            }
+        }
+
+        /**
+         * Goes back to the app that is already open, however it was started. Without CLEAR_TOP, a
+         * tap while a file picker was open put a second copy of the app on top.
+         */
+        private fun openToday(context: Context): PendingIntent = PendingIntent.getActivity(
+            context,
+            0,
+            Intent.makeMainActivity(ComponentName(context, MainActivity::class.java)) // like the app's icon
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                .putExtra(MainActivity.EXTRA_OPEN_TODAY, true),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        private fun midnight(at: Long, daysLater: Int = 0): Long = GregorianCalendar().run {
+            timeInMillis = at
+            GregorianCalendar(get(Calendar.YEAR), get(Calendar.MONTH), get(Calendar.DATE) + daysLater).timeInMillis
+        }
+
+        /** English and 24-hour, like the rest of the app. */
+        private fun format(pattern: String, at: Long): String =
+            SimpleDateFormat(pattern, Locale.ENGLISH).format(Date(at))
+
+        private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    }
+}

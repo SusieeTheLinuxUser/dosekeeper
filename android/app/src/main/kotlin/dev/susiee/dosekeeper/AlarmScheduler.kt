@@ -170,6 +170,12 @@ object AlarmScheduler {
         return true
     }
 
+    /** The end of a dose's snooze, also while it rings after it; 0 without one. Only for showing it. */
+    internal fun snoozedUntil(context: Context, doseId: Long): Long =
+        registry(context).getString(doseId.toString(), null)
+            ?.let { JSONObject(it).optLong("snoozedUntil", 0L) }
+            ?: RingingDoseStore(context).snoozedUntil(doseId)
+
     // A restart can interrupt cancellation after the answer was committed. The
     // answered marker alone is ambiguous here because Snooze also writes it.
     internal fun suppressSnooze(

@@ -3,7 +3,6 @@ import 'package:intl/intl.dart';
 
 import '../data/database.dart';
 import '../models/medication.dart';
-import '../services/alarm_bridge.dart';
 import '../services/scheduler.dart';
 import 'today_page.dart' show doseLook;
 
@@ -186,7 +185,7 @@ class HistoryPageState extends State<HistoryPage> {
       try {
         // On a Retry it may be unanswered again, with its alarm back on.
         if ((await _db.dose(silence))?.status != DoseStatus.pending) {
-          await AlarmBridge.cancelDose(silence);
+          await widget.scheduler.silence(silence);
         }
       } catch (e, st) {
         debugPrint('Cancelling the dose alarm failed: $e\n$st');

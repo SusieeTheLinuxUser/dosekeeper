@@ -144,9 +144,12 @@ void main() {
     await tester.runAsync(() async => id = await addDose(await addMed('Alpha'), daysAgo(1, 9)));
     final changes = await pumpHistory(tester, find.textContaining('Missed'));
     armedIds.add(id); // a snooze can outlive the 2 h after which the dose reads as missed
+    platformCalls.clear();
 
     await choose(tester, 'Change to taken');
     await turn(tester, () => changes() == 1);
+    expect(platformCalls.take(2), ['cancelDose', 'updateWidget'],
+        reason: 'the widget is told before the sync: the app can be gone before that ends');
 
     final stored = await prnRun(tester, () => prnDb.dose(id));
     expect(stored!.status, DoseStatus.taken);

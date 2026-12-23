@@ -15,10 +15,13 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
+    <!-- enableOnBackInvokedCallback="false": otherwise Android 16 handles Back without asking the
+         app. A swipe then closed the ringing alarm screen, and could close the app mid-sync. -->
     <application
         android:label="DoseKeeper"
         android:name="${applicationName}"
         android:allowBackup="true"
+        android:enableOnBackInvokedCallback="false"
         android:backupAgent=".GoogleBackupAgent"
         android:fullBackupOnly="true"
         android:dataExtractionRules="@xml/data_extraction_rules"
@@ -89,6 +92,21 @@
                 <!-- Android 12: exact-alarm access granted again; its alarms were deleted. -->
                 <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
             </intent-filter>
+        </receiver>
+
+        <!-- Home-screen widget. A new time or time zone changes what it must say. -->
+        <receiver
+            android:name=".NextDoseWidget"
+            android:exported="false"
+            android:label="@string/widget_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/next_dose_widget" />
         </receiver>
 
         <service

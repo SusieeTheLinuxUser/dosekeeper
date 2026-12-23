@@ -64,7 +64,7 @@ object OutstandingNotifier {
         val openApp = PendingIntent.getActivity(
             context,
             0,
-            Intent(context, MainActivity::class.java),
+            Intent(context, MainActivity::class.java).putExtra(MainActivity.EXTRA_OPEN_TODAY, true),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
@@ -294,5 +294,6 @@ class OutstandingActionReceiver : BroadcastReceiver() {
         // it became missed -- must not ring for a dose that's now resolved.
         AlarmScheduler.cancel(context, doseId)
         OutstandingNotifier.clear(context)
+        NextDoseWidget.refresh(context)
     }
 }

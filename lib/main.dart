@@ -79,6 +79,10 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    // Only the tab: a page open on top stays. It can hold unsaved edits or a running restore.
+    AlarmBridge.onOpenToday(() {
+      if (mounted) setState(() => _tab = 0);
+    });
   }
 
   @override

@@ -24,7 +24,7 @@ void main() {
               [5]
             ],
           },
-        'batch' => List.filled(3, {
+        'batch' => List.filled(((call.arguments as Map)['operations'] as List).length, {
             'result': {'columns': <Object>[], 'rows': <Object>[]},
           }),
         _ => null,
@@ -41,7 +41,8 @@ void main() {
 
     calls.clear();
     await DoseDatabase.instance.consistentSnapshot();
-    expect([for (final c in calls) c.method], ['batch'],
+    await DoseDatabase.instance.activeDosesFrom(DateTime(2026));
+    expect([for (final c in calls) c.method], ['batch', 'batch'],
         reason: 'closing the app between BEGIN and COMMIT would lock the database');
   });
 }

@@ -61,14 +61,17 @@ class TodayPageState extends State<TodayPage> {
   // midnight reloads instead of rebuilding with yesterday's date-bounded data.
   DateTime? _loadedDay;
 
+  bool get _newDay {
+    final now = DateTime.now();
+    return _loadedDay != null && _loadedDay != DateTime(now.year, now.month, now.day);
+  }
+
   @override
   void initState() {
     super.initState();
     _minuteTicker = Timer.periodic(const Duration(minutes: 1), (_) {
       if (!mounted) return;
-      final now = DateTime.now();
-      final day = DateTime(now.year, now.month, now.day);
-      if (_loadedDay != null && day != _loadedDay) {
+      if (_newDay) {
         // The page stayed open across midnight: the dose list, PRN section and
         // adherence grid were queried with the previous day's bounds.
         refresh();
@@ -86,6 +89,13 @@ class TodayPageState extends State<TodayPage> {
   }
 
   Future<void> refresh() async {
+    // Yesterday's doses must not stand under today's date: a tap would answer them.
+    if (mounted && _newDay) {
+      setState(() {
+        _loading = true;
+        _items = []; // so they don't come back when this load fails
+      });
+    }
     try {
       await _load();
     } catch (e, st) {
@@ -161,8 +171,10 @@ class TodayPageState extends State<TodayPage> {
     }
 
     if (!mounted) return;
+    // Midnight passed during this load: these are yesterday's doses by now.
+    if (DateUtils.dateOnly(DateTime.now()) != start) return _load();
     setState(() {
-      _loadedDay = DateTime(now.year, now.month, now.day);
+      _loadedDay = start;
       _items = [
         for (final d in doses)
           // As-needed meds have no schedule: even a leftover pending row (e.g.
@@ -209,7 +221,7 @@ class TodayPageState extends State<TodayPage> {
       // mark above has landed, so the dose IS taken/skipped -- only its alarm
       // is in doubt.
       try {
-        await AlarmBridge.cancelDose(dose.id!);
+        await widget.scheduler.silence(dose.id!);
       } catch (e, st) {
         debugPrint('Cancelling the dose alarm failed: $e\n$st');
         message = taking

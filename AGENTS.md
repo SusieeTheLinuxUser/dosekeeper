@@ -19,6 +19,14 @@ feature. Do not trade it away for elegance or convenience.
 
 ## Current state (2026-11-04)
 
+2026-12-23 (`feat/home-widget`): **home-screen widget with the next dose** -- see
+"Home-screen widget" under "Implemented". Alarm timing, the dose log and the backup format are
+unchanged. **Back at the first page leaves the app in the background** (`popSystemNavigator` in
+`MainActivity`). It used to close the app, which cut the sync short: a medication resumed just
+before had no alarm that evening. **On Android 16 a back swipe closed the ringing alarm screen**
+while the sound went on. `enableOnBackInvokedCallback="false"` in the manifest fixes that, and
+Back in the app needs it too. All seen on Android 12 and 16 emulators, not on a phone yet.
+
 2026-12-22 (`feat/pause-medication`): **a medication can be paused and resumed** -- see
 "Pause a medication" under "Implemented". DB v5, backup format 3, no native change. Also:
 **a sync looks once more after arming** and cancels the alarm of a dose that was answered,
@@ -869,6 +877,38 @@ the user's phone. `master` is branch-protected — see "Git workflow" below.
     would leave alarms behind that no dose belongs to.
   - Format 3, so that an app that can't pause refuses such a backup. It would restore a
     medication that is off, with no way to turn it on.
+- **Home-screen widget** (`NextDoseWidget.kt`, `DoseScheduler._updateWidget`) -- what is due,
+  the next dose, a snooze, or that today is done. No Taken button, on purpose: a slip on the
+  home screen must not log a dose.
+  - Every `sync()` ends by handing it the doses from yesterday on, also after a failed step.
+    The widget never opens the database and never arms or cancels a dose alarm. The alarm
+    registry can't be its source: that drops a dose when it rings and knows no answered ones.
+  - An answer in the app reaches it before the sync that follows, since the app can be gone by
+    then. Turn the alarm off first, always: use `DoseScheduler.silence`, not `cancelDose` alone.
+  - Answers from the alarm screen and the missed-dose notification wait for the next sync, so
+    it reads those from where they wait: `pending_action_*`, and a snooze's end in the registry,
+    or in `RingingDoseStore` once it rings again. Both places redraw it, and the sync hands an
+    answer over before it deletes it there. New native answer? Call `NextDoseWidget.refresh`.
+  - Due for 2 h, then missed. After a snooze the 2 h count from its end, as in
+    `RingingDoseStore`; Today counts from the dose, so it can say missed earlier. Nothing ends
+    a ring but an answer, so one left alone for 2 h goes on ringing while the widget says missed.
+  - It says "Not up to date" rather than guess: no list, or one that is unreadable, from another
+    time zone, over 48 h old, or made on a later day than the clock now says.
+  - Its own redraw alarm doesn't wake the phone and comes 5 s late: Android hands the app one
+    broadcast at a time, so at the same moment it could hold up a dose alarm. One held back while
+    the phone slept can still come right before a ring. That costs about 50 ms (Android 12
+    emulator).
+  - Whatever it says about doses comes with the date. After a force-stop nothing redraws it until
+    the app is opened, and an old "All done today" must not pass for today's.
+  - Medicine names: home screen only. `not_keyguard` keeps it off the lock screen from Android 16
+    on; an Android 15 tablet has no such switch. The list is in ordinary storage, so not readable
+    before the first unlock. The opt-in Google backup takes it along, like the database.
+  - A tap goes back to the open app and to the Today tab, like one on the missed-dose
+    notification: since Back keeps the app open, it can be on any tab. A page or dialog on top
+    stays: it can hold unsaved edits or a running restore. CLEAR_TOP is for an open file picker:
+    without it a second copy of the app came up on top.
+  - Changed the flags in `openToday`? A phone keeps the old ones after an update, until it
+    restarts.
 - **Backup & restore** (`BackupStore.kt`, `lib/services/backup_*.dart`,
   `lib/ui/backup_page.dart`, app-bar backup icon) — built after the 2026-09-24 wipe.
   - Where: a folder the **user picks** via the Storage Access Framework (no storage
@@ -903,7 +943,8 @@ the user's phone. `master` is branch-protected — see "Git workflow" below.
 ### Future feature ideas (not prioritized, not committed to)
 
 Quality of life:
-- **Home-screen widget** showing the next dose at a glance.
+- **Taken on the home-screen widget**: it would need a guard against slips, and the same record
+  as the alarm screen's Taken.
 
 Data ownership — fits "no account, no server":
 - ~~Local export/import~~ — built as backup & restore (see "Implemented"). Possible
@@ -1005,7 +1046,7 @@ done; what's next is judgment, not a fixed checklist:
   - Open it with `rollbackActiveTransactionOnOpen: false`. In a debug build, sqflite otherwise
     lets the second one to open it cancel the other's running upgrade or restore.
   - No transactions in everyday code: closing the app inside one locks the database until the
-    process ends. That's why `consistentSnapshot` is one batch, and why Back waits for a restore.
+    process ends. That's why `consistentSnapshot` is one batch.
     Stuck anyway (say, swiped away in the middle of a restore)? Force-stop the app, then open it
     again: a force-stop also deletes its alarms.
   - Every upgrade step must work on a file that already has its change. An older build that opens

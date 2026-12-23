@@ -50,6 +50,9 @@ See [dontkillmyapp.com](https://dontkillmyapp.com) for per-manufacturer steps.
   medications or just one. A wrong entry can be changed there
 - **Pause a medication** without deleting it (Medications tab): no alarms and no missed
   doses until you resume it. Its history stays
+- **Home-screen widget**: the next dose at a glance, what is due now, or that today is
+  done. Tap it to open Today. It only shows: you answer a dose in the app, on its alarm or
+  on the missed-dose notification
 - Medications and dose history stored locally in SQLite
 
 - Persistent notification for any dose still outstanding past its grace period,
@@ -58,6 +61,8 @@ See [dontkillmyapp.com](https://dontkillmyapp.com) for per-manufacturer steps.
 - Automatic daily backups to a folder you choose (it survives uninstalling the app),
   and restore from a backup file
 - Optional Android Google backup, off unless you turn it on
+
+![The home-screen widget: the next doses, two doses due now, and all done today](docs/home-widget.jpg)
 
 ## Building
 
