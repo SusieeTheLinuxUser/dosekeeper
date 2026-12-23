@@ -163,6 +163,9 @@ class NextDoseWidgetTest {
         sync(at(23, 23), dose(1, at(23, 23, 30)), dose(2, at(24, 8), "Betamol"))
         assertEquals(listOf("Thu 24 Dec", "Due now", "23:30 Alphazine"), shownAt(at(24, 0, 30)))
         assertEquals(listOf("Next dose, Thu 24 Dec", "08:00", "Betamol"), shownAt(at(24, 1, 31)))
+        // Missed by then, but that was yesterday: today is done all the same.
+        sync(at(24, 9), dose(1, at(23, 23, 30)), dose(2, at(24, 8), "Betamol", done = true))
+        assertEquals(listOf("Thu 24 Dec", "All done today", ""), shownAt(at(24, 9)))
     }
 
     @Test fun followsTakenAndSnoozeOnTheAlarmScreenBeforeTheNextSync() {

@@ -50,6 +50,8 @@ See [dontkillmyapp.com](https://dontkillmyapp.com) for per-manufacturer steps.
   medications or just one. A wrong entry can be changed there
 - **Pause a medication** without deleting it (Medications tab): no alarms and no missed
   doses until you resume it. Its history stays
+- **Home-screen widget**: the next dose at a glance, what is due now, or that today is
+  done. Tap it to open Today. It only shows: you answer a dose in the app or on its alarm
 - Medications and dose history stored locally in SQLite
 
 - Persistent notification for any dose still outstanding past its grace period,
