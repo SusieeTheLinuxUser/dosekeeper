@@ -62,6 +62,7 @@ Break one of these and a dose can stay silent, or ring after it was taken.
 - One failed step or refused alarm must never stop the others from being armed, and Today must say so.
 - A dose that is no longer on the schedule: cancel its alarm first, delete the row only after that
   worked, and only while it is still pending. Never delete answered or missed doses.
+  The one exception: unanswered doses that came due during the current pause (docs/screens.md).
 - `sync()` looks once more after arming. Keep that: a dose answered in the meantime would ring.
 - A dose answered under its old time holds back its replacement. Without that it rings twice, and
   someone takes a double dose.
@@ -82,8 +83,10 @@ Break one of these and a dose can stay silent, or ring after it was taken.
   it fails.
 - Save the answer first, then stop the ring. If saving or snoozing fails, it keeps ringing and says so.
 - A native record (answer, `fired_at`) is deleted only after SQLite has it. Never on read.
-- Every way to answer a dose ends in `AlarmScheduler.cancel`. In Dart use `DoseScheduler.silence`, which
-  tells the widget too. A new native way must also call `NextDoseWidget.refresh`.
+- Every Taken or Skip outside the alarm screen ends in `AlarmScheduler.cancel`. In Dart use
+  `DoseScheduler.silence`, which tells the widget too. A new native way must also call
+  `NextDoseWidget.refresh`.
+- **Never cancel after a Snooze:** that removes the alarm it has just set, and nothing sets it again.
 - An answer never overwrites a newer one.
 - Deleting a medicine: write the delete first, then cancel its alarms. The other way round, a failed
   write silences a medicine that is still there.
@@ -108,7 +111,8 @@ Break one of these and a dose can stay silent, or ring after it was taken.
 
 - Keep `rollbackActiveTransactionOnOpen: false`, and don't close the database in the background sync. The
   app and the sync share one connection.
-- No transactions in everyday code: closing the app inside one locks the database. Use one batch.
+- No transactions in everyday code: closing the app inside one locks the database. Use one batch
+  with `apply()`. `commit()` opens a transaction itself.
 - Every upgrade step must also work on a file that already has its change. Add a migration test.
 - Deleting a medicine is a soft delete. A real one takes its history along.
 - Saving a medicine in the editor never changes `active` or `deleted`. An old copy would silently pause

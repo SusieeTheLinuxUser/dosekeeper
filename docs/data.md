@@ -14,8 +14,9 @@ programs that share **one** connection.
   second one to open it cancel the running upgrade or restore of the first. Opening the app right
   after an update could leave the upgrade half done for good.
 - **No transactions in everyday code.** If the app closes inside one, the database is locked until
-  the process ends. That is why `consistentSnapshot` and `activeDosesFrom` are one batch. The
-  restore is the only transaction.
+  the process ends. That is why `consistentSnapshot` and `activeDosesFrom` are one batch, run with
+  `apply()`. `commit()` on a batch opens a transaction itself. The exceptions are the restore, and
+  `acknowledgeCancellations` (a batch with `commit()`) in the sync after one.
   - Stuck anyway, say after a swipe in the middle of a restore? Force-stop the app and open it
     again. Opening it matters: a force-stop also deletes the alarms.
 - **Every upgrade step must work on a file that already has its change** (`addColumn` checks,

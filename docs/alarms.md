@@ -48,7 +48,8 @@ that are listed.
     what is still pending. An answer given in that moment survives.
   - Read the pending rows once (`pendingDoseRowsBetween`) and use that one result. With two
     reads, a restore in between gets its new alarms cancelled.
-  - Answered doses, and doses already missed, are never deleted. They are history.
+  - Answered doses, and doses already missed, are never deleted. They are history. The one exception:
+    unanswered doses that came due during the current pause (see [screens.md](screens.md)).
 - **After arming, sync looks once more** and cancels the alarm of a dose that was answered,
   paused, edited or deleted while it ran. Nothing else would ever cancel that one.
 - **Late doses.** A dose that came due within the last 2 hours and never rang is armed 10 seconds
@@ -139,10 +140,13 @@ History then say "alarm may not have rung".
     for the next sync. It also clears older copies, or the next sync would replay an old answer.
   - One failed acknowledgement must not hold up the answers after it. They are stored first, or their
     doses would be armed again as pending, and only then is the error passed on.
-- **Every place that answers a dose ends in `AlarmScheduler.cancel`.** It stops the alarm, the
+- **Every Taken or Skip outside the alarm screen ends in `AlarmScheduler.cancel`.** It stops the alarm, the
   ring, the backup notification, and takes the dose off an open alarm screen. Without the last
   one, Snooze on a forgotten screen rang doses again that were already taken. It returns false when
   something couldn't be saved, so that Today can warn and the next sync tries again.
+- **The alarm screen itself doesn't call `cancel`.** Taken uses `disarm` and `AlarmService.stop`, Snooze
+  only `stop`. `cancel` after a Snooze would remove the alarm it has just set, and its restart
+  record. Dart never re-arms a snooze, so that dose would stay silent.
 - **Taken on the alarm screen also clears that dose's own missed-dose notification**
   (`clearIfOnlyFor`). Left up, its Skip button would overwrite the answer.
 - **The failed-save note on the missed-dose notification** (`showSaveFailed`) keeps the old swipe
