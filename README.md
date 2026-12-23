@@ -61,6 +61,8 @@ See [dontkillmyapp.com](https://dontkillmyapp.com) for per-manufacturer steps.
   and restore from a backup file
 - Optional Android Google backup, off unless you turn it on
 
+![The home-screen widget: the next doses, two doses due now, and all done today](docs/home-widget.jpg)
+
 ## Building
 
 ```bash
