@@ -1,0 +1,206 @@
+# Alarms: arming, ringing, answering
+
+Read this before you touch `scheduler.dart`, `AlarmScheduler`, `AlarmReceiver`, `AlarmService`,
+`AlarmActivity`, `RingingDoseStore`, `OutstandingNotifier` or `AlarmChannel`. What happens after
+a restart, and with the app closed, is in [reboot.md](reboot.md).
+
+When in doubt, every rule here leans the same way: **a dose that rings once too often is
+annoying, a dose that stays silent is the failure this app exists to prevent.** The one
+exception: never ring a dose that was already taken, because that can cause a double dose.
+
+## The path of one dose
+
+1. `DoseScheduler.sync()` (Dart) writes the coming doses to the database and arms one alarm each.
+2. `AlarmReceiver` gets the alarm, records that it fired, and starts `AlarmService`.
+3. `AlarmService` rings in the foreground. Its notification opens `AlarmActivity` over the lock screen.
+4. Taken or Snooze is saved natively. The next sync writes it to the database.
+
+Every dose has its own database id, and that id is also the id of its alarm. Doses due at the
+same minute have one alarm each but share one screen, and Taken/Snooze there applies to all
+that are listed.
+
+## Arming (Dart)
+
+- **`setAlarmClock()` only.** It is the one alarm API that Android treats as a real alarm clock:
+  it works in Doze and App Standby and shows in the status bar. Not `setExact`, not WorkManager.
+- **The rules live in Dart, once.** The background sync runs the same `sync()`. Don't port it to
+  Kotlin: two copies would drift apart.
+- **`DoseScheduler.horizon` is 8 days.** It must stay longer than any gap between syncs. Over a
+  week means a weekly medicine's next dose is armed when the last one fires, and doesn't depend
+  on the inexact daily safety net. Android allows about 500 alarms per app.
+- **Build a time from date parts** (`DoseScheduler.slot`), never by adding a `Duration` to
+  midnight. When the clocks change, 24 hours later is an hour off, and a dose an hour off its
+  slot is deleted as an orphan. `Medication.coversSlot` compares instants for the same reason,
+  and also looks at the day before (in Nuuk the skipped hour starts at 23:00).
+- **One failure must not stop the others.**
+  - `sync()` catches and logs every step before arming, arms, and only then throws the first
+    error so that Today shows it. A full disk used to stop every sync before it armed anything.
+  - `AlarmScheduler.schedule` returns `false` when Android refuses (for example at the limit of
+    500). Thrown on, it stopped all later doses and the re-arm after a restart.
+  - `unarmedAlarms` and `uncancelledOrphans` are counted and shown on Today with a Retry. A
+    refused alarm never rings, so it may never be silent about it.
+- **Orphans.** A pending dose whose time or day was edited away is cancelled first and deleted
+  after that (`_reconcileOrphanedDoses`). Without it, such a dose kept ringing with no trace in
+  the editor. The order matters:
+  - The row goes only after the cancel worked. If the cancel failed, the row stays for a retry
+    and must not be armed again.
+  - The answers are read once more after the cancels, and `deleteDoseIfPending` deletes only
+    what is still pending. An answer given in that moment survives.
+  - Read the pending rows once (`pendingDoseRowsBetween`) and use that one result. With two
+    reads, a restore in between gets its new alarms cancelled.
+  - Answered doses, and doses already missed, are never deleted. They are history.
+- **After arming, sync looks once more** and cancels the alarm of a dose that was answered,
+  paused, edited or deleted while it ran. Nothing else would ever cancel that one.
+- **Late doses.** A dose that came due within the last 2 hours and never rang is armed 10 seconds
+  out, with `ringStart` set to its real time. This covers a medicine added just after its time,
+  and a flight east.
+  - Slots are made from yesterday on, but only those still inside the 2 hours: a jump from 22:30
+    to 00:30 turns last night's 23:30 dose into an orphan, and its replacement is in the past.
+  - **Double-dose guard:** an answered dose that no longer fits the schedule (time edited, or a
+    new time zone) is the same dose under its old time. Each one, up to 12 hours either side of
+    now, holds back the one past slot nearest to it. A time added in the same edit still rings.
+  - `scheduleDose` answers "armed" without arming when the dose has a fired record that isn't
+    stored yet, or a dose ringing during a sync would ring twice.
+- **`ringAgain`** is the way past that guard. It is for a dose that must ring again: after Undo,
+  "Not taken yet", a restore or a resume. The id stays in `_ringAgain` until an arm worked.
+  Don't solve this by storing the ring times before arming: that drops the guard for a dose that
+  rings during that very sync.
+- **Known and left alone:** after a flight, a dose already taken can come back at the new zone's
+  same clock time. Doses follow the clock on the wall, and that is on purpose.
+
+## Did it ring? `fired_at`
+
+`AlarmReceiver` writes `fired_at_<dose id>` before anything else that can fail. This is how a
+missed dose can be told apart: "never rang" is a bug, "rang and was ignored" is not. Today and
+History then say "alarm may not have rung".
+
+- The native record stays until SQLite has the time (`readFiredEvents`, then `ackFiredEvent`).
+- Both copies of the preferences are read (see [reboot.md](reboot.md)). If they differ, the
+  earlier time is stored first.
+- The first ring counts. A snooze or a restart before the first unlock keeps that time.
+
+## Ringing (native)
+
+- **`AlarmReceiver` does almost nothing.** It has about 10 seconds. No `goAsync()` there: Android
+  holds the app's next broadcast until this one is done, and a second dose at the same minute
+  rang 3 seconds late. The sync it asks for waits 3 seconds, so the ring comes first.
+- **The order in `recordFired`:** the fired record, clear the old "answered" mark, save to
+  `RingingDoseStore`, and only then take the dose out of the restart registry. That last step
+  happens only if the two before it reached the disk. Otherwise a restart finds the dose in
+  neither place. The ring itself never waits for storage.
+- **`AlarmService`**
+  - Plays on the **alarm** stream (heard on silent), turns that up if it is at zero, loops,
+    vibrates and holds a wake lock.
+  - Vibration uses `USAGE_ALARM`. Battery Saver drops vibration without it.
+  - The notification is `FOREGROUND_SERVICE_IMMEDIATE`. Without that, Android 12+ shows it, and
+    the alarm screen with it, 10 seconds late.
+  - `START_REDELIVER_INTENT` brings back only the last dose, so the full list of ringing doses
+    is on disk in `RingingDoseStore`, and the service reads it on every start.
+  - Free the old player, vibration and wake lock before every new ring, and also when `stop()`
+    throws. Three doses at once made three players, and Taken stopped only one: the user had
+    to kill the app.
+  - "Gradually louder" is off by default. An alarm is at full volume unless the user chose
+    otherwise. It scales the player only, never the alarm stream, and its timer
+    stops together with the player. The Android 12 backup notification can't do it.
+- **`RingingDoseStore`**
+  - A dose leaves it when it is answered, or 2 hours after it was due (or after its snooze
+    ended). An old entry left by a killed app must not show up on the next dose's screen.
+  - An unknown ring time (0) is never treated as answered or missed: it rings.
+  - A redelivered ring rings even if the store lost it.
+  - An entry there doesn't mean the service is running. `cancelFallback` starts the service to
+    stop it only when this process rings the dose, because starting it from the background throws.
+- **`AlarmActivity`**
+  - It is native, not Flutter, so that it appears at once in an app that wasn't running.
+  - Back does nothing, on purpose. On Android 16 a back swipe still closed it while the sound
+    went on. `enableOnBackInvokedCallback="false"` in the manifest prevents that.
+  - With the app open and the phone unlocked, Android shows a notification instead of the
+    screen. That is normal.
+- **The Android 12 backup** (`AlarmService.notifyInstead`). Without "Alarms & reminders" the alarm
+  is inexact (it can be late), and Android may refuse to start the service. A notification then
+  rings on its own and opens the alarm screen, which starts the service.
+  - It lists **every** dose due. With one shared entry, a second dose replaced the first.
+  - It has its own id (4244). Stopping the service removes whatever has the service's id (4242),
+    and that took an unanswered dose with it.
+  - The list is also kept in memory, because `notify()` isn't instant.
+
+## Answers
+
+- **`commit()`, never `apply()`,** for everything the alarm path relies on. `apply()` writes about
+  100 ms later, and a kill or an empty battery in that moment loses it. `commit()` changes the
+  copy in memory even when the disk write fails, so put the old value back then.
+- **Save first, then stop the ring.** If saving fails, the alarm keeps ringing and says so. The
+  missed-dose notification stays up with a note, and its alarm isn't cancelled.
+- **A refused snooze keeps ringing,** with a message, and undoes the snoozes that did arm.
+- **Answers wait natively** (`pending_action_<id>`) until the database has them:
+  `readPendingActions`, write, then `ackPendingAction`. Never delete on read: a sync that dies in
+  between would lose a Taken. A replay never overwrites a newer answer from Today
+  (`setDoseStatus` with `at`).
+  - `ackPendingAction` first finishes the cancel of a Taken or Skip. If that fails, the record stays
+    for the next sync. It also clears older copies, or the next sync would replay an old answer.
+  - One failed acknowledgement must not hold up the answers after it. They are stored first, or their
+    doses would be armed again as pending, and only then is the error passed on.
+- **Every place that answers a dose ends in `AlarmScheduler.cancel`.** It stops the alarm, the
+  ring, the backup notification, and takes the dose off an open alarm screen. Without the last
+  one, Snooze on a forgotten screen rang doses again that were already taken. It returns false when
+  something couldn't be saved, so that Today can warn and the next sync tries again.
+- **Taken on the alarm screen also clears that dose's own missed-dose notification**
+  (`clearIfOnlyFor`). Left up, its Skip button would overwrite the answer.
+- **The failed-save note on the missed-dose notification** (`showSaveFailed`) keeps the old swipe
+  limit, so a swipe never discards a dose that wasn't listed. If a newer notification covers several
+  doses, it gets no buttons.
+- **`dosekeeper_answered_doses`** remembers answers for 2 days, for an alarm screen that Android
+  rebuilds from its first intent after killing it. An older rebuilt screen closes itself. The
+  mark is cleared each time the dose fires or rings, so it can't hide a ringing dose. Only its
+  presence counts, not its time: the clock can be set back between the ring and the answer.
+- **In Dart, use `DoseScheduler.silence`,** not `AlarmBridge.cancelDose` alone: it also tells the
+  widget. Turn the alarm off before anything else, because the app can be gone a moment later.
+- **Undo** puts a dose back to pending only if nothing newer answered it (`revertDoseToPending`).
+  The sync then arms it again.
+- **Deleting a medicine** writes the delete first and cancels after that. The other way round, a
+  failed write would have silenced a snooze for a medicine that is still there.
+
+## Snooze
+
+- Snooze is native. Dart never re-arms one: the dose just stays pending.
+- `ringStart` / `triggerAt` stays the dose's own time. `snoozedUntil` is the end of the snooze,
+  and `armedAt` is when the alarm is set to go off.
+- The 2 hours count from the dose, or from the end of the snooze if that is later. Five snoozes
+  of 30 minutes used to drop the dose in the middle of a ring.
+- A `SNOOZE` record hides the old ring only until `pending_action_snooze_until_<id>`. A record
+  without that time never hides anything.
+- A newer snooze replaces the older ring in the store, never the other way round.
+- The end of a snooze travels along everywhere: alarm, service, screen, backup notification, store.
+- Known and left alone: a snooze still rings after its time was removed from the medicine. Today still
+  lists that dose, so it is still owed.
+- The length (5, 10, 15 or 30 minutes) and "gradually louder" are in native preferences, because
+  Dart may not be running when the alarm rings.
+
+## Missed doses
+
+- After 2 hours a pending dose counts as missed. That number is in two places that must match:
+  `Dose.missedAfter` in Dart and `AlarmScheduler.LATE_RING_WINDOW_MS` in Kotlin.
+- "Missed" is worked out when needed. It is never stored in the database.
+- The missed-dose notification (id 4243, no sound) is worked out at the end of every sync, but not
+  after a failed step: it could then list a dose that was just answered.
+  - A swipe discards only the doses that were already missed when it was shown (`shownAt`). They
+    stay missed in the history. A dose missed later brings it back.
+  - Taken/Skip buttons only when it is about exactly one dose. One tap for several is too easy to
+    get wrong.
+  - It leaves out deleted, paused and as-needed medicines, and what was already missed at a resume.
+  - Known gap: nothing runs at the exact moment the 2 hours are over. It appears at the next sync
+    (an alarm, the daily safety net, or opening the app).
+  - A dose added later for a time that was already overdue when the user swiped doesn't notify.
+    Today still lists it. That is on purpose.
+
+## Warnings on Today
+
+Each one stands for a way that alarms fail without a sound. Don't remove one because it looks
+noisy: notifications off, full-screen alarms off, the "Medication alarms" channel off or below
+HIGH, the app not started after a restart, alarms refused or not cancelled, exact alarms off,
+battery optimisation on, battery at 20% or less and unplugged, backups off or failed.
+
+- `POST_NOTIFICATIONS` must be asked for at runtime (Android 13+). Without it the sound plays but
+  the alarm screen never appears. The app-wide notification switch is checked on every Android
+  version, also before 13.
+- An unknown battery level counts as fine. A warning that is wrong teaches people to ignore the
+  right ones.

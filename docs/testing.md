@@ -1,0 +1,124 @@
+# Testing on emulators and the phone
+
+`flutter test` and the Kotlin tests can't show what a phone maker's battery manager does. The real
+bugs in this app were found by reading a phone's database and its list of armed alarms.
+
+## Rules
+
+- **Never uninstall, clear or `flutter run` / `flutter install` on the phone.** See `AGENTS.md`.
+- Anything that wipes, uninstalls or fakes goes on an emulator. Run `adb devices -l` first and put
+  `-s <serial>` on **every** command. The serial depends on the order they were started in.
+- Undo every fake in the same block of commands, and check that the undo ran.
+
+## Look at what really happened
+
+Works on debug builds. The output is health data: never put it in the repo, a PR or an issue.
+
+```bash
+# Which alarms are armed? Compare with what should be armed.
+adb -s <serial> shell dumpsys alarm | grep dev.susiee.dosekeeper
+
+# Every dose: when it was due, its status, when it was answered, when it rang.
+adb -s <serial> exec-out run-as dev.susiee.dosekeeper cat databases/dosekeeper.db > /tmp/dk.db
+sqlite3 -header /tmp/dk.db "SELECT id, medication_id, status,
+  datetime(scheduled_at/1000,'unixepoch','localtime') AS due,
+  datetime(actioned_at/1000,'unixepoch','localtime') AS answered,
+  datetime(fired_at/1000,'unixepoch','localtime') AS rang
+  FROM doses ORDER BY scheduled_at;"
+rm /tmp/dk.db
+```
+
+Don't ask the user "did it ring?". Look at `fired_at`.
+
+An alarm on ColorOS can arrive minutes late: its own alarm helper once held back a test alarm. Check the
+database before you call a late ring a bug in the app.
+
+## Emulators
+
+- `dosekeeper-test`: Android 16 with Play Store. `dosekeeper-a12`: Android 12, for the backup
+  notification. Both hold only made-up data.
+- Android 12 has no `POST_NOTIFICATIONS` permission, so there is nothing to grant there.
+
+### Time and time zone
+
+```bash
+adb -s <serial> shell settings put global auto_time 0
+adb -s <serial> shell settings put global auto_time_zone 0
+adb -s <serial> shell cmd alarm set-time <ms>
+adb -s <serial> shell cmd alarm set-timezone <zone>
+# undo: the old zone back, then
+adb -s <serial> shell settings put global auto_time 1
+adb -s <serial> shell settings put global auto_time_zone 1
+```
+
+### Low battery
+
+Raising the threshold in the code doesn't work: a phone on a USB cable counts as plugged in.
+
+```bash
+adb -s <serial> shell dumpsys battery unplug
+adb -s <serial> shell dumpsys battery set level 15   # the card appears after a refresh
+adb -s <serial> shell dumpsys battery set ac 1       # plugged in: the card goes
+adb -s <serial> shell dumpsys battery reset          # always, or the fake stays until a restart
+```
+
+### Restart with a locked phone
+
+1. Set a PIN, add a dose a few minutes ahead, `adb reboot`, and don't unlock.
+2. `dumpsys user` says `RUNNING_LOCKED`, the log shows `LOCKED_BOOT_COMPLETED` and the skipped sync,
+   and `dumpsys alarm` lists the same dose alarms as before. The dose rings on time.
+3. Before the unlock, `run-as` can't reach normal storage. This works:
+   `run-as dev.susiee.dosekeeper cat /data/user_de/0/dev.susiee.dosekeeper/shared_prefs/<file>.xml`.
+   `/sdcard` doesn't exist yet, so write `uiautomator dump` to `/data/local/tmp`.
+4. Unlock without a screen: `input keyevent KEYCODE_WAKEUP`, swipe up, `input text <PIN>`, Enter.
+   Remove the PIN with `locksettings clear --old <PIN>`.
+
+### The Android 12 backup notification
+
+1. `flutter build apk --debug`, then `adb -s <serial> install -r …/app-debug.apk`.
+2. Open the switch and turn it off (this kills the app): `adb -s <serial> shell am start -a
+   android.settings.REQUEST_SCHEDULE_EXACT_ALARM -d package:dev.susiee.dosekeeper`.
+3. Add two medicines at the same minute, a few minutes ahead, and press Home. With the app open,
+   Android lets the service start and the backup never shows.
+4. It can ring late: the alarm is inexact (`window=` in `dumpsys alarm`). About 3 minutes late for a
+   dose 4 minutes ahead in one run.
+5. The log says `can't start the ringing service from the background`. The notification is in
+   `adb -s <serial> shell dumpsys notification --noredact | grep android.title`.
+
+### Google backup
+
+`adb -s <serial> shell bmgr backupnow dev.susiee.dosekeeper`, **with the switch on**. With it off, the
+answer was always "Transport rejected package" (-1002). We read that as "the backup is empty", not
+as a bug. Android doesn't document it, so that is a guess. An agent once blamed the code after
+testing only with the switch off.
+
+## Unit tests
+
+- Kotlin tests use Robolectric. It writes `apply()` at once, so a normal test can't show that
+  `apply()` was too late. See `anArmedAlarmIsOnDiskBeforeScheduleReturns` for how to do it.
+- `dst_test.dart` runs in two time zones in CI. In Nuuk the skipped hour starts at 23:00.
+- `sqlite3` stays on 2.x in `pubspec.yaml`: 3.x adds a download to the Android build.
+
+## What has been seen on the real phone
+
+Yes: a test alarm over the lock screen, two whole nights on time, Taken stops the sound, orphans
+cancelled, a restore, swiping away the missed-dose notification, the low-battery card appearing.
+
+**Not yet.** Say so if someone asks whether it works:
+
+- Alarms after a restart: app closed, then with the phone still locked. ColorOS may not send
+  `LOCKED_BOOT_COMPLETED` to an app that may not auto-launch. Open the app once after installing,
+  `adb reboot`, unlock, don't open the app, and compare `dumpsys alarm`.
+- Sync with the app closed, and whether swiping the app away on ColorOS deletes the alarms like a
+  force-stop does.
+- Two doses at one minute: answer one on Today, and the open alarm screen drops it. Answer the
+  other, and the screen closes and nothing rings 10 minutes later. (Not on an emulator either.)
+- Taken/Skip on the missed-dose notification, and a dose missed after a swipe bringing it back.
+- Undo, pause, History and its export, the widget, and Back closing neither the app nor the alarm
+  screen (the last two were seen on Android 12 and 16 emulators).
+- "Gradually louder", also with Taken, Snooze or a second dose while it gets louder.
+- The low-battery card going away on a charger, and where its button lands on ColorOS.
+- The backup file in the chosen folder, and the "Backups are off" card.
+- A Google backup with the switch on (seen on an emulator only), and any Google restore.
+- The Android 12 backup notification on a real Android 12 phone.
+- An alarm that Android refuses. That is hard to force.
