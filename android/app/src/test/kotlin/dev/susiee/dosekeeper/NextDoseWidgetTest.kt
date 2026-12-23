@@ -8,6 +8,8 @@ import android.content.ComponentName
 import android.content.ContextWrapper
 import android.content.Intent
 import android.content.SharedPreferences
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.os.UserManager
 import android.view.View
 import android.widget.Button
@@ -26,7 +28,9 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowAlarmManager
+import org.xmlpull.v1.XmlPullParser
 import java.util.Calendar
 import java.util.GregorianCalendar
 import java.util.SimpleTimeZone
@@ -237,6 +241,24 @@ class NextDoseWidgetTest {
         assertEquals(notUpToDate, shownAt(at(25, 7) + 1))
     }
 
+    @Test fun theDayTheClockGoesBackHas25Hours() {
+        fun oct25(hour: Int, minute: Int = 0) = GregorianCalendar(2026, Calendar.OCTOBER, 25, hour, minute).timeInMillis
+        sync(oct25(9), dose(1, oct25(23, 30)))
+        assertEquals(listOf("Next dose, Sun 25 Oct", "23:30", "Alphazine"), shownAt(oct25(9)))
+    }
+
+    /** Android 12 with "Alarms & reminders" off: this redraw and a snooze's own alarm can both be late. */
+    @Test fun worksWithoutExactAlarms() {
+        ShadowAlarmManager.setCanScheduleExactAlarms(false)
+        sync(at(23, 8, 6), dose(1, at(23, 8)), dose(2, at(23, 8, 5), "Betamol"))
+        AlarmScheduler.schedule(context, 1, at(23, 8, 11), "", "", ringStart = at(23, 8), snoozedUntil = at(23, 8, 11))
+        AlarmScheduler.schedule(context, 2, at(23, 8, 16), "", "", ringStart = at(23, 8, 5), snoozedUntil = at(23, 8, 16))
+        assertEquals("Snoozed until 08:11", shownAt(at(23, 8, 7))[1])
+        assertEquals(at(23, 8, 11) + 5_000, redraws.single().triggerAtTime)
+        assertTrue(redraws.single().windowLengthMs != 0L) // Android refuses an exact one
+        assertEquals(listOf("Due now", "08:00 Alphazine"), shownAt(at(23, 8, 12)).drop(1))
+    }
+
     @Test fun aNewTimeZoneNeedsANewSync() {
         val now = makeItNoon()
         sync(now, dose(1, now + 60 * 60 * 1000L))
@@ -268,7 +290,7 @@ class NextDoseWidgetTest {
         assertEquals(notUpToDate, shown())
 
         sync(now)
-        context.getSharedPreferences("dosekeeper_widget", 0).edit().putString("doses", "[{").commit()
+        context.getSharedPreferences("dosekeeper_widget", 0).edit().putString("list", "{").commit()
         assertEquals(notUpToDate, shownAt(now))
     }
 
@@ -281,14 +303,12 @@ class NextDoseWidgetTest {
                 if (name != "dosekeeper_widget") super.getSharedPreferences(name, mode)
                 else object : SharedPreferences by real {
                     override fun edit() = object : SharedPreferences.Editor by real.edit() {
-                        override fun clear() = this
-                        override fun putLong(key: String?, value: Long) = this
                         override fun putString(key: String?, value: String?) = this
                         override fun commit() = false
                     }
                 }
         }
-        NextDoseWidget.update(diskFull, now, listOf(dose(1, now)))
+        NextDoseWidget.update(diskFull, mapOf("asOf" to now, "doses" to listOf(dose(1, now))))
         assertEquals(notUpToDate, shownAt(now))
     }
 
@@ -334,5 +354,34 @@ class NextDoseWidgetTest {
         assertEquals(Intent.FLAG_ACTIVITY_CLEAR_TOP, opened.flags and Intent.FLAG_ACTIVITY_CLEAR_TOP)
         assertEquals(Intent.ACTION_MAIN, opened.action)
         assertEquals(setOf(Intent.CATEGORY_LAUNCHER), opened.categories)
+    }
+
+    @Test fun staysOffTheLockScreenBecauseItNamesMedicines() {
+        val xml = context.resources.getXml(R.xml.next_dose_widget)
+        while (xml.next() != XmlPullParser.START_TAG) Unit
+        val category = xml.getAttributeIntValue("http://schemas.android.com/apk/res/android", "widgetCategory", 0)
+        assertEquals(1 or 8, category) // home_screen|not_keyguard
+    }
+
+    /** Its usual three cells by one, with the phone sideways: 412x51 dp on a Pixel 4. */
+    @Test @Config(qualifiers = "night-xxhdpi") @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun canBeReadInOneLowRowAndInTheDark() {
+        sync(at(23, 7), dose(1, at(23, 8), dosage = "1 pill"))
+        shownAt(at(23, 7))
+        val root = widgets.getViewFor(widgetId).findViewById<View>(R.id.widget_root)
+        val (width, height) = listOf(412, 51).map { (it * context.resources.displayMetrics.density).toInt() }
+        repeat(3) { // the text size follows the layout
+            root.measure(
+                View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY),
+            )
+            root.layout(0, 0, width, height)
+        }
+        val background = (root.background as GradientDrawable).color!!.defaultColor
+        for (id in listOf(R.id.widget_label, R.id.widget_headline, R.id.widget_detail)) {
+            val text = root.findViewById<TextView>(id)
+            assertTrue("'${text.text}' is cut off", text.layout.getLineBaseline(0) <= text.height)
+            assertTrue("'${text.text}' is too dark", Color.luminance(text.currentTextColor) > Color.luminance(background) + 0.3f)
+        }
     }
 }

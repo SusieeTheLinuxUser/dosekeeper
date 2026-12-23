@@ -880,11 +880,11 @@ the user's phone. `master` is branch-protected — see "Git workflow" below.
 - **Home-screen widget** (`NextDoseWidget.kt`, `DoseScheduler._updateWidget`) -- what is due,
   the next dose, a snooze, or that today is done. No Taken button, on purpose: a slip on the
   home screen must not log a dose.
-  - Every `sync()` ends by handing it the doses from 2 h before today on, also after a failed
-    step. The widget never opens the database and never arms or cancels a dose alarm. The alarm
+  - Every `sync()` ends by handing it the doses from yesterday on, also after a failed step.
+    The widget never opens the database and never arms or cancels a dose alarm. The alarm
     registry can't be its source: that drops a dose when it rings and knows no answered ones.
   - An answer in the app reaches it before the sync that follows, since the app can be gone by
-    then. The alarm goes off first, always: use `DoseScheduler.silence`, not `cancelDose` alone.
+    then. Turn the alarm off first, always: use `DoseScheduler.silence`, not `cancelDose` alone.
   - Answers from the alarm screen and the missed-dose notification wait for the next sync, so
     it reads those from where they wait (`pending_action_*`, the snooze deadline in the
     registry), and both places redraw it. New native answer? Call `NextDoseWidget.refresh`.

@@ -158,11 +158,7 @@ object AlarmChannel {
 
             /** What the home-screen widget shows from now on. */
             "updateWidget" -> {
-                NextDoseWidget.update(
-                    context,
-                    asOf = (call.argument<Number>("asOf")!!).toLong(),
-                    doses = call.argument<List<*>>("doses"),
-                )
+                NextDoseWidget.update(context, call.arguments()!!)
                 result.success(true)
             }
 

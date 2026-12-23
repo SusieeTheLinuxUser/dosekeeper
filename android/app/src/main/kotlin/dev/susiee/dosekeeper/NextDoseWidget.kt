@@ -9,7 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.util.Log
 import android.widget.RemoteViews
-import org.json.JSONArray
+import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -45,9 +45,7 @@ class NextDoseWidget : AppWidgetProvider() {
     companion object {
         private const val TAG = "DoseKeeper/Widget"
         private const val PREFS = "dosekeeper_widget"
-        private const val KEY_AS_OF = "as_of"
-        private const val KEY_ZONE = "zone"
-        private const val KEY_DOSES = "doses"
+        private const val KEY_LIST = "list"
 
         /** The daily safety net syncs at least every 42 h or so. No sync for longer: something's wrong. */
         private const val MAX_AGE_MS = 48 * 60 * 60 * 1000L
@@ -60,16 +58,11 @@ class NextDoseWidget : AppWidgetProvider() {
 
         private val NOT_UP_TO_DATE = Shown("DoseKeeper", "Not up to date", "Tap to open the app", 0L)
 
-        /** The doses from the database, as of [asOf]. Null when they couldn't be read. */
-        fun update(context: Context, asOf: Long, doses: List<*>?) {
-            val edit = prefs(context).edit().clear()
-            if (doses != null) {
-                edit.putLong(KEY_AS_OF, asOf)
-                    .putString(KEY_ZONE, TimeZone.getDefault().id)
-                    .putString(KEY_DOSES, JSONArray(doses).toString())
-            }
+        /** [list]: the "doses" from the database, null when they couldn't be read, and "asOf" when. */
+        fun update(context: Context, list: Map<String, Any?>) {
+            val json = JSONObject(list).put("zone", TimeZone.getDefault().id).toString()
             // Couldn't save (disk full): drop the file, or the old doses are back when the app restarts.
-            if (!edit.commit()) context.deleteSharedPreferences(PREFS)
+            if (!prefs(context).edit().putString(KEY_LIST, json).commit()) context.deleteSharedPreferences(PREFS)
             refresh(context)
         }
 
@@ -100,10 +93,10 @@ class NextDoseWidget : AppWidgetProvider() {
 
         /** Null when the doses are missing or can't be trusted: too old, or from another time zone. */
         private fun describe(context: Context, now: Long): Shown? {
-            val prefs = prefs(context)
-            val doses = JSONArray(prefs.getString(KEY_DOSES, null) ?: return null)
-            val asOf = prefs.getLong(KEY_AS_OF, 0L)
-            if (prefs.getString(KEY_ZONE, null) != TimeZone.getDefault().id) return null
+            val list = JSONObject(prefs(context).getString(KEY_LIST, null) ?: return null)
+            if (list.isNull("doses") || list.getString("zone") != TimeZone.getDefault().id) return null
+            val doses = list.getJSONArray("doses")
+            val asOf = list.getLong("asOf")
             // The clock was set back to before the day of this list: it has no doses for that day.
             if (now < midnight(asOf) || now > asOf + MAX_AGE_MS) return null
 
