@@ -8,12 +8,11 @@ import 'backup_format.dart';
 /// Automatic daily backups to a folder the user picked.
 ///
 /// Runs whenever the Today screen refreshes -- app open, resume, and after every
-/// change -- rather than on a background timer. That is enough to never miss data:
-/// the database only ever changes while the app's Dart side is running (alarm-screen
-/// taps wait natively until the next open, and are drained into the database before
-/// this runs), so a backup taken at each of those moments is always current. Each run
-/// rewrites that day's file, so there is one file per day and earlier days' files are
-/// untouched snapshots.
+/// change -- rather than on a background timer. Alarm-screen taps are drained into the
+/// database before this runs, so the file is current at each of those moments. A sync
+/// with the app closed changes the database too (a Taken, say) but writes no backup:
+/// that reaches the file when the app is next opened. Each run rewrites that day's
+/// file, so there is one file per day and earlier days' files are untouched snapshots.
 class BackupService {
   BackupService._();
   static final BackupService instance = BackupService._();
