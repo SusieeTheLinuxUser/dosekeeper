@@ -21,7 +21,11 @@ feature. Do not trade it away for elegance or convenience.
 
 2026-12-23 (`feat/home-widget`): **home-screen widget with the next dose** -- see
 "Home-screen widget" under "Implemented". Alarm timing, the dose log and the backup format are
-unchanged. Seen working on Android 12 and 16 emulators, not on a phone yet.
+unchanged. **Back at the first page leaves the app in the background** (`popSystemNavigator` in
+`MainActivity`). It used to close the app, which cut the sync short: a medication resumed just
+before had no alarm that evening. **On Android 16 a back swipe closed the ringing alarm screen**
+while the sound went on. `enableOnBackInvokedCallback="false"` in the manifest fixes that, and
+Back in the app needs it too. All seen on Android 12 and 16 emulators, not on a phone yet.
 
 2026-12-22 (`feat/pause-medication`): **a medication can be paused and resumed** -- see
 "Pause a medication" under "Implemented". DB v5, backup format 3, no native change. Also:
@@ -879,22 +883,27 @@ the user's phone. `master` is branch-protected — see "Git workflow" below.
   - Every `sync()` ends by handing it the doses from 2 h before today on, also after a failed
     step. The widget never opens the database and never arms or cancels a dose alarm. The alarm
     registry can't be its source: that drops a dose when it rings and knows no answered ones.
+  - An answer in the app reaches it before the sync that follows, since the app can be gone by
+    then. The alarm goes off first, always: use `DoseScheduler.silence`, not `cancelDose` alone.
   - Answers from the alarm screen and the missed-dose notification wait for the next sync, so
     it reads those from where they wait (`pending_action_*`, the snooze deadline in the
     registry), and both places redraw it. New native answer? Call `NextDoseWidget.refresh`.
   - It says "Not up to date" rather than guess: no list, or one that is unreadable, from another
-    time zone, over 48 h old, or from after the day the clock is set to.
-  - Its own redraw alarm is no wakeup and comes 5 s late: Android hands the app one broadcast at
-    a time, so at the same moment it could hold up a dose alarm.
-  - It always shows the date. After a force-stop Android may never let it draw again, and an old
-    "All done today" must not pass for today's.
-  - Medicine names: home screen only, never the lock screen (`not_keyguard`). The list is in
-    ordinary storage, so not readable before the first unlock. The opt-in Google backup takes it
-    along, like the database.
+    time zone, over 48 h old, or made on a later day than the clock now says.
+  - Its own redraw alarm doesn't wake the phone and comes 5 s late: Android hands the app one
+    broadcast at a time, so at the same moment it could hold up a dose alarm. One held back while
+    the phone slept can still come right before a ring. That costs about 50 ms (Android 12
+    emulator).
+  - Whatever it says about doses comes with the date. After a force-stop nothing redraws it until
+    the app is opened, and an old "All done today" must not pass for today's.
+  - Medicine names: home screen only. `not_keyguard` keeps it off the lock screen from Android 16
+    on; an Android 15 tablet has no such switch. The list is in ordinary storage, so not readable
+    before the first unlock. The opt-in Google backup takes it along, like the database.
   - A tap goes back to the open app and to the Today tab. A page or dialog on top stays: it can
     hold unsaved edits or a running restore. CLEAR_TOP is for an open file picker: without it a
     second copy of the app came up on top.
-  - An emulator keeps the old tap intent's flags after `adb install -r`, until it restarts.
+  - Changed the flags in `openToday`? A phone keeps the old ones after an update, until it
+    restarts.
 - **Backup & restore** (`BackupStore.kt`, `lib/services/backup_*.dart`,
   `lib/ui/backup_page.dart`, app-bar backup icon) — built after the 2026-09-24 wipe.
   - Where: a folder the **user picks** via the Storage Access Framework (no storage

@@ -51,7 +51,8 @@ See [dontkillmyapp.com](https://dontkillmyapp.com) for per-manufacturer steps.
 - **Pause a medication** without deleting it (Medications tab): no alarms and no missed
   doses until you resume it. Its history stays
 - **Home-screen widget**: the next dose at a glance, what is due now, or that today is
-  done. Tap it to open Today. It only shows: you answer a dose in the app or on its alarm
+  done. Tap it to open Today. It only shows: you answer a dose in the app, on its alarm or
+  on the missed-dose notification
 - Medications and dose history stored locally in SQLite
 
 - Persistent notification for any dose still outstanding past its grace period,

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- See NextDoseWidget. not_keyguard: medicine names stay off the lock screen. It redraws itself,
-     so no updatePeriodMillis. -->
+<!-- See NextDoseWidget. not_keyguard keeps medicine names off the lock screen, from Android 16 on.
+     It redraws itself, so no updatePeriodMillis. -->
 <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
     android:description="@string/widget_description"
     android:initialLayout="@layout/next_dose_widget"
