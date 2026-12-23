@@ -458,7 +458,10 @@ class DoseDatabase {
   ///
   /// One call to Android, for the same reason as in [_open]: an app closed halfway
   /// would leave the transaction open.
-  Future<void> replaceAll(
+  ///
+  /// Returns the new ids of the unanswered doses and when each is due, so the caller
+  /// needs no read that could fail after the replacement.
+  Future<Map<int, DateTime>> replaceAll(
     List<Medication> meds,
     List<Dose> doses,
     List<PrnLog> prnLogs,
@@ -523,14 +526,21 @@ class DoseDatabase {
         PrnLog(medicationId: medId, takenAt: log.takenAt).toRow(),
       );
     }
+    // Read back, not counted: a dose that is twice in the backup is skipped above. And before
+    // COMMIT: if this read fails, nothing has been replaced.
+    batch.query('doses', columns: ['id', 'scheduled_at'], where: "status = 'pending'");
     batch.execute('COMMIT');
-    final restored = batch.apply(noResult: true);
+    final restored = batch.apply();
     // If a statement failed, the batch stopped there, with the transaction still open. Queued
     // right behind it, so that nothing the app saves can get in between and be undone too.
     // After a COMMIT there is nothing to undo, and this fails.
     final undone = db.execute('ROLLBACK').catchError((_) {});
     try {
-      await restored;
+      final [..., unanswered, _] = await restored;
+      return {
+        for (final row in (unanswered as List).cast<Map<String, Object?>>())
+          row['id'] as int: DateTime.fromMillisecondsSinceEpoch(row['scheduled_at'] as int),
+      };
     } finally {
       await undone;
     }

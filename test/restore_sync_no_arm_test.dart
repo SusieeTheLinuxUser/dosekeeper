@@ -17,6 +17,7 @@ import 'package:dosekeeper/ui/backup_page.dart';
 /// scheduleDose. The toast must be "couldn't be fully updated" AND must ALWAYS say
 /// "old alarms may still ring" -- even when uncancelledOrphans == 0, because a
 /// failed queue read counts no refusals while every old alarm may still be set.
+/// Nor may it replace today's backup file, like any other failed sync.
 ///
 /// Own file on purpose: BackupService's serial-run guard is rooted in the zone of
 /// the first widget test that touches it, so a test whose restore completes a full
@@ -33,10 +34,12 @@ void main() {
   testWidgets('a failed post-restore sync never claims re-armed and always warns about old alarms',
       (tester) async {
     var scheduleCalls = 0;
+    var backupsWritten = 0;
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
       const MethodChannel('dev.susiee.dosekeeper/alarms'),
       (call) async => switch (call.method) {
-            'backupStatus' => <String, Object?>{}, // backups off: no write path
+            'backupStatus' => {'folderName': 'Backups'},
+            'writeBackup' => backupsWritten++,
             'googleBackupEnabled' => false,
             'pickBackupFile' => Backup(
                 exportedAt: DateTime(2026, 11, 29, 8),
@@ -78,17 +81,20 @@ void main() {
     await tester.pumpWidget(MaterialApp(home: BackupPage(scheduler: scheduler)));
     await tester.pumpAndSettle();
 
-    await tester.tap(find.text('Restore from a backup file'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.widgetWithText(FilledButton, 'Restore'));
-    for (var i = 0;
-        i < 1200 && find.textContaining("couldn't be fully updated").evaluate().isEmpty;
-        i++) {
-      await tester
-          .runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
-      await tester.pump();
+    Future<void> restoreUntil(bool Function() done) async {
+      await tester.tap(find.text('Restore from a backup file'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, 'Restore'));
+      for (var i = 0; i < 1200 && !done(); i++) {
+        await tester
+            .runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+        await tester.pump();
+      }
+      await tester.pump(const Duration(milliseconds: 100)); // build the snackbar frame
     }
-    await tester.pump(const Duration(milliseconds: 100)); // build the snackbar frame
+
+    await restoreUntil(
+        () => find.textContaining("couldn't be fully updated").evaluate().isNotEmpty);
 
     final toast = tester.widget<Text>(find.textContaining("couldn't be fully updated"));
     expect(toast.data, contains('Restored 1 medication(s)'));
@@ -104,6 +110,12 @@ void main() {
     final meds = await tester.runAsync(() => DoseDatabase.instance.medications());
     expect(meds!.single.name, 'Restored',
         reason: 'the restore itself still landed -- only the alarm update failed');
+    expect(backupsWritten, 0,
+        reason: "answers can be missing after a failed sync: today's file stays as it was");
+
+    scheduler.failSync = false;
+    await restoreUntil(() => backupsWritten > 0);
+    expect(backupsWritten, 1, reason: 'a restore whose sync worked is backed up at once');
     expect(tester.takeException(), isNull);
   });
 }

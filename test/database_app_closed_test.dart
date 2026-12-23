@@ -32,7 +32,7 @@ Future<Object?> _open() async => {
       'old alarms': await DoseDatabase.instance.restoredAlarmCancellations(),
     };
 
-Future<void> _restore() => DoseDatabase.instance.replaceAll(
+Future<void> _restore() async => DoseDatabase.instance.replaceAll(
       const [
         Medication(id: 7, name: 'Deltamine', timesOfDay: [600], daysOfWeek: Medication.everyDay),
         Medication(id: 9, name: 'Epsilol', timesOfDay: [], daysOfWeek: {}, asNeeded: true),
