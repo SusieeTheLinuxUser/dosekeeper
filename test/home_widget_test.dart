@@ -150,11 +150,11 @@ void main() {
     await addMed('Betamol', [9]);
     await scheduler.sync(now: nov(9, 7));
 
-    await scheduler.setPaused(med.id!, true, now: nov(9, 7));
-    await scheduler.sync(now: nov(9, 7));
+    // 08:00 is due and not answered: its row stays, as history.
+    await scheduler.setPaused(med.id!, true, now: nov(9, 9));
+    await scheduler.sync(now: nov(9, 9));
     expect(shown(through: 9), ['9 9:00 Betamol']);
 
-    // 08:00 came and went in the pause: it was never due.
     await scheduler.setPaused(med.id!, false, now: nov(9, 12));
     await scheduler.sync(now: nov(9, 12));
     expect(shown(through: 9), ['9 9:00 Betamol', '9 20:00 Alphazine']);
@@ -169,8 +169,9 @@ void main() {
         .then((doses) => doses.firstWhere((d) => d.medicationId == med.id).id!));
 
     await db.deleteMedication(med.id!);
+    // Its 08:00 was missed by now: that row stays too.
     await db.upsertMedication(other.copyWith(asNeeded: true, timesOfDay: [], daysOfWeek: {}));
-    await scheduler.sync(now: nov(9, 9));
+    await scheduler.sync(now: nov(9, 12));
     expect(shown(), isEmpty);
   });
 

@@ -26,6 +26,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowAlarmManager
 import java.util.Calendar
 import java.util.GregorianCalendar
 import java.util.SimpleTimeZone
@@ -43,6 +44,7 @@ class NextDoseWidgetTest {
         TimeZone.setDefault(TimeZone.getTimeZone("Europe/Warsaw"))
         context = RuntimeEnvironment.getApplication()
         DeviceStorage.migrated.clear()
+        ShadowAlarmManager.setCanScheduleExactAlarms(true) // as on a phone; Robolectric says no
         widgetId = placeWidget()
     }
 
