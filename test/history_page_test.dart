@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:intl/intl.dart';
 
@@ -397,6 +399,8 @@ void main() {
     await tester.tap(find.byTooltip('Change this entry'));
     await tester.pumpAndSettle();
     expect(find.text('Change to taken'), findsNothing);
+    expect(tester.widget<TextButton>(find.widgetWithText(TextButton, 'Export')).onPressed, isNull,
+        reason: 'the list may not show the change yet');
 
     slow.done.complete();
     await waitFor(tester, find.text('Retry'));
@@ -410,6 +414,7 @@ void main() {
       await (await prnDb.database).execute('ALTER TABLE doses RENAME TO doses_away');
     });
     await pumpHistory(tester, find.textContaining("Couldn't load your history."));
+    expect(find.text('Export'), findsNothing);
     await tester.runAsync(() async =>
         (await prnDb.database).execute('ALTER TABLE doses_away RENAME TO doses'));
     await tester.tap(find.text('Retry'));
@@ -424,5 +429,122 @@ void main() {
     });
     await pumpHistory(tester, find.text('Alpha'));
     expect(find.textContaining('As-needed doses are left out below.'), findsOneWidget);
+
+    // The file lacks them as well: said again before saving it.
+    await tester.tap(find.text('Export'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Some doses may be missing'), findsOneWidget);
+  });
+
+  group('export', () {
+    final files = <Map<Object?, Object?>>[];
+    setUp(() {
+      files.clear();
+      onSaveCsv = (file) async {
+        files.add(file);
+        return true;
+      };
+    });
+
+    String text() => utf8.decode(files.single['bytes'] as Uint8List);
+
+    Future<void> tap(WidgetTester tester, String label) async {
+      await tester.tap(find.text(label));
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('one line for every dose listed, with the same words', (tester) async {
+      await tester.runAsync(() async {
+        final med = await addMed('Żółć; "forte"', dosage: '1/2');
+        final gone = await addMed('+D3');
+        await addDose(med, daysAgo(4, 9), DoseStatus.taken, daysAgo(4, 9, 7));
+        await addDose(med, daysAgo(3, 9), DoseStatus.skipped, daysAgo(2, 18, 20));
+        await addDose(med, daysAgo(2, 9)); // never answered
+        await addDose(med, now.subtract(const Duration(minutes: 30))); // still due: not listed
+        await addDose(gone, daysAgo(4, 8), DoseStatus.taken);
+        await prnDb.deleteMedication(gone);
+        await prnDb.insertPrnLog(await addPrnMed(), daysAgo(2, 15, 30));
+      });
+      await pumpHistory(tester, find.text('Export'));
+      await tap(tester, 'Export');
+      expect(find.textContaining('(all medications)'), findsOneWidget);
+      await tap(tester, 'Save as…');
+
+      String day(int ago) => DateFormat('yyyy-MM-dd').format(daysAgo(ago, 9));
+      expect(files.single['name'], 'dosekeeper-history-${day(0)}.csv');
+      expect(text().split('\r\n'), [
+        'Date;Time;Medication;Current dosage;Type;Status;Marked at',
+        '${day(2)};15:30;Pain relief;200mg;As needed;Taken;',
+        '${day(2)};09:00;"Żółć; ""forte""";\'1/2;Scheduled;Missed;',
+        '${day(3)};09:00;"Żółć; ""forte""";\'1/2;Scheduled;Skipped;${day(2)} 18:20',
+        '${day(4)};09:00;"Żółć; ""forte""";\'1/2;Scheduled;Taken;${day(4)} 09:07',
+        "${day(4)};08:00;'+D3 (deleted);;Scheduled;Taken;${day(4)} 08:00",
+        '',
+      ]);
+      expect(find.text('File saved.'), findsOneWidget);
+    });
+
+    testWidgets('a filtered list exports only that medication, and says so', (tester) async {
+      late final int beta;
+      await tester.runAsync(() async {
+        await addDose(await addMed('Alpha'), daysAgo(2, 9), DoseStatus.taken);
+        await addDose(beta = await addMed('Beta', dosage: '5 mg'), daysAgo(1, 9));
+      });
+      await pumpHistory(tester, find.text('Alpha'));
+      await tap(tester, 'All medications');
+      await tester.tap(find.textContaining('Beta').last);
+      await tester.pumpAndSettle();
+      await tap(tester, 'Export');
+      expect(find.textContaining('(only Beta  ·  5 mg)'), findsOneWidget);
+
+      // An alarm rings and is answered while the question is open.
+      await tester.runAsync(() async {
+        await addDose(beta, daysAgo(1, 10), DoseStatus.skipped);
+        await tester.state<HistoryPageState>(find.byType(HistoryPage)).refresh();
+      });
+      await tap(tester, 'Save as…');
+
+      expect(text(), allOf(contains('Missed'), contains('Skipped'), isNot(contains('Alpha'))));
+    });
+
+    testWidgets('says what the file is first, and Cancel saves nothing', (tester) async {
+      await tester.runAsync(() async => addDose(await addMed('Alpha'), daysAgo(1, 9)));
+      await pumpHistory(tester, find.text('Export'));
+      await tap(tester, 'Export');
+      expect(find.textContaining('can read your medication names'), findsOneWidget);
+      expect(find.textContaining('not a backup'), findsOneWidget);
+      await tap(tester, 'Cancel');
+
+      expect(files, isEmpty);
+      expect(find.byType(SnackBar), findsNothing);
+    });
+
+    testWidgets("backing out of Android's save dialog is not an error", (tester) async {
+      onSaveCsv = (_) async => null;
+      await tester.runAsync(() async => addDose(await addMed('Alpha'), daysAgo(1, 9)));
+      await pumpHistory(tester, find.text('Export'));
+      await tap(tester, 'Export');
+      await tap(tester, 'Save as…');
+      expect(find.byType(SnackBar), findsNothing);
+    });
+
+    testWidgets('a file that could not be written is never called saved', (tester) async {
+      onSaveCsv = (_) async =>
+          throw PlatformException(code: 'backup_io', message: 'No space left on device');
+      await tester.runAsync(() async => addDose(await addMed('Alpha'), daysAgo(1, 9)));
+      await pumpHistory(tester, find.text('Export'));
+      await tap(tester, 'Export');
+      await tap(tester, 'Save as…');
+      expect(
+        find.textContaining(RegExp("Couldn't save the file.*No space left on device")),
+        findsOneWidget,
+      );
+      expect(find.text('File saved.'), findsNothing);
+    });
+
+    testWidgets('an empty history has nothing to export', (tester) async {
+      await pumpHistory(tester, find.text('No past doses yet'));
+      expect(find.text('Export'), findsNothing);
+    });
   });
 }

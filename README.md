@@ -49,7 +49,10 @@ See [dontkillmyapp.com](https://dontkillmyapp.com) for per-manufacturer steps.
   A logged dose can be undone from the snackbar for a few seconds, or deleted later on
   the History tab
 - **Dose history**: past doses by day (taken, skipped, missed, as-needed), for all
-  medications or just one. A wrong entry can be changed there
+  medications or just one. A wrong entry can be changed there. **Export** saves the list as
+  a CSV file for LibreOffice, Excel or Google Sheets, or to show a doctor. It is for reading
+  only: to keep your data safe, turn on backups. (All in one column in Excel? Open it with
+  Data → From Text/CSV)
 - **Pause a medication** without deleting it (Medications tab): no alarms and no missed
   doses until you resume it. Its history stays
 - **Home-screen widget**: the next dose at a glance, what is due now, or that today is

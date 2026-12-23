@@ -880,6 +880,12 @@ the user's phone. `master` is branch-protected — see "Git workflow" below.
     change (or its Retry) could undo the second.
   - If an alarm-screen answer could not be stored, a line above the list says so: the dose
     would otherwise just read as missed.
+  - **Export** (`_export`) saves every dose listed, filter included, as a CSV file through
+    Android's own save dialog. It is here and not on the backup page so that nobody takes it for
+    a backup. Never make it restorable. Not seen on a phone yet.
+    - It starts with a byte order mark: without one Excel garbles ż. No `sep=` line: it makes
+      Excel ignore that mark.
+    - Everything the user typed goes through `csvText`: a name like +D3 would run as a formula.
 - **Pause a medication** (Medications tab, `DoseScheduler.setPaused`; DB v5, backup format 3)
   -- `medications.active` = 0, plus the new `active_changed_at`: when it was last paused or
   resumed.
@@ -969,7 +975,7 @@ Quality of life:
 
 Data ownership — fits "no account, no server":
 - ~~Local export/import~~ — built as backup & restore (see "Implemented"). Possible
-  follow-ups: a CSV export for reading in a spreadsheet, and a background trigger so a
+  follow-up: a background trigger so a
   backup also runs on days the app is never opened (today it runs on every app open /
   change, which covers every database change -- see `BackupService` for why).
 

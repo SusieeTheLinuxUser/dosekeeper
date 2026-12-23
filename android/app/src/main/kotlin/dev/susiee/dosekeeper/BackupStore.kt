@@ -2,11 +2,18 @@ package dev.susiee.dosekeeper
 
 import android.content.Context
 import android.content.Intent
+import android.icu.text.DecimalFormatSymbols
+import android.icu.util.ULocale
 import android.net.Uri
+import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
+import android.system.ErrnoException
+import android.system.Os
+import android.system.OsConstants
 import java.io.File
 import java.io.FileNotFoundException
+import java.util.Locale
 
 /**
  * Reads and writes backup files in a folder the user picked (Storage Access Framework).
@@ -281,6 +288,67 @@ object BackupStore {
             requireNotNull(out) { "Could not open $doc for writing" }
             out.write(bytes)
         }
+    }
+
+    /**
+     * Writes the history export to [doc]: a file the save dialog just made, or an older one the
+     * user chose to replace. When this returns, all of [bytes] is on the disk, or with the app it
+     * goes to. If that fails, this throws and removes the cut-off file, as far as that app lets it.
+     */
+    fun saveCsv(context: Context, doc: Uri, bytes: ByteArray) {
+        val resolver = context.contentResolver
+        var writing = false
+        try {
+            val file = requireNotNull(resolver.openFileDescriptor(doc, "w")) { "Could not open the file" }
+            ParcelFileDescriptor.AutoCloseOutputStream(file).use { out ->
+                // Since Android 10 "w" keeps the end of a longer old file, and Google Drive
+                // refuses "wt". The size is -1 for a stream to another app: nothing to cut there.
+                if (file.statSize > 0) out.channel.truncate(0)
+                writing = true
+                out.write(bytes)
+                // The write goes to a cache first, so a full disk may show up only here. Closing
+                // the file would keep quiet about it.
+                try {
+                    Os.fsync(out.fd)
+                } catch (e: ErrnoException) {
+                    if (e.errno != OsConstants.EINVAL) throw e // a stream has no disk to wait for
+                }
+            }
+        } catch (e: Exception) {
+            // Before the first byte an older file is still whole: then only an empty one goes.
+            runCatching {
+                if (writing) DocumentsContract.deleteDocument(resolver, doc) else deleteIfEmpty(context, doc)
+            }
+            throw e
+        }
+    }
+
+    /**
+     * What separates the columns of that file. Excel splits only at the separator of the computer's
+     * region, and the country the [phone] is set to is the best guess there is. Not its language:
+     * the computers around an English phone in Poland are Polish.
+     *
+     * A country that writes 2,5 gets a semicolon, since a decimal comma makes Excel use one. One
+     * that writes 2.5 gets a comma. Windows' own list (.NET has a copy, IcuLocaleData.cs) has a
+     * semicolon for some of these too: Switzerland, Liechtenstein, French Canada, the
+     * Spanish-speaking countries except Mexico, and a few like the Emirates that are left out here
+     * on purpose. Not done in Dart: its intl can't tell which language a country speaks.
+     */
+    fun csvSeparator(phone: Locale): String {
+        val language = ULocale.addLikelySubtags(ULocale("und_${phone.country}")).language
+        // Without the script that call adds: before Android 14, es_Latn_MX gets Spain's 2,5.
+        val local = ULocale(language, phone.country)
+        val decimalPoint = DecimalFormatSymbols.getInstance(local).decimalSeparator == '.'
+        val semicolonAnyway = phone.country in listOf("CH", "LI") ||
+            phone.country == "CA" && phone.language == "fr" ||
+            language == "es" && phone.country != "MX"
+        return if (decimalPoint && !semicolonAnyway) "," else ";"
+    }
+
+    /** Removes [doc] if nothing was ever written to it. */
+    fun deleteIfEmpty(context: Context, doc: Uri) {
+        val size = context.contentResolver.openFileDescriptor(doc, "r")?.use { it.statSize }
+        if (size == 0L) DocumentsContract.deleteDocument(context.contentResolver, doc)
     }
 
     fun delete(context: Context, name: String) {

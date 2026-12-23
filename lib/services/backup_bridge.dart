@@ -48,6 +48,15 @@ class BackupBridge {
   /// Opens the system file picker and returns the chosen file's text, or null if the
   /// user backed out.
   static Future<String?> pickFile() => _channel.invokeMethod<String>('pickBackupFile');
+
+  /// The history export, not a backup: opens Android's save dialog and writes [bytes] to the
+  /// file picked there. False if the user backed out; throws if the file couldn't be written.
+  static Future<bool> saveCsv(String name, Uint8List bytes) async =>
+      await _channel.invokeMethod<bool>('saveCsv', {'name': name, 'bytes': bytes}) ?? false;
+
+  /// What separates the columns in that file: what Excel expects in the phone's country.
+  static Future<String> csvSeparator() async =>
+      await _channel.invokeMethod<String>('csvSeparator') ?? ',';
 }
 
 class BackupFolderStatus {

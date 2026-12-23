@@ -139,7 +139,8 @@ class _InfoPageState extends State<InfoPage> {
               title: Text('Your data'),
               subtitle: Text(
                 'Stored on this phone, plus the backup folder and Google backup '
-                'if you turn them on. DoseKeeper has no account or server.',
+                'if you turn them on, and any history file you export. DoseKeeper has no '
+                'account or server.',
               ),
             ),
             const ListTile(
