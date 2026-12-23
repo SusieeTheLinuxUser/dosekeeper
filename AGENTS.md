@@ -19,6 +19,12 @@ feature. Do not trade it away for elegance or convenience.
 
 ## Current state (2026-11-04)
 
+2026-12-23 (`fix/dose-after-midnight`): **after midnight Today keeps last evening's doses while
+they are due.** At 00:10 a 23:30 dose was nowhere in the app: Today listed the new day only, and
+History leaves out what is still due. Only the alarm screen could answer it, and the one row with
+that name was tonight's. See "Last evening's doses on Today" under "Implemented". Display only: no
+alarm, database or backup change. Widget test only, no device test.
+
 2026-12-23 (`feat/home-widget`): **home-screen widget with the next dose** -- see
 "Home-screen widget" under "Implemented". Alarm timing, the dose log and the backup format are
 unchanged. **Back at the first page leaves the app in the background** (`popSystemNavigator` in
@@ -839,6 +845,20 @@ the user's phone. `master` is branch-protected — see "Git workflow" below.
   format 2 adds `asNeeded`/`minGapMinutes`/`maxPer24h` per medication and a top-level
   `prnLogs` list; format-1 files still decode (new fields default, no logs) — tested in
   `test/backup_prn_test.dart`, and `replaceAll` re-ids PRN logs on restore.
+- **Last evening's doses on Today** (`lastEvening` in `TodayPageState.build`) -- just after
+  midnight, a dose from before it that is still inside its 2 h can be answered on Today.
+  - It stands under "Yesterday, …", above today's date, and its row says "Yesterday 23:30" too.
+    Never put it under today's date: a tap meant for it would mark tonight's dose of the same
+    medicine and turn that alarm off.
+  - It leaves Today when its 2 h are over (the page looks every minute). That is when History
+    starts to list it as missed, so an unanswered dose is on exactly one of the two (a deleted
+    medicine's is on neither for those 2 h, at any time of day). Both count like
+    `Dose.effectiveStatus`: change one alone and a dose is on both, or on neither.
+  - A snooze doesn't make it stay longer. Only the native side knows when a snooze ends, and
+    History and the missed-dose notification count from the dose as well. So the widget can still
+    call a snoozed dose due when Today has let go of it. The alarm screen and History answer it.
+  - Answered after midnight, it stays for the rest of its 2 h: the tap must show its result.
+    Answered before midnight, it is only in History.
 - **Dose history** (`lib/ui/history_page.dart`, the History tab) -- past doses by day,
   newest first, with a filter per medication (deleted ones included, their history is kept).
   - Listed: every answered dose, every missed one and every as-needed log. An unanswered dose
@@ -890,8 +910,9 @@ the user's phone. `master` is branch-protected — see "Git workflow" below.
     or in `RingingDoseStore` once it rings again. Both places redraw it, and the sync hands an
     answer over before it deletes it there. New native answer? Call `NextDoseWidget.refresh`.
   - Due for 2 h, then missed. After a snooze the 2 h count from its end, as in
-    `RingingDoseStore`; Today counts from the dose, so it can say missed earlier. Nothing ends
-    a ring but an answer, so one left alone for 2 h goes on ringing while the widget says missed.
+    `RingingDoseStore`; Today counts from the dose, so it can say missed earlier (or, after
+    midnight, no longer list it). Nothing ends a ring but an answer, so one left alone for 2 h
+    goes on ringing while the widget says missed.
   - It says "Not up to date" rather than guess: no list, or one that is unreadable, from another
     time zone, over 48 h old, or made on a later day than the clock now says.
   - Its own redraw alarm doesn't wake the phone and comes 5 s late: Android hands the app one

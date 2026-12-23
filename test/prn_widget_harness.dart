@@ -97,15 +97,16 @@ Future<void> prnHarnessSetUp() async {
 Future<T> prnRun<T>(WidgetTester tester, Future<T> Function() f) async =>
     await tester.runAsync(f) as T;
 
-/// Pumps the real TodayPage (in a Scaffold, like HomeShell gives it) and waits
-/// for [finder] to appear, alternating real async turns with fake-clock pumps.
+/// Pumps the real TodayPage (in a Scaffold, like HomeShell gives it) or [page], and
+/// waits for [finder] to appear, alternating real async turns with fake-clock pumps.
 Future<void> pumpTodayUntil(
   WidgetTester tester,
   Finder finder, {
   int maxTurns = 400,
+  TodayPage? page,
 }) async {
   await tester.pumpWidget(MaterialApp(
-    home: Scaffold(body: TodayPage(scheduler: DoseScheduler())),
+    home: Scaffold(body: page ?? TodayPage(scheduler: DoseScheduler())),
   ));
   for (var i = 0; i < maxTurns && finder.evaluate().isEmpty; i++) {
     await tester

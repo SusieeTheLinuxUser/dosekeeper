@@ -40,7 +40,9 @@ See [dontkillmyapp.com](https://dontkillmyapp.com) for per-manufacturer steps.
 
 - Add and edit medications with multiple times per day and per-weekday schedules
 - Full-screen ringing alarm with **Taken** / **Snooze** (default 10 min; choose 5, 10, 15, or 30 min on the Info page)
-- Doses marked taken/skipped, with missed doses detected after a grace period
+- Doses marked taken/skipped, with missed doses detected after a grace period of 2 hours.
+  Until then a late-evening dose stays on the Today screen past midnight, marked as
+  yesterday's
 - **As-needed (PRN) medications**: no schedule or alarms — a "Took one" button on the
   Today screen logs each dose at the exact time, with optional safety limits (minimum
   hours between doses, max doses per 24h) that show a warning dialog, never block.
