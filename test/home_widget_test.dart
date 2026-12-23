@@ -8,8 +8,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
-/// The doses each sync hands to the home-screen widget. What the widget makes of them is
-/// tested in NextDoseWidgetTest.kt.
+/// The doses the home-screen widget is handed after a sync or an answer. What it makes of them
+/// is tested in NextDoseWidgetTest.kt.
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -70,7 +70,7 @@ void main() {
     return med.copyWith(id: await db.upsertMedication(med));
   }
 
-  /// The last list sent, as "9 08:00 Alphazine, taken". Only the days up to [through].
+  /// The last list sent, as "9 8:00 Alphazine, done". Only the days up to [through].
   List<String>? shown({int through = 10}) => (sent.last['doses'] as List?)
       ?.cast<Map<Object?, Object?>>()
       .map((d) => (DateTime.fromMillisecondsSinceEpoch(d['at'] as int), d))
@@ -113,10 +113,36 @@ void main() {
     await scheduler.sync(now: nov(9, 9));
     expect(shown(through: 9), ['9 8:00 Alphazine, done', '9 20:00 Alphazine']);
 
-    // A backup or an edited file can hold "missed", which is not an answer.
+    // A hand-edited database can hold "missed", which is not an answer.
     await (await db.database).update('doses', {'status': 'missed'}, where: 'id = $morning');
     await scheduler.sync(now: nov(9, 9));
     expect(shown(through: 9), ['9 8:00 Alphazine', '9 20:00 Alphazine']);
+  });
+
+  test('is told of an answer at once: the app can be gone before the next sync ends', () async {
+    await addMed('Alphazine', [12]);
+    await scheduler.sync();
+    final now = DateTime.now(); // the real clock here, and tomorrow's dose: right at midnight too
+    final id = await doseId(DateTime(now.year, now.month, now.day + 1, 12));
+    bool done() => (sent.last['doses'] as List)
+        .cast<Map<Object?, Object?>>()
+        .singleWhere((d) => d['id'] == id)['done'] as bool;
+    expect(done(), isFalse);
+
+    await scheduler.markTaken(id);
+    refuse = {'cancelDose'}; // the caller still hears that the alarm may ring
+    await expectLater(scheduler.silence(id), throwsA(isA<PlatformException>()));
+    expect(done(), isTrue);
+
+    await scheduler.undoMark(id, DoseStatus.taken);
+    expect(done(), isFalse);
+
+    pendingActions = [
+      {'doseId': id, 'action': 'TAKEN', 'at': now.millisecondsSinceEpoch},
+    ];
+    await scheduler.applyPendingAlarmActions();
+    expect(pendingActions, isEmpty, reason: 'the widget cannot read it there any more');
+    expect(done(), isTrue);
   });
 
   test('has the answers from the alarm screen by the end of that sync', () async {
@@ -143,21 +169,28 @@ void main() {
     await scheduler.sync(now: nov(9, 7));
     expect(await db.dosesBetween(nov(9, 20), nov(9, 21)), isNotEmpty, reason: 'kept to try again');
     expect(shown(through: 9), ['9 8:00 Alphazine forte', '9 21:00 Alphazine forte']);
+
+    // Due before its time was changed, so it stays: Today lists it, and its alarm rang.
+    await db.upsertMedication(med.copyWith(timesOfDay: [10 * 60]));
+    await scheduler.sync(now: nov(9, 9));
+    expect(shown(through: 9), ['9 8:00 Alphazine', '9 10:00 Alphazine']);
   });
 
   test('leaves out a paused medicine until it is resumed', () async {
-    final med = await addMed('Alphazine', [8, 20]);
+    final med = await addMed('Alphazine', [6, 8, 20]);
     await addMed('Betamol', [9]);
-    await scheduler.sync(now: nov(9, 7));
+    await scheduler.sync(now: nov(9, 5));
+    await scheduler.markTaken(await doseId(nov(9, 6)));
 
     // 08:00 is due and not answered: its row stays, as history.
     await scheduler.setPaused(med.id!, true, now: nov(9, 9));
     await scheduler.sync(now: nov(9, 9));
     expect(shown(through: 9), ['9 9:00 Betamol']);
 
+    // Missed in the pause doesn't count, taken before it does.
     await scheduler.setPaused(med.id!, false, now: nov(9, 12));
     await scheduler.sync(now: nov(9, 12));
-    expect(shown(through: 9), ['9 9:00 Betamol', '9 20:00 Alphazine']);
+    expect(shown(through: 9), ['9 6:00 Alphazine, done', '9 9:00 Betamol', '9 20:00 Alphazine']);
   });
 
   test('leaves out what is not on the schedule any more', () async {

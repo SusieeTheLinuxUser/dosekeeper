@@ -337,7 +337,7 @@ class DoseScheduler {
     );
   }
 
-  /// Hands the home-screen widget its doses: it can't open the database itself. Never
+  /// Hands the home-screen widget its doses: it never opens the database itself. Never
   /// throws, a widget must not fail a sync. If the doses can't be read it gets none and says
   /// it isn't up to date, which beats showing old ones.
   Future<void> _updateWidget(DateTime now) async {
@@ -354,10 +354,9 @@ class DoseScheduler {
           // a coming one off the schedule: an orphan, there until its alarm can be cancelled.
           if (meds[d.medicationId] case final med?
               when !med.asNeeded &&
-                  !med.overAtResume(d.scheduledAt, now) &&
                   (answered(d) ||
-                      !d.scheduledAt.isAfter(now) ||
-                      med.coversSlot(d.scheduledAt)))
+                      !med.overAtResume(d.scheduledAt, now) &&
+                          (!d.scheduledAt.isAfter(now) || med.coversSlot(d.scheduledAt))))
             {
               'id': d.id!,
               'at': d.scheduledAt.millisecondsSinceEpoch,
@@ -531,6 +530,8 @@ class DoseScheduler {
         firstStack ??= stack;
       }
     }
+    // The widget read these answers from where they waited. They are gone from there now.
+    if (pending.isNotEmpty) await _updateWidget(DateTime.now());
     if (firstFailure != null) Error.throwWithStackTrace(firstFailure, firstStack!);
   }
 
@@ -600,6 +601,17 @@ class DoseScheduler {
   Future<void> markSkipped(int doseId) =>
       _db.setDoseStatus(doseId, DoseStatus.skipped);
 
+  /// Turns off the alarm of a dose that was just answered, then tells the widget. The caller's
+  /// sync does that too, but the app can be gone before it ends (swiped away, say), and the
+  /// widget must not go on asking for a dose that was taken.
+  Future<void> silence(int doseId) async {
+    try {
+      await AlarmBridge.cancelDose(doseId);
+    } finally {
+      await _updateWidget(DateTime.now());
+    }
+  }
+
   /// Undoes a Taken/Skip ([from] is what it set): Today's Undo, or a correction in the
   /// history. Back to pending only while nothing newer has answered the dose; the
   /// caller's refresh then re-arms it through sync -- rung or not: the mark cancelled any
@@ -607,7 +619,10 @@ class DoseScheduler {
   /// False when the dose was answered since.
   Future<bool> undoMark(int doseId, DoseStatus from) async {
     final undone = await _db.revertDoseToPending(doseId, from: from);
-    if (undone) _ringAgain.add(doseId);
+    if (undone) {
+      _ringAgain.add(doseId);
+      await _updateWidget(DateTime.now()); // at once, like [silence]
+    }
     return undone;
   }
 

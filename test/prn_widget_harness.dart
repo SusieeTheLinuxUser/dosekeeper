@@ -27,6 +27,9 @@ final failCancelIds = <int>{};
 final armedIds = <int>{};
 final cancelledIds = <int>{};
 
+/// The names of all calls to the platform, in order.
+final platformCalls = <String>[];
+
 /// Answers from the alarm screen the app hasn't stored yet, as the platform sends them.
 final pendingActions = <Map<String, Object>>[];
 
@@ -55,21 +58,24 @@ Future<void> prnHarnessSetUpAll(String tag) async {
   TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
       .setMockMethodCallHandler(
     const MethodChannel('dev.susiee.dosekeeper/alarms'),
-    (call) async => switch (call.method) {
-          'scheduleDose' ||
-          'cancelDose' =>
-            _alarmCall(call.method, (call.arguments as Map)['doseId'] as int),
-          'readPendingActions' => [...pendingActions],
-          'readFiredEvents' => [...firedEvents],
-          'outstandingDismissedThrough' => 0,
-          'canScheduleExact' => true,
-          'isIgnoringBatteryOptimizations' => true,
-          'hasNotificationPermission' => true,
-          'canUseFullScreenIntent' => true,
-          'isBatteryLow' => false,
-          'backupStatus' => <String, Object?>{'folderName': 'Backups'},
-          _ => null,
-        },
+    (call) async {
+      platformCalls.add(call.method);
+      return switch (call.method) {
+        'scheduleDose' ||
+        'cancelDose' =>
+          _alarmCall(call.method, (call.arguments as Map)['doseId'] as int),
+        'readPendingActions' => [...pendingActions],
+        'readFiredEvents' => [...firedEvents],
+        'outstandingDismissedThrough' => 0,
+        'canScheduleExact' => true,
+        'isIgnoringBatteryOptimizations' => true,
+        'hasNotificationPermission' => true,
+        'canUseFullScreenIntent' => true,
+        'isBatteryLow' => false,
+        'backupStatus' => <String, Object?>{'folderName': 'Backups'},
+        _ => null,
+      };
+    },
   );
 }
 

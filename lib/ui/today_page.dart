@@ -209,7 +209,7 @@ class TodayPageState extends State<TodayPage> {
       // mark above has landed, so the dose IS taken/skipped -- only its alarm
       // is in doubt.
       try {
-        await AlarmBridge.cancelDose(dose.id!);
+        await widget.scheduler.silence(dose.id!);
       } catch (e, st) {
         debugPrint('Cancelling the dose alarm failed: $e\n$st');
         message = taking

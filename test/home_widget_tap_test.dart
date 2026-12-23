@@ -37,6 +37,7 @@ void main() {
     await tester.tap(find.byTooltip('Info'));
     await tester.pumpAndSettle();
     await tapWidget();
+    await tester.pumpAndSettle();
     expect(find.text('Info'), findsOneWidget);
   });
 }
