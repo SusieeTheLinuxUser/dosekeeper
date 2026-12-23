@@ -317,6 +317,28 @@ void main() {
     expect(_folders['old']!.values, [_oldFile]);
   });
 
+  test('another folder is picked while a backup makes the switch', () async {
+    await _run(_restore);
+    await _setUpPhone();
+    await _run(_restore, closeAt: _replacedAt);
+    await _run(_openApp);
+    final all = _calls;
+    for (var during = 1; during <= all; during++) {
+      await _setUpPhone();
+      await _run(_restore, closeAt: _replacedAt);
+      Future<void>? pick;
+      _meanwhile = (call) {
+        if (call != during) return null;
+        _meanwhile = null;
+        pick = BackupService.instance.confirmRestoredFolder().then((_) => _picked = 'unanswered');
+        return pumpEventQueue(); // it gets as far as it can before this call reaches Android
+      };
+      await _run(_openApp);
+      await pick;
+      expect((_folder, _picked), ('new', 'unanswered'), reason: 'at call $during of $all');
+    }
+  }, timeout: slow);
+
   test('a backup that already runs when the restore goes through', () async {
     // Today starts one whenever the app comes back to the screen, from the folder picker too.
     await _run(_openApp);

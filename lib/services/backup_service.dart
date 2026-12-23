@@ -75,7 +75,15 @@ class BackupService {
   /// Until then the old folder is still set, and a backup would put the restored data over
   /// today's file there: the last copy of what was on this phone. So it comes before every
   /// backup, and not in the page that restores: Android can close that one at any moment.
-  Future<void> confirmRestoredFolder() async {
+  ///
+  /// Whoever asks meanwhile waits for the same switch. A second one could reach Android after the
+  /// user has picked yet another folder, and switch to that before they said "restore" or "keep".
+  Future<void> confirmRestoredFolder() =>
+      _confirming ??= _confirmRestoredFolder().whenComplete(() => _confirming = null);
+
+  Future<void>? _confirming;
+
+  Future<void> _confirmRestoredFolder() async {
     if (!await _db.restoredFolderWaits()) return;
     await BackupBridge.confirmFolder();
     await _db.restoredFolderConfirmed();
