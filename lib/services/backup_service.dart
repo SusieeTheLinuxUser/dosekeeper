@@ -71,7 +71,18 @@ class BackupService {
 
   Future<void> _running = Future.value();
 
+  /// Switches to the folder the user picked and restored from, if a restore left that to do.
+  /// Until then the old folder is still set, and a backup would put the restored data over
+  /// today's file there: the last copy of what was on this phone. So it comes before every
+  /// backup, and not in the page that restores: Android can close that one at any moment.
+  Future<void> confirmRestoredFolder() async {
+    if (!await _db.restoredFolderWaits()) return;
+    await BackupBridge.confirmFolder();
+    await _db.restoredFolderConfirmed();
+  }
+
   Future<BackupFolderStatus> _backUp({DateTime? now}) async {
+    await confirmRestoredFolder();
     final status = await BackupBridge.status();
     if (!status.enabled) return status;
 
@@ -93,6 +104,8 @@ class BackupService {
           'Open it, fix its times and days, and save it.';
       throw FormatException(lastError!);
     }
+    // A restore went through since the first line: this is its data, but not its folder yet.
+    if (await _db.restoredFolderWaits()) return _backUp(now: now);
 
     try {
       await BackupBridge.write(Backup.fileNameFor(at), encoded);
@@ -133,6 +146,7 @@ class BackupService {
           'before queued alarm-screen answers were imported, and a snapshot taken '
           'now could omit them. It runs again on the next refresh.';
       try {
+        await confirmRestoredFolder();
         return await BackupBridge.status();
       } on PlatformException catch (e) {
         lastError = e.message ?? e.code;

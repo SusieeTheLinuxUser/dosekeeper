@@ -344,13 +344,25 @@ class DoseDatabase {
 
   /// Only a restore creates this queue. A crash or failed cancel leaves the
   /// old ids available for the next sync, even though their doses are gone.
-  Future<List<int>> restoredAlarmCancellations() async {
+  Future<List<int>> _leftByRestore() async {
     final db = await database;
     final table = await db.rawQuery(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='restore_cancellations'");
     if (table.isEmpty) return [];
     return [for (final row in await db.query('restore_cancellations')) row['id'] as int];
   }
+
+  /// Not a dose in that queue, their ids start at 1: the restore was from a folder the user had
+  /// just picked, which still has to become the backup folder. An older build takes this for one
+  /// more alarm to cancel, and finds none.
+  static const _pickedFolder = 0;
+
+  Future<List<int>> restoredAlarmCancellations() async =>
+      (await _leftByRestore())..remove(_pickedFolder);
+
+  Future<bool> restoredFolderWaits() async => (await _leftByRestore()).contains(_pickedFolder);
+
+  Future<void> restoredFolderConfirmed() => acknowledgeCancellations([_pickedFolder]);
 
   Future<void> acknowledgeCancellations(List<int> ids) async {
     if (ids.isEmpty) return;
@@ -459,13 +471,14 @@ class DoseDatabase {
   /// One call to Android, for the same reason as in [_open]: an app closed halfway
   /// would leave the transaction open.
   ///
-  /// Returns the new ids of the unanswered doses and when each is due, so the caller
-  /// needs no read that could fail after the replacement.
-  Future<Map<int, DateTime>> replaceAll(
+  /// So whatever must still happen after it is saved in that same call: the old alarms to
+  /// cancel, and with [fromPickedFolder] the folder to switch to.
+  Future<void> replaceAll(
     List<Medication> meds,
     List<Dose> doses,
-    List<PrnLog> prnLogs,
-  ) async {
+    List<PrnLog> prnLogs, {
+    bool fromPickedFolder = false,
+  }) async {
     final db = await database;
     // A batch can't read back the id SQLite gives a medication, so go on counting here.
     final last = await db.rawQuery("SELECT seq FROM sqlite_sequence WHERE name = 'medications'");
@@ -479,6 +492,9 @@ class DoseDatabase {
     // transaction. Never cancel a single alarm if the restore rolls back.
     batch.execute('INSERT OR IGNORE INTO restore_cancellations '
         "SELECT id FROM doses WHERE status = 'pending'");
+    if (fromPickedFolder) {
+      batch.execute('INSERT OR IGNORE INTO restore_cancellations VALUES ($_pickedFolder)');
+    }
     batch.delete('prn_logs');
     batch.delete('doses');
     batch.delete('medications');
@@ -526,21 +542,14 @@ class DoseDatabase {
         PrnLog(medicationId: medId, takenAt: log.takenAt).toRow(),
       );
     }
-    // Read back, not counted: a dose that is twice in the backup is skipped above. And before
-    // COMMIT: if this read fails, nothing has been replaced.
-    batch.query('doses', columns: ['id', 'scheduled_at'], where: "status = 'pending'");
     batch.execute('COMMIT');
-    final restored = batch.apply();
+    final restored = batch.apply(noResult: true);
     // If a statement failed, the batch stopped there, with the transaction still open. Queued
     // right behind it, so that nothing the app saves can get in between and be undone too.
     // After a COMMIT there is nothing to undo, and this fails.
     final undone = db.execute('ROLLBACK').catchError((_) {});
     try {
-      final [..., unanswered, _] = await restored;
-      return {
-        for (final row in (unanswered as List).cast<Map<String, Object?>>())
-          row['id'] as int: DateTime.fromMillisecondsSinceEpoch(row['scheduled_at'] as int),
-      };
+      await restored;
     } finally {
       await undone;
     }

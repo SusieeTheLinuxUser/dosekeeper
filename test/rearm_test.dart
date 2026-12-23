@@ -414,10 +414,15 @@ void main() {
             DateTime(2026, 11, 9, 9, 0), DateTime(2026, 11, 9, 9, 1)))
         .single;
     expect(armed[restored.id], ms(now.add(const Duration(seconds: 10))));
-    // An ordinary sync afterwards still leaves a rung dose alone.
+    // Once: after that ring, a sync leaves it alone.
     armed.clear();
-    await scheduler.sync(now: now.add(const Duration(minutes: 1)));
-    expect(armed.containsKey(restored.id), isFalse);
+    firedEvents = [
+      {'doseId': restored.id, 'firedAt': ms(now.add(const Duration(seconds: 10)))},
+    ];
+    for (final minutes in [1, 2]) {
+      await scheduler.sync(now: now.add(Duration(minutes: minutes)));
+      expect(armed.containsKey(restored.id), isFalse);
+    }
   });
 
   test('retrying a failed acknowledgement preserves a newer Today answer', () async {

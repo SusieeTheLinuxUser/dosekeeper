@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.SharedPreferences
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -13,6 +14,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import java.io.IOException
 
 /**
  * Records the alarm path reads while Dart may not be running must commit, not
@@ -150,5 +152,23 @@ class PrefsCommitTest {
             DeviceStorage.prefs(ctx, BootReceiver.PREFS)
                 .getLong(OutstandingNotifier.KEY_DISMISSED_THROUGH, 0L),
         )
+    }
+
+    /** Dart forgets that a restored folder still has to be switched to once this returns. */
+    @Test fun aFailedFolderSwitchThrowsAndCanBeTriedAgain() {
+        val stats = Stats().apply { failCommits = true }
+        val real = context.getSharedPreferences("dosekeeper_backup", Context.MODE_PRIVATE)
+        val before = mapOf("tree_uri" to "content://old", "pending_tree_uri" to "content://picked")
+        real.edit().apply { for ((key, uri) in before) putString(key, uri) }.commit()
+        val ctx = object : ContextWrapper(context) {
+            override fun getSharedPreferences(name: String, mode: Int) = CountingPrefs(real, stats)
+        }
+        assertThrows(IOException::class.java) { BackupStore.confirmPendingFolder(ctx) }
+        assertEquals("the switch must commit, not apply", 1, stats.commits)
+        assertEquals("a failed commit must not read as saved", before, real.all)
+
+        stats.failCommits = false
+        BackupStore.confirmPendingFolder(ctx)
+        assertEquals(mapOf("tree_uri" to "content://picked"), real.all)
     }
 }

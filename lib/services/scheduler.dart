@@ -564,20 +564,27 @@ class DoseScheduler {
   /// A restore cancels every old alarm, snoozes and rings included, and a backup has
   /// no snooze deadlines. So a restored dose still pending inside its 2 h grace rings
   /// again (10 s later) even if it already rang: a dose snoozed at restore time would
-  /// otherwise never ring again.
-  Future<void> restore(Backup backup, {DateTime? now}) async {
+  /// otherwise never ring again. So it is saved as one that has not rung yet. Android can
+  /// close the app right after the replacement, and then any later sync still rings it, once.
+  ///
+  /// [fromPickedFolder]: the backup is in a folder the user has just picked. That one is the
+  /// backup folder from now on, see BackupService.confirmRestoredFolder.
+  Future<void> restore(Backup backup, {DateTime? now, bool fromPickedFolder = false}) async {
     lastRestoreSyncError = null;
     await applyPendingAlarmActions();
     await _applyFiredAlarmEvents();
-    final unanswered =
-        await _db.replaceAll(backup.medications, backup.doses, backup.prnLogs);
-    // Nothing here may fail: an error would skip the sync below, and with it the cancelling
-    // of the old alarms. Only doses due by now: a later one rings by itself, once.
     final at = now ?? DateTime.now();
-    _ringAgain.addAll([
-      for (final MapEntry(key: id, value: due) in unanswered.entries)
-        if (due.isBefore(at) && !due.isBefore(at.subtract(Dose.missedAfter))) id,
-    ]);
+    await _db.replaceAll(
+      backup.medications,
+      [
+        for (final d in backup.doses)
+          d.effectiveStatus(at) == DoseStatus.pending
+              ? Dose(medicationId: d.medicationId, scheduledAt: d.scheduledAt)
+              : d,
+      ],
+      backup.prnLogs,
+      fromPickedFolder: fromPickedFolder,
+    );
     // The replacement is committed by now, and sync() arms the restored alarms
     // before it rethrows a failed pre-step (a refused answer acknowledgement).
     // A failure here must not make the caller report the restore as failed --
@@ -639,7 +646,7 @@ class DoseScheduler {
   }
 
   /// Late doses the next sync re-rings even though they already rang ([undoMark],
-  /// [restore], [setPaused]), kept until an arm succeeds. An id past its grace is just ignored.
+  /// [setPaused]), kept until an arm succeeds. An id past its grace is just ignored.
   final _ringAgain = <int>{};
 
   /// Logs one dose of an as-needed medication at [at] (the exact time). Returns

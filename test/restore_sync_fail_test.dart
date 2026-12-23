@@ -145,15 +145,15 @@ void main() {
     await scheduler.sync(now: now);
     final oldDoseId = (await db.allDoses()).first.id!;
 
-    // Stores bytes that are no text in every restored dose that already rang, so each read
-    // that returns one throws -- the first one after the replacement included.
-    final conn = await db.database;
-    await conn.execute('CREATE TRIGGER unreadable AFTER INSERT ON doses '
-        'WHEN NEW.fired_at IS NOT NULL BEGIN '
-        "UPDATE doses SET actioned_at = CAST(x'ff' AS TEXT) WHERE id = NEW.id; END");
-
     // Rang half an hour ago and still unanswered: snoozed at that moment, say.
     final rangAt = DateTime(2026, 11, 9, 8);
+    // Stores bytes that are no text in that dose when it is restored, so each read that
+    // returns it throws -- the first one after the replacement included.
+    final conn = await db.database;
+    await conn.execute('CREATE TRIGGER unreadable AFTER INSERT ON doses '
+        'WHEN NEW.scheduled_at = ${rangAt.millisecondsSinceEpoch} BEGIN '
+        "UPDATE doses SET actioned_at = CAST(x'ff' AS TEXT) WHERE id = NEW.id; END");
+
     await scheduler.restore(
       Backup(
         exportedAt: now,
@@ -258,8 +258,7 @@ void main() {
     expect(armed, contains(rang.id));
   });
 
-  test('a dose that is twice in the backup does not shift the ids of the ones after it',
-      () async {
+  test('a dose that is twice in the backup is restored once, and the late ones ring', () async {
     failFromRead = 1 << 30;
     DateTime at(int hour) => DateTime(2026, 11, 9, hour);
     const med = Medication(
@@ -271,19 +270,12 @@ void main() {
       Dose(medicationId: 1, scheduledAt: at(7), firedAt: at(7)),
       Dose(medicationId: 1, scheduledAt: at(8), firedAt: at(8)),
     ];
-    Future<Map<int, DateTime>> unanswered() async => {
-          for (final d in await db.allDoses())
-            if (d.status == DoseStatus.pending) d.id!: d.scheduledAt,
-        };
-
-    final returned = await db.replaceAll([med], doses, []);
-    expect(returned.values, unorderedEquals([at(7), at(8)]));
-    expect(returned, await unanswered());
-
-    // And with those ids, both late doses ring again.
     await scheduler.restore(Backup(exportedAt: now, medications: [med], doses: doses), now: now);
-    final late = {...await unanswered()}..removeWhere((_, due) => due.isAfter(now));
-    expect(late, hasLength(2));
-    expect(armed.keys, containsAll(late.keys));
+    final late = [
+      for (final d in await db.dosesBetween(at(0), now))
+        if (d.status == DoseStatus.pending) d,
+    ];
+    expect(late.map((d) => d.scheduledAt), [at(7), at(8)]);
+    expect(armed.keys, containsAll(late.map((d) => d.id)));
   });
 }

@@ -1,0 +1,338 @@
+import 'dart:io';
+
+import 'package:dosekeeper/data/database.dart';
+import 'package:dosekeeper/models/medication.dart';
+import 'package:dosekeeper/services/backup_format.dart';
+import 'package:dosekeeper/services/backup_service.dart';
+import 'package:dosekeeper/services/scheduler.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+// ignore: implementation_imports
+import 'package:sqflite_common_ffi/src/import.dart';
+
+/// Android can close the app at any moment of a restore, and the restore still goes through. These
+/// tests do that, start the app again, and then look at what rings and where the backup goes.
+///
+/// There is one phone: its database, alarms and folders stay when the app is closed. The app's calls
+/// to it are counted. The one it is closed at is still carried out, but the app never hears the
+/// answer, and no call after it gets through.
+final _sqlite = databaseFactoryFfiNoIsolate as SqfliteInvokeHandler;
+
+var _calls = 0;
+int? _closeAt;
+Future<void>? Function(int call)? _meanwhile;
+int? _replacedAt; // the call that replaced the data
+
+Future<Object?> _android(Future<Object?> Function() carryOut, {bool database = false}) async {
+  void checkOpen() {
+    if (_calls == _closeAt) throw SqfliteDatabaseException('the app is closed', null);
+  }
+
+  checkOpen();
+  _calls++;
+  final other = _meanwhile?.call(_calls);
+  if (!database) await other; // one call to the database at a time: there it comes right after
+  final answer = await carryOut();
+  checkOpen();
+  return answer;
+}
+
+late DateTime _clock;
+late Map<int, ({String dose, DateTime at})> _alarms;
+late Map<int, DateTime> _fired; // as the alarm receiver wrote it down
+late Map<String, int> _rings;
+late Map<String, Map<String, String>> _folders;
+late String _folder;
+String? _picked;
+
+Future<Object?> _channel(MethodCall call) => _android(() async {
+      final args = call.arguments is Map ? call.arguments as Map : const {};
+      final id = args['doseId'] as int?;
+      DateTime time(String key) => DateTime.fromMillisecondsSinceEpoch(args[key] as int);
+      switch (call.method) {
+        case 'scheduleDose':
+          final due = time('ringStart');
+          if (args['ringAgain'] == true || !_fired.containsKey(id) || due.isAfter(_clock)) {
+            _alarms[id!] = (dose: '${args['medName']} ${due.hour}:${due.minute}', at: time('triggerAt'));
+          }
+          return true;
+        case 'cancelDose':
+          _alarms.remove(id);
+          return true;
+        case 'readPendingActions':
+          return const <Object?>[];
+        case 'readFiredEvents':
+          return [
+            for (final e in _fired.entries)
+              {'doseId': e.key, 'firedAt': e.value.millisecondsSinceEpoch},
+          ];
+        case 'ackFiredEvent':
+          return _fired.remove(id) != null;
+        case 'outstandingDismissedThrough':
+          return 0;
+        case 'backupStatus':
+          return {'folderName': _folder};
+        case 'listBackups':
+          return [..._folders[_folder]!.keys];
+        case 'writeBackup':
+          _folders[_folder]![args['name'] as String] = args['content'] as String;
+          return true;
+        case 'confirmBackupFolder':
+          _folder = _picked ?? _folder;
+          _picked = null;
+          return true;
+        default:
+          return null;
+      }
+    });
+
+final _db = DoseDatabase.instance;
+
+DateTime _at(int hour, [int minute = 0, int second = 0]) =>
+    DateTime(2026, 11, 9, hour, minute, second); // a Monday
+
+const _mondays = {DateTime.monday};
+final _backup = Backup(
+  exportedAt: _at(8, 20),
+  medications: const [
+    Medication(
+        id: 1, name: 'New', timesOfDay: [360, 420, 450, 480, 490, 540], daysOfWeek: _mondays),
+  ],
+  doses: [
+    Dose(medicationId: 1, scheduledAt: _at(6), firedAt: _at(6)), // missed
+    Dose(
+        medicationId: 1,
+        scheduledAt: _at(7),
+        firedAt: _at(7),
+        status: DoseStatus.taken,
+        actionedAt: _at(7, 1)),
+    Dose(
+        medicationId: 1,
+        scheduledAt: _at(7, 30),
+        firedAt: _at(7, 30),
+        status: DoseStatus.skipped,
+        actionedAt: _at(7, 31)),
+    Dose(medicationId: 1, scheduledAt: _at(8), firedAt: _at(8)), // rang, and was snoozed
+    Dose(medicationId: 1, scheduledAt: _at(8, 10)), // the phone was off
+    Dose(medicationId: 1, scheduledAt: _at(9)),
+  ],
+);
+late String _oldFile;
+
+/// 8:30. The phone has another medicine, whose 8:00 dose is snoozed until 8:40, and backs up to
+/// the folder "old". The user has just picked "new", where the backup above is.
+Future<void> _setUpPhone() async {
+  _closeAt = null;
+  _meanwhile = null;
+  _clock = _at(8, 30);
+  _alarms = {};
+  _fired = {};
+  _rings = {};
+  _folders = {
+    'old': {},
+    'new': {'yesterday': _backup.encode()},
+  };
+  _folder = 'old';
+  _picked = 'new';
+  final conn = await _db.database;
+  await conn.execute('PRAGMA synchronous = OFF'); // faster, and no phone dies here
+  for (final table in ['prn_logs', 'doses', 'medications', 'restore_cancellations']) {
+    final made = await conn.query('sqlite_master', where: 'name = ?', whereArgs: [table]);
+    if (made.isNotEmpty) await conn.delete(table);
+  }
+  final med = await _db.upsertMedication(
+      const Medication(name: 'Old', timesOfDay: [480, 540], daysOfWeek: _mondays));
+  final snoozed = (await _db.ensureDose(med, _at(8)))!;
+  await _db.setDoseFiredAt(snoozed, _at(8));
+  await _openApp();
+  _alarms[snoozed] = (dose: 'Old 8:0', at: _at(8, 40));
+  _oldFile = _folders['old']!.values.single;
+}
+
+/// As the backup page does it.
+Future<void> _restore() async {
+  final scheduler = DoseScheduler();
+  await scheduler.restore(_backup, now: _clock, fromPickedFolder: true);
+  await BackupService.instance
+      .backUpQuietly(answersUndrained: scheduler.lastRestoreSyncError != null);
+}
+
+/// As Today does it when the app opens.
+Future<void> _openApp() async {
+  var failed = false;
+  try {
+    await DoseScheduler().sync(now: _clock);
+  } catch (_) {
+    failed = true;
+  }
+  await BackupService.instance.backUpQuietly(answersUndrained: failed);
+}
+
+/// Runs [program], and closes it at call [closeAt] unless it is done by then.
+Future<void> _run(Future<void> Function() program, {int? closeAt}) async {
+  _calls = 0;
+  _closeAt = closeAt;
+  try {
+    await program();
+  } on Exception catch (_) {
+    if (closeAt == null) rethrow;
+  }
+  _closeAt = null;
+}
+
+/// Until then the alarms ring as they come due. Each time a sync runs, also with the app closed.
+Future<void> _wait(DateTime until) async {
+  for (;;) {
+    final due = _alarms.values.map((a) => a.at).where((at) => !at.isAfter(until)).toList()..sort();
+    if (due.isEmpty) break;
+    _clock = due.first;
+    for (final id in [..._alarms.keys]) {
+      if (_alarms[id]!.at.isAfter(_clock)) continue;
+      _rings.update(_alarms.remove(id)!.dose, (n) => n + 1, ifAbsent: () => 1);
+      _fired.putIfAbsent(id, () => _clock);
+    }
+    _clock = _clock.add(const Duration(seconds: 3));
+    await DoseScheduler().sync(now: _clock);
+  }
+  _clock = until;
+}
+
+String _medicineIn(String file) => Backup.decode(file).medications.single.name;
+
+/// The rest of the morning, with the app opened now and then.
+Future<void> _checkTheRest(String when, {required bool restored}) async {
+  for (final next in [_at(8, 35), _at(9, 20), _at(11, 30)]) {
+    await _wait(next);
+    await _openApp();
+  }
+  expect((await _db.medications()).single.name, restored ? 'New' : 'Old', reason: when);
+  if (restored) {
+    expect(_rings, {'New 8:0': 1, 'New 8:10': 1, 'New 9:0': 1}, reason: when);
+    expect(_folder, 'new', reason: when);
+    expect(_folders['old']!.values, [_oldFile], reason: '$when: the last copy of the old data');
+    expect(_folders['new']!.values.map(_medicineIn), ['New', 'New'], reason: when);
+  } else {
+    expect(_rings, containsPair('Old 9:0', 1), reason: when);
+    expect(_folder, 'old', reason: when);
+    expect(_folders['old']!.values.map(_medicineIn), ['Old'], reason: when);
+    expect(_folders['new'], hasLength(1), reason: when);
+  }
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  const slow = Timeout(Duration(minutes: 5));
+
+  setUpAll(() async {
+    debugPrint = (_, {wrapWidth}) {}; // each closed app logs its errors, and that is hundreds
+    databaseFactory = buildDatabaseFactory(
+        invokeMethod: (method, [arguments]) => _android(database: true, () async {
+              if ('$arguments'.contains('BEGIN')) _replacedAt = _calls;
+              return _sqlite.invokeMethod<Object?>(method, arguments);
+            }));
+    await databaseFactory
+        .setDatabasesPath((await Directory.systemTemp.createTemp('dosekeeper_restore_closed')).path);
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(const MethodChannel('dev.susiee.dosekeeper/alarms'), _channel);
+  });
+  setUp(_setUpPhone);
+
+  test('a restore that nothing closes', () async {
+    await _run(_restore);
+    await _checkTheRest('left alone', restored: true);
+    expect({for (final d in await _db.dosesBetween(_at(0), _at(8, 5))) d.scheduledAt: d.firedAt}, {
+      for (final rang in [_at(6), _at(7), _at(7, 30)]) rang: rang,
+      _at(8): _at(8, 30, 10),
+    });
+  });
+
+  for (final (what, next) in [
+    ('opened again at once', () => _wait(_at(8, 30, 5))),
+    ('opened again after its alarms rang', () => _wait(_at(8, 31))),
+    ('opened again after a sync without it', () => DoseScheduler().sync(now: _clock)),
+    ('force-stopped, and opened again', () async => _alarms.clear()),
+  ]) {
+    test('the app is closed at any call of a restore, and $what', () async {
+      await _run(_restore);
+      final all = _calls;
+      expect(all, greaterThan(_replacedAt! + 30), reason: 'or not much is tried here');
+      for (var last = 1; last <= all; last++) {
+        await _setUpPhone();
+        await _run(_restore, closeAt: last);
+        await next();
+        await _openApp();
+        await _checkTheRest('closed at call $last of $all', restored: last >= _replacedAt!);
+      }
+    }, timeout: slow);
+  }
+
+  test('it is closed again at any call of the next start', () async {
+    await _run(_restore);
+    await _setUpPhone();
+    await _run(_restore, closeAt: _replacedAt);
+    await _run(_openApp);
+    final all = _calls;
+    expect(all, greaterThan(30), reason: 'or not much is tried here');
+    for (var last = 1; last <= all; last++) {
+      await _setUpPhone();
+      await _run(_restore, closeAt: _replacedAt);
+      await _run(_openApp, closeAt: last);
+      await _wait(_at(8, 31));
+      await _openApp();
+      await _checkTheRest('closed again at call $last of $all', restored: true);
+    }
+  }, timeout: slow);
+
+  test('a dose that is answered or missed by the next start stays quiet', () async {
+    await _run(_restore);
+    await _setUpPhone();
+    await _run(_restore, closeAt: _replacedAt);
+    await _openApp();
+    final scheduler = DoseScheduler();
+    for (final d in await _db.dosesBetween(_at(8), _at(8, 5))) {
+      await scheduler.markTaken(d.id!);
+      await scheduler.silence(d.id!);
+    }
+    await _wait(_at(8, 45));
+    expect(_rings, {'New 8:10': 1});
+
+    await _setUpPhone();
+    await _run(_restore, closeAt: _replacedAt);
+    _alarms.clear();
+    _clock = _at(10, 5);
+    await _openApp();
+    await _wait(_at(13));
+    expect(_rings, {'New 8:10': 1, 'New 9:0': 1});
+  });
+
+  test('the folder is switched to even if nothing can be backed up yet', () async {
+    await _db.replaceAll(_backup.medications, _backup.doses, []); // from a file: no folder picked
+    expect(await _db.restoredFolderWaits(), isFalse);
+    await _db.replaceAll(_backup.medications, _backup.doses, [], fromPickedFolder: true);
+    await BackupService.instance.backUpQuietly(answersUndrained: true); // the sync failed
+    expect(_folder, 'new');
+    expect(_folders['new'], hasLength(1));
+    expect(_folders['old']!.values, [_oldFile]);
+  });
+
+  test('a backup that already runs when the restore goes through', () async {
+    // Today starts one whenever the app comes back to the screen, from the folder picker too.
+    await _run(_openApp);
+    final all = _calls;
+    for (var during = 1; during <= all; during++) {
+      await _setUpPhone();
+      Future<void>? restore;
+      _meanwhile = (call) {
+        if (call != during) return null;
+        _meanwhile = null;
+        return restore = _db.replaceAll(_backup.medications, _backup.doses, [], fromPickedFolder: true);
+      };
+      await _run(_openApp);
+      await restore;
+      expect(_folders['old']!.values.map(_medicineIn), ['Old'],
+          reason: 'the restore came at call $during of $all');
+    }
+  }, timeout: slow);
+}
