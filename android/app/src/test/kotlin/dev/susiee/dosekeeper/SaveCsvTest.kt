@@ -204,10 +204,10 @@ class SaveCsvTest {
 
     @Test @Config(sdk = [31, 35]) // the language data of Android 12 finds less than that of 15
     fun theSeparatorIsTheOneExcelExpectsInThePhonesCountry() {
-        for (phone in listOf("pl-PL", "en-PL", "de-DE", "en-CH", "de-LI", "es-PE", "ar-EG")) {
+        for (phone in listOf("pl-PL", "en-PL", "de-DE", "en-CH", "de-LI", "fr-CA", "es-PE", "ar-EG")) {
             assertEquals(phone, ";", BackupStore.csvSeparator(Locale.forLanguageTag(phone)))
         }
-        for (phone in listOf("en-US", "es-US", "es-MX", "pl-GB", "zh-Hans-CN", "en")) {
+        for (phone in listOf("en-US", "en-CA", "es-US", "es-MX", "fr-GB", "zh-Hans-CN", "en")) {
             assertEquals(phone, ",", BackupStore.csvSeparator(Locale.forLanguageTag(phone)))
         }
     }

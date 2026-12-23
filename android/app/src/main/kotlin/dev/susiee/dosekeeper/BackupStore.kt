@@ -330,9 +330,9 @@ object BackupStore {
      *
      * A country that writes 2,5 gets a semicolon, since a decimal comma makes Excel use one. One
      * that writes 2.5 gets a comma. Windows' own list (.NET has a copy, IcuLocaleData.cs) has a
-     * semicolon for some of these too: Switzerland, Liechtenstein, the Spanish-speaking countries
-     * except Mexico, and a few like the Emirates that are left out here on purpose. Not done in
-     * Dart: its intl can't tell which language a country speaks.
+     * semicolon for some of these too: Switzerland, Liechtenstein, French Canada, the
+     * Spanish-speaking countries except Mexico, and a few like the Emirates that are left out here
+     * on purpose. Not done in Dart: its intl can't tell which language a country speaks.
      */
     fun csvSeparator(phone: Locale): String {
         val language = ULocale.addLikelySubtags(ULocale("und_${phone.country}")).language
@@ -340,6 +340,7 @@ object BackupStore {
         val local = ULocale(language, phone.country)
         val decimalPoint = DecimalFormatSymbols.getInstance(local).decimalSeparator == '.'
         val semicolonAnyway = phone.country in listOf("CH", "LI") ||
+            phone.country == "CA" && phone.language == "fr" ||
             language == "es" && phone.country != "MX"
         return if (decimalPoint && !semicolonAnyway) "," else ";"
     }
