@@ -17,7 +17,8 @@ void main() {
       final arguments = call.arguments;
       calls.add(arguments is Map && arguments['sql'] == 'ROLLBACK' ? 'ROLLBACK' : call.method);
       if (call.method == 'batch' && '$arguments'.contains('BEGIN')) {
-        // While the restore runs, the sync has something to save. Then the restore fails.
+        // While the restore runs, the app itself has something to save. Then the restore fails.
+        // Only the app's own calls are ordered here: the two programs don't share a lock.
         await Future<void>.delayed(Duration.zero);
         save = DoseDatabase.instance.acknowledgeCancellations([1]);
         await Future<void>.delayed(Duration.zero);
