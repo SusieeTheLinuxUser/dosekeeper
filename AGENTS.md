@@ -899,9 +899,10 @@ the user's phone. `master` is branch-protected — see "Git workflow" below.
   - Medicine names: home screen only. `not_keyguard` keeps it off the lock screen from Android 16
     on; an Android 15 tablet has no such switch. The list is in ordinary storage, so not readable
     before the first unlock. The opt-in Google backup takes it along, like the database.
-  - A tap goes back to the open app and to the Today tab. A page or dialog on top stays: it can
-    hold unsaved edits or a running restore. CLEAR_TOP is for an open file picker: without it a
-    second copy of the app came up on top.
+  - A tap goes back to the open app and to the Today tab, like one on the missed-dose
+    notification: since Back keeps the app open, it can be on any tab. A page or dialog on top
+    stays: it can hold unsaved edits or a running restore. CLEAR_TOP is for an open file picker:
+    without it a second copy of the app came up on top.
   - Changed the flags in `openToday`? A phone keeps the old ones after an update, until it
     restarts.
 - **Backup & restore** (`BackupStore.kt`, `lib/services/backup_*.dart`,
