@@ -204,6 +204,22 @@ class NextDoseWidgetTest {
         assertEquals(listOf("Wed 23 Dec", "Due now", "10:05 Betamol"), shownAt(at(23, 10, 10)))
     }
 
+    @Test fun aSnoozeThatRingsPastTheGraceIsDue() {
+        val now = makeItNoon()
+        val hour = 60 * 60 * 1000L
+        val (dueAt, ringsAt) = now - 3 * hour to now + 60_000
+        AlarmScheduler.schedule(context, 1, ringsAt, "Alphazine", "", ringStart = dueAt, snoozedUntil = ringsAt)
+        val alarm = shadowOf(context.getSystemService(AlarmManager::class.java)).scheduledAlarms.single()
+        sync(now, dose(1, dueAt), dose(2, dueAt, "Betamol"))
+        assertEquals(listOf("Snoozed until 12:01", "Alphazine"), shown().drop(1))
+
+        AlarmReceiver.recordFired(context, shadowOf(alarm.operation).savedIntent)
+        assertEquals(listOf("Due now", "09:00 Alphazine"), shownAt(ringsAt).drop(1))
+        assertEquals(ringsAt + 2 * hour + 1 + 5_000, redraws.single().triggerAtTime)
+        assertEquals("Due now", shownAt(ringsAt + 2 * hour)[1])
+        assertEquals("2 missed today", shownAt(ringsAt + 2 * hour + 1)[1])
+    }
+
     @Test fun followsTakenAndSkipOnTheMissedDoseNotification() {
         for ((id, action) in listOf(1L to OutstandingNotifier.ACTION_TAKEN, 2L to OutstandingNotifier.ACTION_SKIPPED)) {
             val now = makeItNoon()

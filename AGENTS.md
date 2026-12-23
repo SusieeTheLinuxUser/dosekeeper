@@ -886,8 +886,12 @@ the user's phone. `master` is branch-protected — see "Git workflow" below.
   - An answer in the app reaches it before the sync that follows, since the app can be gone by
     then. Turn the alarm off first, always: use `DoseScheduler.silence`, not `cancelDose` alone.
   - Answers from the alarm screen and the missed-dose notification wait for the next sync, so
-    it reads those from where they wait (`pending_action_*`, the snooze deadline in the
-    registry), and both places redraw it. New native answer? Call `NextDoseWidget.refresh`.
+    it reads those from where they wait: `pending_action_*`, and a snooze's end in the registry,
+    or in `RingingDoseStore` once it rings again. Both places redraw it, and the sync hands an
+    answer over before it deletes it there. New native answer? Call `NextDoseWidget.refresh`.
+  - Due for 2 h, then missed. After a snooze the 2 h count from its end, as in
+    `RingingDoseStore`; Today counts from the dose, so it can say missed earlier. Nothing ends
+    a ring but an answer, so one left alone for 2 h goes on ringing while the widget says missed.
   - It says "Not up to date" rather than guess: no list, or one that is unreadable, from another
     time zone, over 48 h old, or made on a later day than the clock now says.
   - Its own redraw alarm doesn't wake the phone and comes 5 s late: Android hands the app one
@@ -1042,7 +1046,7 @@ done; what's next is judgment, not a fixed checklist:
   - Open it with `rollbackActiveTransactionOnOpen: false`. In a debug build, sqflite otherwise
     lets the second one to open it cancel the other's running upgrade or restore.
   - No transactions in everyday code: closing the app inside one locks the database until the
-    process ends. That's why `consistentSnapshot` is one batch, and why Back waits for a restore.
+    process ends. That's why `consistentSnapshot` is one batch.
     Stuck anyway (say, swiped away in the middle of a restore)? Force-stop the app, then open it
     again: a force-stop also deletes its alarms.
   - Every upgrade step must work on a file that already has its change. An older build that opens

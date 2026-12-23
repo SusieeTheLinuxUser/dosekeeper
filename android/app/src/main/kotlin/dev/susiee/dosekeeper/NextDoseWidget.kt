@@ -97,7 +97,7 @@ class NextDoseWidget : AppWidgetProvider() {
             if (list.isNull("doses") || list.getString("zone") != TimeZone.getDefault().id) return null
             val doses = list.getJSONArray("doses")
             val asOf = list.getLong("asOf")
-            // The clock was set back to before the day of this list: it has no doses for that day.
+            // The clock was set back to before the day of this list: it may not have that day's doses.
             if (now < midnight(asOf) || now > asOf + MAX_AGE_MS) return null
 
             val today = midnight(now)
@@ -116,17 +116,16 @@ class NextDoseWidget : AppWidgetProvider() {
                 )
             }
 
-            // The same 2 h as everywhere: later than that, an unanswered dose is missed.
-            val (current, missed) = open.filter { it.triggerAt <= now }.partition {
-                now <= it.triggerAt + AlarmScheduler.LATE_RING_WINDOW_MS || now < it.snoozedUntil
-            }
+            // Not answered within 2 h: missed. A snooze counts from its end, like the ring after it.
+            fun missedFrom(dose: AlarmService.Due) =
+                maxOf(dose.triggerAt, dose.snoozedUntil) + AlarmScheduler.LATE_RING_WINDOW_MS + 1
+            val (current, missed) = open.filter { it.triggerAt <= now }.partition { now < missedFrom(it) }
             val due = current.filter { it.snoozedUntil <= now }
             val ahead = open.filter { it.triggerAt > now }
             val next = ahead.filter { it.triggerAt == ahead.first().triggerAt }
 
-            val changes = open.flatMap {
-                listOf(it.triggerAt, it.triggerAt + AlarmScheduler.LATE_RING_WINDOW_MS + 1, it.snoozedUntil)
-            } + listOf(tomorrow, asOf + MAX_AGE_MS + 1)
+            val changes = open.flatMap { listOf(it.triggerAt, it.snoozedUntil, missedFrom(it)) } +
+                listOf(tomorrow, asOf + MAX_AGE_MS + 1)
             val until = changes.filter { it > now }.min()
 
             // The date, not "tomorrow": after a force-stop nothing redraws this until the app is

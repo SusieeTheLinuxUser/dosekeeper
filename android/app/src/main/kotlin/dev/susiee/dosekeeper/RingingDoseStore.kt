@@ -29,6 +29,9 @@ internal class RingingDoseStore(context: Context) {
         active
     }
 
+    /** The end of the snooze that [doseId] rings after, 0 without one. Drops nothing, unlike [restore]. */
+    fun snoozedUntil(doseId: Long): Long = read().firstOrNull { it.id == doseId }?.snoozedUntil ?: 0L
+
     /**
      * A ring Android redelivered after killing the process (START_REDELIVER_INTENT). It
      * rings even if the set lost it (a failed write, an unreadable file): silence is the

@@ -17,6 +17,7 @@ void main() {
   final scheduler = DoseScheduler();
   var sent = <Map<Object?, Object?>>[]; // every updateWidget call
   var pendingActions = <Map<String, Object>>[]; // answers from the alarm screen
+  var sentBeforeAck = 0; // how many lists the widget had when the last of those was deleted
   var refuse = <String>{}; // native calls that throw
 
   setUpAll(() async {
@@ -33,6 +34,7 @@ void main() {
         case 'readPendingActions':
           return pendingActions;
         case 'ackPendingAction':
+          sentBeforeAck = sent.length;
           pendingActions = [
             for (final a in pendingActions)
               if (a['doseId'] != (call.arguments as Map)['doseId']) a,
@@ -142,6 +144,7 @@ void main() {
     ];
     await scheduler.applyPendingAlarmActions();
     expect(pendingActions, isEmpty, reason: 'the widget cannot read it there any more');
+    expect(sentBeforeAck, sent.length, reason: 'so it has to know before');
     expect(done(), isTrue);
   });
 
@@ -187,10 +190,15 @@ void main() {
     await scheduler.sync(now: nov(9, 9));
     expect(shown(through: 9), ['9 9:00 Betamol']);
 
-    // Missed in the pause doesn't count, taken before it does.
+    // Due before the pause and never answered: missed, as on Today. Never "all done".
     await scheduler.setPaused(med.id!, false, now: nov(9, 12));
     await scheduler.sync(now: nov(9, 12));
-    expect(shown(through: 9), ['9 6:00 Alphazine, done', '9 9:00 Betamol', '9 20:00 Alphazine']);
+    expect(shown(through: 9), [
+      '9 6:00 Alphazine, done',
+      '9 8:00 Alphazine',
+      '9 9:00 Betamol',
+      '9 20:00 Alphazine',
+    ]);
   });
 
   test('leaves out what is not on the schedule any more', () async {

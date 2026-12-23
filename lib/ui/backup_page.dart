@@ -23,8 +23,7 @@ class _BackupPageState extends State<BackupPage> {
   // null = the last read failed: unknown must not look like "off".
   bool? _googleBackup;
   bool _busy = false;
-  // Back waits for this: closing the app in the middle of a restore would lock the database
-  // until Android ends the process.
+  // Back waits for this: with the page gone, nobody would see how the restore ended.
   bool _restoring = false;
 
   @override

@@ -349,13 +349,11 @@ class DoseScheduler {
       final meds = {for (final m in read.medications) m.id: m};
       doses = [
         for (final d in read.doses)
-          // The same doses as the missed-dose notification, plus answered and coming ones. Not
-          // a coming one off the schedule: an orphan, there until its alarm can be cancelled.
+          // What Today lists. Not a coming dose off the schedule: that is an orphan, there
+          // until its alarm can be cancelled.
           if (meds[d.medicationId] case final med?
               when !med.asNeeded &&
-                  (answered(d) ||
-                      !med.overAtResume(d.scheduledAt, now) &&
-                          (!d.scheduledAt.isAfter(now) || med.coversSlot(d.scheduledAt))))
+                  (answered(d) || !d.scheduledAt.isAfter(now) || med.coversSlot(d.scheduledAt)))
             {
               'id': d.id!,
               'at': d.scheduledAt.millisecondsSinceEpoch,
@@ -520,6 +518,8 @@ class DoseScheduler {
         }
         // SNOOZE re-arms itself natively; the dose stays pending on purpose.
       }
+      // The widget reads this answer from where it waits, and the next line deletes it there.
+      await _updateWidget(DateTime.now());
       try {
         await AlarmBridge.ackPendingAction(action); // only after the database write
       } on PlatformException catch (e, stack) {
@@ -529,8 +529,6 @@ class DoseScheduler {
         firstStack ??= stack;
       }
     }
-    // The widget read these answers from where they waited. They are gone from there now.
-    if (pending.isNotEmpty) await _updateWidget(DateTime.now());
     if (firstFailure != null) Error.throwWithStackTrace(firstFailure, firstStack!);
   }
 
@@ -600,9 +598,9 @@ class DoseScheduler {
   Future<void> markSkipped(int doseId) =>
       _db.setDoseStatus(doseId, DoseStatus.skipped);
 
-  /// Turns off the alarm of a dose that was just answered, then tells the widget. The caller's
-  /// sync does that too, but the app can be gone before it ends (swiped away, say), and the
-  /// widget must not go on asking for a dose that was taken.
+  /// Turns off the alarm of a dose that was just answered, which no sync does, then tells the
+  /// widget. The caller's sync tells it too, but the app can be gone before that ends (swiped
+  /// away, say), and the widget must not go on asking for a dose that was taken.
   Future<void> silence(int doseId) async {
     try {
       await AlarmBridge.cancelDose(doseId);
