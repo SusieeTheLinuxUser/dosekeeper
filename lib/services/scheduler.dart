@@ -442,8 +442,12 @@ class DoseScheduler {
     // after its time. They ring 10 s from now; ringStart keeps the 2 h grace counting
     // from the dose. A dose that fired but isn't stored yet is caught natively
     // (FiredAlarmEvents.hasFired in AlarmChannel).
-    final late = (await _db.upcomingPendingDoses(now.subtract(Dose.missedAfter), now))
-        .where((d) => d.firedAt == null || _ringAgain.contains(d.id));
+    final overdue = await _db.upcomingPendingDoses(now.subtract(Dose.missedAfter), now);
+    if (_ringAllAgain) {
+      _ringAgain.addAll([for (final d in overdue) if (d.id != null) d.id!]);
+      _ringAllAgain = false;
+    }
+    final late = overdue.where((d) => d.firedAt == null || _ringAgain.contains(d.id));
     final upcoming = await _db.upcomingPendingDoses(now, now.add(horizon));
     final armed = <int>{};
     var failed = 0;
@@ -570,11 +574,9 @@ class DoseScheduler {
     await applyPendingAlarmActions();
     await _applyFiredAlarmEvents();
     await _db.replaceAll(backup.medications, backup.doses, backup.prnLogs);
-    final at = now ?? DateTime.now();
-    _ringAgain.addAll([
-      for (final d in await _db.upcomingPendingDoses(at.subtract(Dose.missedAfter), at))
-        if (d.id != null) d.id!,
-    ]);
+    // Only a flag, nothing that can fail: an error here would skip the sync below, and with it
+    // the cancelling of the old alarms.
+    _ringAllAgain = true;
     // The replacement is committed by now, and sync() arms the restored alarms
     // before it rethrows a failed pre-step (a refused answer acknowledgement).
     // A failure here must not make the caller report the restore as failed --
@@ -638,6 +640,9 @@ class DoseScheduler {
   /// Late doses the next sync re-rings even though they already rang ([undoMark],
   /// [restore], [setPaused]), kept until an arm succeeds. An id past its grace is just ignored.
   final _ringAgain = <int>{};
+
+  /// Set by [restore]: the next sync that can read the late doses adds them all to [_ringAgain].
+  bool _ringAllAgain = false;
 
   /// Logs one dose of an as-needed medication at [at] (the exact time). Returns
   /// the new log row's id so the caller can offer undo. No alarm is involved:

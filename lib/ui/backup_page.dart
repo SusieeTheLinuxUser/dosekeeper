@@ -280,7 +280,7 @@ class _BackupPageState extends State<BackupPage> {
     // then -- say the alarms couldn't be fully updated and where to retry.
     final syncFailed = widget.scheduler.lastRestoreSyncError != null;
     await onReplaced?.call();
-    await _service.backUpQuietly();
+    await _service.backUpQuietly(answersUndrained: syncFailed);
     // Any post-replacement sync failure (arming pass, materialise, OR the
     // cancellation-queue read/cancels) means this restore did not fully update
     // the alarms -- and old alarms of the replaced schedule may still be armed.

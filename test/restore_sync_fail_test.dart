@@ -130,4 +130,47 @@ void main() {
     failFromRead = 1 << 30;
     await scheduler.sync(now: now);
   });
+
+  test('nor does a database read that fails right after the replacement', () async {
+    failFromRead = 1 << 30; // here only the database fails
+    await db.upsertMedication(const Medication(
+        name: 'Old', timesOfDay: [540], daysOfWeek: Medication.everyDay));
+    await scheduler.sync(now: now);
+    final oldDoseId = (await db.allDoses()).first.id!;
+
+    // Stores bytes that are no text in every restored dose that already rang, so each read
+    // that returns one throws -- the first one after the replacement included.
+    final conn = await db.database;
+    await conn.execute('CREATE TRIGGER unreadable AFTER INSERT ON doses '
+        'WHEN NEW.fired_at IS NOT NULL BEGIN '
+        "UPDATE doses SET actioned_at = CAST(x'ff' AS TEXT) WHERE id = NEW.id; END");
+
+    // Rang half an hour ago and still unanswered: snoozed at that moment, say.
+    final rangAt = DateTime(2026, 11, 9, 8);
+    await scheduler.restore(
+      Backup(
+        exportedAt: now,
+        medications: const [
+          Medication(
+              id: 1, name: 'Restored', timesOfDay: [480], daysOfWeek: Medication.everyDay),
+        ],
+        doses: [Dose(medicationId: 1, scheduledAt: rangAt, firedAt: rangAt)],
+      ),
+      now: now,
+    );
+
+    expect(scheduler.lastRestoreSyncError, isNotNull,
+        reason: 'the backup page must not claim "Alarms re-armed"');
+    expect((await db.medications()).single.name, 'Restored');
+    expect(cancelled, contains(oldDoseId), reason: 'the sync must run all the same');
+
+    // The database reads again: the next sync makes up for all of it.
+    await conn.execute('DROP TRIGGER unreadable');
+    await conn.execute('UPDATE doses SET actioned_at = NULL');
+    await scheduler.sync(now: now);
+    final restored = await db.allDoses();
+    expect(restored, hasLength(greaterThan(1)), reason: 'the coming days are there too');
+    expect(armed.keys, containsAll(restored.map((d) => d.id)),
+        reason: 'also the one that rang: its snooze went with the old alarms');
+  });
 }
