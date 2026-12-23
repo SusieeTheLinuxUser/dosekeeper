@@ -30,7 +30,7 @@ void main() {
       await tester.pump(const Duration(minutes: 1)); // the page looks at the clock every minute
     }
 
-    Future<Dose> stored(int id) async => (await prnRun(tester, () => prnDb.dose(id)))!;
+    Future<Dose> stored(int id) async => (await prnRun<Dose?>(tester, () => prnDb.dose(id)))!;
     Finder inRow(String row, Finder button) =>
         find.descendant(of: find.widgetWithText(Card, row), matching: button);
     double y(String text) => tester.getTopLeft(find.text(text)).dy;
