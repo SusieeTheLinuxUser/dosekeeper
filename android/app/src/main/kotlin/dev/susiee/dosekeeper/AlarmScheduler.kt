@@ -54,7 +54,8 @@ object AlarmScheduler {
         snoozedUntil: Long = 0L, // a snooze's deadline: see AlarmService.Due.snoozedUntil
     ): Boolean {
         val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-        val already = setFor(context, doseId, ringStart, snoozedUntil)
+        val sameRing = setFor(context, doseId, ringStart, snoozedUntil)
+        val already = sameRing?.optLong("armedAt")?.takeIf { it > System.currentTimeMillis() }
         val ringAt = minOf(triggerAtMillis, already ?: triggerAtMillis)
         // Android sets no alarm less than 5 s ahead. Set again in its last seconds, it would come 5 s later each
         // time, so leave it alone then. A restart can have deleted it, though, so set a spare next to it. If both
@@ -103,20 +104,21 @@ object AlarmScheduler {
             Log.e("DoseKeeper/Scheduler", "couldn't arm the alarm for dose $doseId", e)
             return false
         }
+        // A snooze or a new time replaces the ring before it, so that one's spare goes too. The same ring keeps
+        // its spare: after a restart in the last seconds nothing else is left.
+        if (sameRing == null) disarm(context, doseId, FIRE_SPARE)
         remember(context, doseId, ringAt, ringStart, medName, dosage, snoozedUntil) // rearmAll re-arms from it
         return true
     }
 
     /**
-     * When this same ring is already set to go off, if that is still ahead. Set again, it must not come later:
+     * What this same ring is already set for. While that is still ahead, setting it again must not make it later:
      * restart messages and syncs ask for 10 s from then. Any app can send us some of those messages, and with
      * one every few seconds no dose ever rang. A snooze or a new time is another ring.
      */
-    private fun setFor(context: Context, doseId: Long, ringStart: Long, snoozedUntil: Long): Long? =
+    private fun setFor(context: Context, doseId: Long, ringStart: Long, snoozedUntil: Long): JSONObject? =
         runCatching { registry(context).getString(doseId.toString(), null)?.let(::JSONObject) }.getOrNull()
             ?.takeIf { it.optLong("triggerAt") == ringStart && it.optLong("snoozedUntil") == snoozedUntil }
-            ?.optLong("armedAt")
-            ?.takeIf { it > System.currentTimeMillis() }
 
     fun cancel(context: Context, doseId: Long): Boolean {
         val disarmed = disarm(context, doseId)
@@ -125,12 +127,15 @@ object AlarmScheduler {
 
     /** Cancels the alarm only. A fallback notification that's ringing keeps ringing. */
     fun disarm(context: Context, doseId: Long): Boolean {
-        val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-        for (fire in listOf(FIRE, FIRE_SPARE)) {
-            broadcast(context, doseId, fire, PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE)
-                ?.let { am.cancel(it); it.cancel() }
-        }
+        disarm(context, doseId, FIRE)
+        disarm(context, doseId, FIRE_SPARE)
         return forget(context, doseId)
+    }
+
+    private fun disarm(context: Context, doseId: Long, fire: String) {
+        val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        broadcast(context, doseId, fire, PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE)
+            ?.let { am.cancel(it); it.cancel() }
     }
 
     // --- surviving a reboot ---

@@ -207,6 +207,15 @@ class LateAlarmTest {
         assertTrue(alarm(7).triggerAtTime >= now + 5 * 60_000) // the shortest snooze
     }
 
+    @Test fun aSnoozeTakesTheSpareAway() {
+        val first = goesOff(7, -5_500) // in 5.5 seconds
+        AlarmScheduler.rearmAll(context) // a restart message in its last seconds sets a spare
+        deliver(first)
+        tap(7, R.id.alarm_snooze)
+
+        assertTrue(alarm(7).triggerAtTime >= now + 5 * 60_000) // the snooze is the only one left
+    }
+
     // --- in doubt it rings ---
 
     @Test fun aDoseThatIsDueAgainAfterAnAnswerRings() {

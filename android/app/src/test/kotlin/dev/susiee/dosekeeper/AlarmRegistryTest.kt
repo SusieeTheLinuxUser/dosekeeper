@@ -290,6 +290,10 @@ class AlarmRegistryTest {
         AlarmScheduler.rearmAll(context)
 
         assertEquals(listOf(due), armed())
+        // Android can send it up to 5 s late. A message in between sets the dose for 10 s later, and the spare stays.
+        deviceRegistry().edit().putString("6", entry(6).put("armedAt", due - 10_000).toString()).commit() // so it's past
+        AlarmScheduler.rearmAll(context)
+        assertEquals(due, armed().first())
     }
 
     @Test fun exactAlarmAccessGrantedAgainRearmsTheDeletedAlarms() {

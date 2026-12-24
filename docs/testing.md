@@ -116,8 +116,11 @@ while sleep 3; do adb -s <serial> shell am broadcast -n dev.susiee.dosekeeper/.B
   -a android.intent.action.QUICKBOOT_POWERON; done
 ```
 
-The dose must ring on time. One that came due while the phone was off rings 10 seconds after the first
-message. Less than 5 seconds between them is the hard case: Android moves an alarm that is set again then.
+The dose must ring on time. One that came due while the phone was off goes off 10 seconds after the first
+message. Right after a restart Android 9 and 12 handed it over 5 to 11 seconds later still, because every other
+app hears about the restart first. `dumpsys activity broadcasts` tells the two apart (`enq` and `disp`).
+
+Less than 5 seconds between the messages is the hard case: Android moves an alarm that is set again then.
 Android 9 is no good for that case, it moves the alarm back by itself. Take 12 or newer.
 
 ### A snooze answered as it ends
