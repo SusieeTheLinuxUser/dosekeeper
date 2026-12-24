@@ -209,11 +209,11 @@ class NextDoseWidgetTest {
         val hour = 60 * 60 * 1000L
         val (dueAt, ringsAt) = now - 3 * hour to now + 60_000
         AlarmScheduler.schedule(context, 1, ringsAt, "Alphazine", "", ringStart = dueAt, snoozedUntil = ringsAt)
-        val alarm = shadowOf(context.getSystemService(AlarmManager::class.java)).scheduledAlarms.single()
+        val alarm = ringAlarms(context).single()
         sync(now, dose(1, dueAt), dose(2, dueAt, "Betamol"))
         assertEquals(listOf("Snoozed until 12:01", "Alphazine"), shown().drop(1))
 
-        AlarmReceiver.recordFired(context, shadowOf(alarm.operation).savedIntent)
+        AlarmReceiver.recordFired(context, alarm.intent)
         assertEquals(listOf("Due now", "09:00 Alphazine"), shownAt(ringsAt).drop(1))
         assertEquals(ringsAt + 2 * hour + 1 + 5_000, redraws.single().triggerAtTime)
         assertEquals("Due now", shownAt(ringsAt + 2 * hour)[1])

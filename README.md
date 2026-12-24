@@ -14,6 +14,8 @@ trusted it. Everything here is shaped around that:
 - **`AlarmManager.setAlarmClock()`**, not `setExact` or a work queue. It's the only
   alarm API Android treats as a real user-facing alarm clock: exempt from Doze,
   unaffected by App Standby buckets, and visible in the status bar.
+- **A second alarm 3 minutes after each dose**, in case Android loses the first one. While a dose
+  rings, your phone can show that time as the next alarm. Your answer removes it.
 - **A foreground service does the ringing**, so a killed activity can't silence it,
   and it plays on the alarm audio stream so it's audible on silent/vibrate.
 - **A full-screen intent** takes over the lockscreen and turns the screen on. A

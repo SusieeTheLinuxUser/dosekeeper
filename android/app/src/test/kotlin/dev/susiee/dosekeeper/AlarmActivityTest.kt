@@ -170,8 +170,7 @@ class AlarmActivityTest {
 
         screen.findViewById<Button>(R.id.alarm_snooze).performClick()
 
-        val fired = shadowOf(context.getSystemService(AlarmManager::class.java)).scheduledAlarms
-            .map { it.triggerAtTime }.sorted()
+        val fired = ringAlarms(context).map { it.triggerAtTime }.sorted()
         // Only dose 8 got a snooze alarm; dose 7's original alarm is untouched -- the
         // answered dose was not re-armed.
         assertEquals(2, fired.size)

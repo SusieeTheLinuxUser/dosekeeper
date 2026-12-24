@@ -46,7 +46,7 @@ class AlarmRegistryTest {
     private fun prefsFile(c: Context, name: String) = java.io.File(c.dataDir, "shared_prefs/$name.xml")
 
     /** What's armed: dose alarm trigger times (setAlarmClock). */
-    private fun armed() = shadowOf(alarms).scheduledAlarms.map { it.triggerAtTime }.sorted()
+    private fun armed() = ringAlarms(context).map { it.triggerAtTime }.sorted()
 
     /** A restart: Android drops every alarm, the registry file stays. */
     private fun reboot() = shadowOf(alarms).scheduledAlarms.forEach { alarms.cancel(it.operation!!) }
@@ -262,19 +262,18 @@ class AlarmRegistryTest {
 
         assertEquals(listOf(now + 10_000), armed())
         // The alarm knows its own time too: a Taken after that must silence it (answeredOnItsWay).
-        val alarm = shadowOf(shadowOf(alarms).scheduledAlarms.single().operation).savedIntent
-        assertEquals(now + 10_000, alarm.getLongExtra("armedAt", 0))
+        assertEquals(now + 10_000, ringAlarms(context).single().intent.getLongExtra("armedAt", 0))
     }
 
     @Test fun inItsLastSecondsAnAlarmIsLeftAloneAndGetsASpare() {
         // Android sets no alarm less than 5 s ahead. Set again then, it came 5 s later each time.
         val due = System.currentTimeMillis() + 5_500
         AlarmScheduler.schedule(context, 6, due, "Med", "")
-        val first = shadowOf(alarms).scheduledAlarms.single()
+        val first = ringAlarms(context).single()
         AlarmScheduler.rearmAll(context)
 
         assertEquals(listOf(due, due), armed())
-        val spare = shadowOf(alarms).scheduledAlarms.single { it !== first } // so the first is still the same one
+        val spare = ringAlarms(context).single { it !== first } // so the first is still the same one
         // It knows that time too: a Taken after it must silence the spare (answeredOnItsWay).
         assertEquals(due, shadowOf(spare.operation).savedIntent.getLongExtra("armedAt", 0))
 

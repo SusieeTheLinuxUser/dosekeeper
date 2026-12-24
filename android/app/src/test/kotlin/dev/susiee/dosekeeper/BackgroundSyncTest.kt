@@ -177,7 +177,7 @@ class BackgroundSyncTest {
         )
         assertNull(current.errorCode)
         assertEquals(true, current.succeeded)
-        assertEquals(1, alarms.scheduledAlarms.size)
+        assertEquals(1, ringAlarms(context).size)
         field("engine").set(BackgroundSync, null)
     }
 }

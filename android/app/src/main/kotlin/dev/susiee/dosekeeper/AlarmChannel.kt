@@ -51,6 +51,12 @@ object AlarmChannel {
                 }
             }
 
+            /** For a dose that was moved after its alarm got lost. If that one has been set again, it still rings. */
+            "cancelSecondAlarm" -> {
+                AlarmScheduler.cancelSecond(context, call.argument<Number>("doseId")!!.toLong())
+                result.success(true)
+            }
+
             /** Outcomes the native alarm screen recorded while Dart wasn't running. */
             "readPendingActions" -> {
                 val copies = listOf(

@@ -10,13 +10,14 @@ exception: never ring a dose that was already taken, because that can cause a do
 
 ## The path of one dose
 
-1. `DoseScheduler.sync()` (Dart) writes the coming doses to the database and arms one alarm each.
+1. `DoseScheduler.sync()` (Dart) writes the coming doses to the database and arms each one. Those of the next
+   2 days get [a second alarm](#the-second-alarm) too.
 2. `AlarmReceiver` gets the alarm, records that it fired, and starts `AlarmService`.
 3. `AlarmService` rings in the foreground. Its notification opens `AlarmActivity` over the lock screen.
 4. Taken or Snooze is saved natively. The next sync writes it to the database.
 
-Every dose has its own database id, and that id is also the id of its alarm. Doses due at the
-same minute have one alarm each but share one screen, and Taken/Snooze there applies to all
+Every dose has its own database id, and that id is also the id of its alarms. Doses due at the
+same minute have their own alarms but share one screen, and Taken/Snooze there applies to all
 that are listed.
 
 ## Arming (Dart)
@@ -27,7 +28,8 @@ that are listed.
   Kotlin: two copies would drift apart.
 - **`DoseScheduler.horizon` is 8 days.** It must stay longer than any gap between syncs. Over a
   week means a weekly medicine's next dose is armed when the last one fires, and doesn't depend
-  on the inexact daily safety net. Android allows about 500 alarms per app.
+  on the inexact daily safety net. Android allows 500 alarms per app. With the second alarms that is
+  enough for 49 doses a day.
 - **Build a time from date parts** (`DoseScheduler.slot`), never by adding a `Duration` to
   midnight. When the clocks change, 24 hours later is an hour off, and a dose an hour off its
   slot is deleted as an orphan. `Medication.coversSlot` compares instants for the same reason,
@@ -122,6 +124,49 @@ What the app does about it:
   each one makes the app sync (about 0.4 seconds). With 3 a second, Android 9 fell behind by half a minute
   each minute, and a dose came that much later. Android 12 kept up, and 16 lets alarms go first.
 
+### The second alarm
+
+From Android 14 on, an alarm is lost if the app's process hasn't reported to Android 10 seconds after its start.
+Up to 13, Android starts the app again. But an app that hangs for over a minute while it loads can lose the alarm
+there too. So `AlarmScheduler.schedule` sets a second alarm (`FIRE_AGAIN`) 3 minutes after the first, for every
+dose and snooze of the next 2 days. Tried on emulators on 2026-12-24. The app was held still when Android started
+it for the dose:
+
+| Held still | Android | Without the second alarm | With it |
+|---|---|---|---|
+| for 12 seconds, before it reported | 14, 15, 16 | **20 of 20 silent** | 24 of 24 rang, 3 minutes late |
+| | 9, 12, 13 | 10 of 10 rang, 10 seconds late | the same |
+| for 75 seconds, while it loaded | 9, 12 | **4 of 4 silent** | 4 of 4 rang, 3 minutes late |
+| for 20 seconds, while it loaded | 14, 16 | 5 of 5 rang, 20 seconds late | the same |
+| for 12 seconds, while it loaded, without the battery exemption | 12, 13 | 7 of 7 only the backup notification | 10 of 10 rang, 3 minutes late |
+| for 12 seconds, then for 8 at the second alarm | 16 | | 4 of 4 rang, 3 minutes late |
+| for 12 seconds both times | 16 | | **4 of 4 silent** |
+| not at all | 9, 12, 16 | 6 of 6 rang on time | the same |
+
+- **A dose that rings by then rings on.** Whatever cancels the first alarm cancels the second one too (`disarm`), so
+  it can't ring after an answer, and no wrong time stays on the lock screen. If it is on its way already,
+  `answeredOnItsWay` drops it: it carries the first one's `armedAt`.
+- **Moved, or another time zone, after the first alarm got lost:** the second one would ring at the old time, so the
+  next sync cancels it (`_reconcileOrphanedDoses`). **Only that one, never the first.** If the phone was off during
+  a flight east, the restart sets the first one again, and that is the only ring this dose gets: in the new time
+  zone its time is long over. Tried on Android 9, 12 and 16: with both cancelled this dose stayed silent, 5 of 5.
+  With only the second one cancelled it rang, 5 of 5.
+- **A dose that rings on the backup notification** (`notifyInstead`) rings in the service from the second alarm on.
+  Then it comes off the notification (`refreshRinging`). Without that step, two sounds played at once on Android 13.
+- **Not at the same moment.** If the app is still too slow, both are gone.
+- **Not sooner than 3 minutes.** After two crashes within 2 minutes, Android starts the app for no alarm any more
+  until the user opens it or the phone restarts. So two alarms close together could turn one bad moment into silent
+  days. Tried with an app that crashes at both alarms of a dose: a minute apart, the next medicine stayed silent, and
+  3 minutes apart it rang. Android's 2 minutes don't count deep sleep, so on a sleeping phone two real crashes can
+  still do that, whatever the delay is.
+- **Only 2 days,** because of the 500. Normally there is a sync every day. If that one gets lost, a weekly dose
+  can have only its first alarm.
+- If Android refuses the second alarm, that is only logged. The first one counts. Android 12 does that when
+  "Alarms & reminders" is off.
+- While a dose rings, the lock screen and the status bar show an alarm 3 minutes after it. The answer removes it.
+- **Known, not solved:** an app that is too slow both times stays silent. Only a sync or a restart within the 2 hours
+  sets that dose again. Nobody knows how often a real phone is that slow.
+
 ### Tried and left out: the fast line
 
 Up to Android 13 there is a second, much shorter line, for a broadcast with `Intent.FLAG_RECEIVER_FOREGROUND`.
@@ -147,9 +192,7 @@ the flag wins some seconds after a restart, and can make any dose on any day sil
 - The flag only on alarms set after a restart: the same risk, just when the phone is slowest.
 - A service started straight from the alarm doesn't wait in line. But Android gives up on it too if the app's
   process hasn't reported after 10 seconds (from its source, not tried).
-- **Android 16 has this hole already, without the flag.** If the app's process hasn't reported 10 seconds
-  after its start, the alarm is gone. That made 4 of 6 tries silent, and a spare that was set by chance saved
-  the other two. Android 9 starts the app again, and the dose rings. Known, not solved.
+- **From Android 14 on this hole is there without the flag too.** That is what the second alarm is for.
 
 ## Ringing (native)
 
@@ -192,7 +235,8 @@ the flag wins some seconds after a restart, and can make any dose on any day sil
   - With the app open and the phone unlocked, Android shows a notification instead of the
     screen. That is normal.
 - **The Android 12 backup** (`AlarmService.notifyInstead`). Without "Alarms & reminders" the alarm
-  is inexact (it can be late), and Android may refuse to start the service. A notification then
+  is inexact (it can be late), and Android may refuse to start the service. Android 12 and 13 also refuse it when
+  the app took over 10 seconds to load and isn't exempt from battery optimisation. A notification then
   rings on its own and opens the alarm screen, which starts the service.
   - It lists **every** dose due. With one shared entry, a second dose replaced the first.
   - It has its own id (4244). Stopping the service removes whatever has the service's id (4242),

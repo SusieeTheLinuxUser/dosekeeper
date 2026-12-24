@@ -18,6 +18,7 @@ void main() {
   var armed = <int, int>{}; // doseId -> triggerAt millis
   var ringStarts = <int, int>{}; // doseId -> ringStart millis
   var cancelled = <int>[];
+  var secondCancelled = <int>[]; // only the second alarm of these
   var scheduleCalls = 0;
   var pendingActions = <Map<String, dynamic>>[];
   int? failAckId;
@@ -73,6 +74,9 @@ void main() {
             armed.remove(id);
             cancelled.add(id);
             return null;
+          case 'cancelSecondAlarm':
+            secondCancelled.add(args['doseId'] as int);
+            return true;
           case 'readPendingActions':
             if (failReadPending) throw PlatformException(code: 'read_failed');
             return pendingActions;
@@ -114,6 +118,7 @@ void main() {
     armed = {};
     ringStarts = {};
     cancelled = [];
+    secondCancelled = [];
     scheduleCalls = 0;
     pendingActions = [];
     failAckId = null;
@@ -731,6 +736,24 @@ void main() {
     expect(armed.containsKey(removed.id), isFalse);
     expect(armed.containsValue(ms(DateTime(2026, 11, 10, 9, 0))), isTrue,
         reason: 'the kept 09:00 dose stays armed');
+  });
+
+  test('a dose that was moved after its alarm got lost no longer rings at its old time', () async {
+    final at = DateTime(2026, 11, 9, 9, 0);
+    final meds = [for (var i = 0; i < 3; i++) await addMed()];
+    final [lost, snoozed, notMoved] = [for (final m in meds) (await db.ensureDose(m, at))!];
+    await db.setDoseFiredAt(snoozed, at);
+    for (final id in meds.take(2)) {
+      await db.upsertMedication(Medication(
+          id: id, name: 'Test med', timesOfDay: const [720], daysOfWeek: Medication.everyDay));
+    }
+
+    await scheduler.sync(now: DateTime(2026, 11, 9, 9, 1));
+    expect(secondCancelled, [lost], reason: 'the snooze still needs its second alarm');
+    expect(cancelled, isEmpty,
+        reason: 'after a restart, the first alarm can be set again and be the only ring');
+    expect((await db.dose(lost))?.status, DoseStatus.pending, reason: 'history is never deleted');
+    expect(armed.keys, contains(notMoved));
   });
 
   test('deleting a med cancels its still-armed alarms', () async {
