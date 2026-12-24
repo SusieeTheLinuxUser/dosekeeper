@@ -330,6 +330,14 @@ class LateAlarmTest {
         assertTrue(players.single().isPlaying)
     }
 
+    @Test fun aSnoozeOfAMovedDoseKeepsItsSecondAlarm() {
+        deliver(goesOff(7, 5_000))
+        tap(7, R.id.alarm_snooze)
+        channel("cancelSecondAlarm", "doseId" to 7L) // the sync doesn't know yet that it rang
+
+        assertEquals(listOf(7L), secondAlarms(context).map { it.doseId })
+    }
+
     @Test fun onlyTheNextTwoDaysHaveSecondAlarms() {
         // Android allows 500 alarms per app: with one for each dose of the 8 days, 32 doses a day would be too many.
         val day = 24 * 60 * 60_000L

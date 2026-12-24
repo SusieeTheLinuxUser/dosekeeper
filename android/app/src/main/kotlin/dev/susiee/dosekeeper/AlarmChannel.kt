@@ -51,9 +51,13 @@ object AlarmChannel {
                 }
             }
 
-            /** For a dose that was moved after its alarm got lost. If that one has been set again, it still rings. */
+            /**
+             * For a dose that was moved after its alarm got lost. If that one has been set again, it still rings.
+             * Not for a dose that did ring, which the sync may not know yet: a snooze needs its second alarm.
+             */
             "cancelSecondAlarm" -> {
-                AlarmScheduler.cancelSecond(context, call.argument<Number>("doseId")!!.toLong())
+                val doseId = call.argument<Number>("doseId")!!.toLong()
+                if (!FiredAlarmEvents.hasFired(context, doseId)) AlarmScheduler.cancelSecond(context, doseId)
                 result.success(true)
             }
 

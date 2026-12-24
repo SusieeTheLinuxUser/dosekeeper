@@ -68,8 +68,8 @@ Break one of these and a dose can stay silent, or ring after it was taken.
   Android sets none less than 5 seconds ahead.
 - Every dose of the next 2 days has a second alarm 3 minutes after the first (`FIRE_AGAIN`): Android 14+ loses an
   alarm when the app takes over 10 seconds to start. Not sooner: after two crashes within 2 minutes, Android gives
-  the app no alarms until the user opens it. What cancels the first one cancels it too. A past dose that was moved
-  loses only the second: after a restart, the first can be the only ring it gets.
+  the app no alarms until the user opens it. What cancels the first one cancels it too. A past dose that never rang
+  and was moved loses only the second: after a restart, the first can be the only ring it gets.
 - A dose that is no longer on the schedule: cancel its alarm first, delete the row only after that
   worked, and only while it is still pending. Never delete answered or missed doses.
   The one exception: unanswered doses that came due during the current pause (docs/screens.md).
