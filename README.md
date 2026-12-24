@@ -86,9 +86,10 @@ Requires the Android SDK and Flutter 3.x.
 
 ## Status
 
-Early. A test alarm has rung once on real hardware, screen-on and locked, and it worked.
-That's one data point, not proof — **verify it on your own device before relying on it**,
-including at least one overnight test, before you drop your existing reminders.
+Early. On one real phone a test alarm rang, screen-on and locked, and after that the alarms
+rang on time for two whole nights. That's one phone, not proof — **verify it on your own
+device before relying on it**, including at least one overnight test, and keep a backup
+reminder.
 
 ## Licence
 

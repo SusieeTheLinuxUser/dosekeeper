@@ -20,7 +20,7 @@ import io.flutter.plugin.common.MethodChannel
  * a daily safety net, a reboot. Dart owns the schedule and the database, so the
  * scheduling rules are NOT ported to Kotlin -- this only gives Dart a chance to run
  * without the user opening the app. Without it, alarms (armed [DoseScheduler.horizon]
- * = 3 days ahead) simply stop if the app isn't opened for 3 days, and stay on the old
+ * = 8 days ahead) simply stop if the app isn't opened for 8 days, and stay on the old
  * wall-clock time after a time-zone change.
  *
  * Main thread only: every field is touched from the main looper.
@@ -182,7 +182,7 @@ object BackgroundSync {
      * weekly-only medication can have no alarm for days, so no alarm fires to trigger
      * a sync; inexact needs no permission, and is deliberately not setAlarmClock (that
      * would show the user a fake next alarm). Worst case Android stretches it to
-     * ~42 h, still inside the 72 h horizon.
+     * ~42 h, still inside the 8-day horizon.
      *
      * Not re-armed by a firing dose alarm: its sync can be lost if the process dies
      * once ringing stops, and a daily med would then push this back forever.

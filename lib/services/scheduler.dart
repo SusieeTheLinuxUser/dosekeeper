@@ -569,11 +569,14 @@ class DoseScheduler {
     lastRestoreSyncError = null;
     await applyPendingAlarmActions();
     await _applyFiredAlarmEvents();
-    await _db.replaceAll(backup.medications, backup.doses, backup.prnLogs);
+    final unanswered =
+        await _db.replaceAll(backup.medications, backup.doses, backup.prnLogs);
+    // Nothing here may fail: an error would skip the sync below, and with it the cancelling
+    // of the old alarms. Only doses due by now: a later one rings by itself, once.
     final at = now ?? DateTime.now();
     _ringAgain.addAll([
-      for (final d in await _db.upcomingPendingDoses(at.subtract(Dose.missedAfter), at))
-        if (d.id != null) d.id!,
+      for (final MapEntry(key: id, value: due) in unanswered.entries)
+        if (due.isBefore(at) && !due.isBefore(at.subtract(Dose.missedAfter))) id,
     ]);
     // The replacement is committed by now, and sync() arms the restored alarms
     // before it rethrows a failed pre-step (a refused answer acknowledgement).
