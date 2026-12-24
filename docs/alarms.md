@@ -86,8 +86,9 @@ sound in `AlarmService` too.
 - **A ring of a dose that was deleted** (a restore, a changed schedule) is cancelled once more. Just
   after a restart Android can deliver an alarm 10 seconds late, even one that was cancelled meanwhile.
   It then came back at every restart until its 2 hours were over, because no sync knew its id.
-  - An id this database never gave out is left alone (`doseWasDeleted`). Android starts a new file
-    when the database is damaged, and then the old alarms are all the user has left.
+  - An id higher than any this database has used is left alone (`doseWasDeleted`). Android starts a
+    new file when the database is damaged, and then the old alarms are all the user has left. Every
+    sync uses up ids, so theirs are higher, unless the old file broke in about its first week.
 
 ## Ringing (native)
 

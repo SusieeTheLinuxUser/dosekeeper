@@ -343,8 +343,8 @@ class DoseDatabase {
   }
 
   /// Whether this database had dose [id] once, and a restore or a changed schedule deleted it.
-  /// False for an id it never gave out: Android starts a new file when this one is damaged, and
-  /// then the alarms from before are all the user has left.
+  /// False for an id higher than any it has used: Android starts a new file when this one is
+  /// damaged, and then the alarms from before are all the user has left.
   Future<bool> doseWasDeleted(int id) async {
     final db = await database;
     final rows = await db.rawQuery(
