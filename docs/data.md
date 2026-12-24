@@ -115,7 +115,8 @@ milliseconds when there are any.
 where the backup goes.
 
 **Known and left alone:** if the app was closed right after step 2, an old alarm can still ring until
-the next sync. A Taken on it belongs to a dose that is gone, so the restored dose rings all the same.
+the next sync, at the latest the one 3 seconds after that ring. A Taken on it belongs to a dose that is
+gone, so the restored dose rings all the same.
 
 An error after step 2 is not a failed restore. The message must say that the data is back but the
 alarms may not be (`lastRestoreSyncError`). Never say "Alarms re-armed" then. The page can't be left

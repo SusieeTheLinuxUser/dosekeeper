@@ -342,6 +342,18 @@ class DoseDatabase {
     return rows.isNotEmpty;
   }
 
+  /// Whether this database had dose [id] once, and a restore or a changed schedule deleted it.
+  /// False for an id it never gave out: Android starts a new file when this one is damaged, and
+  /// then the alarms from before are all the user has left.
+  Future<bool> doseWasDeleted(int id) async {
+    final db = await database;
+    final rows = await db.rawQuery(
+        "SELECT 1 FROM sqlite_sequence WHERE name = 'doses' AND seq >= ? "
+        'AND NOT EXISTS (SELECT 1 FROM doses WHERE id = ?)',
+        [id, id]);
+    return rows.isNotEmpty;
+  }
+
   /// Only a restore creates this queue. A crash or failed cancel leaves the
   /// old ids available for the next sync, even though their doses are gone.
   Future<List<int>> _leftByRestore() async {

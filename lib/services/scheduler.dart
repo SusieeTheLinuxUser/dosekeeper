@@ -271,6 +271,9 @@ class DoseScheduler {
     final events = await AlarmBridge.readFiredEvents();
     for (final event in events) {
       await _db.setDoseFiredAt(event.doseId, event.firedAt);
+      // Android can deliver an alarm seconds late, just after a restart say. Cancelled meanwhile,
+      // it still rings, and would again after every restart: no sync knows a dose that is gone.
+      if (await _db.doseWasDeleted(event.doseId)) await AlarmBridge.cancelDose(event.doseId);
       await AlarmBridge.ackFiredEvent(event);
     }
   }

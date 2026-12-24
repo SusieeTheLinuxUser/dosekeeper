@@ -83,6 +83,11 @@ sound in `AlarmService` too.
   earlier time is stored first.
 - The first ring counts. A snooze or a restart before the first unlock keeps that time. Only a restore
   leaves it out, for a dose that rings again.
+- **A ring of a dose that was deleted** (a restore, a changed schedule) is cancelled once more. Just
+  after a restart Android can deliver an alarm 10 seconds late, even one that was cancelled meanwhile.
+  It then came back at every restart until its 2 hours were over, because no sync knew its id.
+  - An id this database never gave out is left alone (`doseWasDeleted`). Android starts a new file
+    when the database is damaged, and then the old alarms are all the user has left.
 
 ## Ringing (native)
 

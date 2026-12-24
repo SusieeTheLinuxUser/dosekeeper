@@ -525,15 +525,37 @@ void main() {
     expect(firedAtWhenAck[id], firedAt,
         reason: 'if SQLite fails before this point, the native event must remain');
     expect(firedEvents, isEmpty);
+    expect(cancelled, isEmpty, reason: 'it still rings: this sync runs 3 s after it started');
   });
 
-  test('a fired event for a missing dose is acknowledged', () async {
+  test('a fired event for an unknown dose is acknowledged, and its alarm is left alone', () async {
+    // Android starts a new database file when this one is damaged. The old alarms still ring.
     firedEvents = [
       {'doseId': 987654, 'firedAt': ms(DateTime(2026, 11, 9, 9, 0))},
     ];
 
     await scheduler.sync(now: DateTime(2026, 11, 9, 9, 1));
 
+    expect(firedEvents, isEmpty);
+    expect(cancelled, isEmpty);
+  });
+
+  test('an alarm that was cancelled on its way, and rings all the same, is cancelled again',
+      () async {
+    final id = (await db.ensureDose(await addMed(), DateTime(2026, 11, 9, 9, 0)))!;
+    await db.replaceAll(const [], const [], const []); // a restore
+    await scheduler.sync(now: DateTime(2026, 11, 9, 9, 0));
+    expect(cancelled, [id]);
+    firedEvents = [
+      {'doseId': id, 'firedAt': ms(DateTime(2026, 11, 9, 9, 0, 5))},
+    ];
+    failCancelOnce = 1;
+    await expectLater(
+        scheduler.sync(now: DateTime(2026, 11, 9, 9, 0, 8)), throwsA(isA<PlatformException>()));
+    expect(firedEvents, isNotEmpty, reason: 'or no later sync would cancel it');
+
+    await scheduler.sync(now: DateTime(2026, 11, 9, 9, 1));
+    expect(cancelled, [id, id], reason: 'or it rings again after every restart');
     expect(firedEvents, isEmpty);
   });
 
