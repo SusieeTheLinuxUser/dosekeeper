@@ -44,6 +44,7 @@ class AlarmService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val before = ringing.keys.toSet() // the store below already has a dose that starts ringing only now
         restoreRinging()
         when (intent?.action) {
             ACTION_RING -> {
@@ -59,7 +60,11 @@ class AlarmService : Service() {
                     }
                     resumeRinging()
                 } else {
-                    startRinging(intent)
+                    // Answered on Today since the receiver looked. Read now: ringing clears that mark.
+                    val answered = AlarmScheduler.answeredOnItsWay(this, intent)
+                    startRinging(due, again = due.id in before)
+                    // Only now: Android crashes an app that ends this service without ever showing it.
+                    if (answered) cancelFallback(this, due.id)
                 }
             }
             ACTION_STOP -> {
@@ -82,9 +87,14 @@ class AlarmService : Service() {
         return START_REDELIVER_INTENT
     }
 
-    private fun startRinging(intent: Intent) {
-        val due = dueFrom(intent)
-        Log.i(TAG, "ringing dose=${due.id} med=${due.name}")
+    /**
+     * [again]: this dose rings already. Its alarm can come twice: armed once more (a restart, a sync)
+     * while Android was still delivering the first one. Then the sound goes on, it doesn't start over.
+     */
+    private fun startRinging(due: Due, again: Boolean) {
+        // In doubt it does start over: a player that broke since is silent.
+        val playing = again && runCatching { player?.isPlaying }.getOrNull() == true
+        Log.i(TAG, if (playing) "dose ${due.id} rings already" else "ringing dose=${due.id} med=${due.name}")
 
         // Two doses due at the same instant each call this once. Both stay listed, so the
         // alarm screen shows both: it used to show only the latest, and the other dose
@@ -93,7 +103,7 @@ class AlarmService : Service() {
         val active = ringingStore.add(due)
         ringing.clear()
         active.forEach { ringing[it.id] = it }
-        refreshRinging(restartSound = true)
+        refreshRinging(restartSound = !playing)
     }
 
     private fun restoreRinging() {

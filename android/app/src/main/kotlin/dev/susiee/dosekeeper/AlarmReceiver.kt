@@ -27,6 +27,12 @@ class AlarmReceiver : BroadcastReceiver() {
             BackgroundSync.request(context, delayMs = RING_FIRST_DELAY_MS)
             return
         }
+        if (AlarmScheduler.answeredOnItsWay(context, intent)) {
+            Log.i(TAG, "dose $doseId was answered while its alarm was on its way")
+            // No forget(): by now the registry can hold the snooze that replaced this alarm.
+            BackgroundSync.request(context, delayMs = RING_FIRST_DELAY_MS)
+            return
+        }
 
         recordFired(context, intent)
 
