@@ -35,6 +35,7 @@ Look at `rang` (`fired_at`) before you ask the user "did it ring?":
 - **It is empty:** the time may still wait natively, because only a sync copies it to the database. Look
   for `fired_at_<dose id>` before you say it never rang:
   `adb -s <serial> shell run-as dev.susiee.dosekeeper cat /data/user_de/0/dev.susiee.dosekeeper/shared_prefs/dosekeeper_native.xml`
+  An alarm that came only after the dose was answered leaves no time at all.
 
 An alarm on ColorOS can arrive minutes late: its own alarm helper once held back a test alarm. Check the
 database before you call a late ring a bug in the app.
@@ -90,6 +91,18 @@ adb -s <serial> shell dumpsys battery reset          # always, or the fake stays
 4. Unlock without a screen: `input keyevent KEYCODE_WAKEUP`, swipe up, `input text <PIN>`, Enter.
    Remove the PIN with `locksettings clear --old <PIN>`.
 
+### An alarm that arrives late
+
+It takes a second app with a receiver that sleeps for 9 seconds. Send it a broadcast 2 or 3 seconds
+before the dose: `adb -s <serial> shell am broadcast -n <app>/<receiver>`. The alarm then arrives when
+that receiver is done.
+
+- Up to Android 13 one such receiver is enough.
+- From 14 on it takes five, each in its own process (`android:process`) that already runs, and
+  `--receiver-foreground` in the command.
+
+The log then says "ringing", "rings already" or "was answered while its alarm was on its way".
+
 ### The Android 12 backup notification
 
 1. `flutter build apk --debug`, then `adb -s <serial> install -r …/app-debug.apk`.
@@ -126,6 +139,8 @@ cancelled, a restore, swiping away the missed-dose notification, the low-battery
 - Alarms after a restart: app closed, then with the phone still locked. ColorOS may not send
   `LOCKED_BOOT_COMPLETED` to an app that may not auto-launch. Open the app once after installing,
   `adb reboot`, unlock, don't open the app, and compare `dumpsys alarm`.
+- One ring for an alarm that comes late or twice, and none for a dose that was answered before it came
+  (seen on emulators only).
 - Sync with the app closed, and whether swiping the app away on ColorOS deletes the alarms like a
   force-stop does.
 - Two doses at one minute: answer one on Today, and the open alarm screen drops it. Answer the

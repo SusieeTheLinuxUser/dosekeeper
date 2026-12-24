@@ -76,19 +76,46 @@ that are listed.
 missed dose can be told apart: if it is still missing after a sync, Android never delivered the
 alarm, and Today and History say "alarm may not have rung". With it, the alarm arrived and was probably ignored. It is written before
 the sound starts, so it doesn't prove that anyone could hear it. If the user heard nothing, look at the
-sound in `AlarmService` too.
+sound in `AlarmService` too. An alarm that is dropped (see below) leaves no record.
 
 - The native record stays until SQLite has the time (`readFiredEvents`, then `ackFiredEvent`).
 - Both copies of the preferences are read (see [reboot.md](reboot.md)). If they differ, the
   earlier time is stored first.
 - The first ring counts. A snooze or a restart before the first unlock keeps that time. Only a restore
   leaves it out, for a dose that rings again.
-- **A ring of a dose that was deleted** (a restore, a changed schedule) is cancelled once more. Just
-  after a restart Android can deliver an alarm 10 seconds late, even one that was cancelled meanwhile.
-  It then came back at every restart until its 2 hours were over, because no sync knew its id.
+- **A ring of a dose that was deleted** (a restore, a changed schedule) is cancelled once more. The old
+  alarm can ring before its cancel, if the app was closed in between, and in doubt it rings even after
+  it. It then came back at every restart until its 2 hours were over, because no sync knew its id.
   - An id higher than any this database has used is left alone (`doseWasDeleted`). Android starts a
     new file when the database is damaged, and then the old alarms are all the user has left. Every
     sync uses up ids, so theirs are higher, unless the old file broke in about its first week.
+
+## An alarm can arrive late, or twice
+
+Android sends an alarm on time, but can hand it to the app much later: 18 seconds were seen after a
+restart. An alarm that was sent can't be cancelled or changed any more.
+
+- Up to Android 13 all apps wait in one line, so one slow app holds up everybody's alarms.
+- From 14 on that takes about four slow apps at once, or this app itself: Android holds its next
+  broadcast until `goAsync()` in `BootReceiver` is done (up to 9 seconds).
+
+What the app does about it:
+
+- **Twice.** A restart or a sync in that gap can't see the alarm, and sets the dose again. Leave that as
+  it is: not setting it again would risk a silent dose. When the second alarm comes, the dose already
+  rings, and `AlarmService` lets its sound go on. In any other case the sound starts: for another dose,
+  after the app was killed, or when the player broke. The alarm that ends a snooze is different: it starts
+  the sound only if there is no player yet.
+- **Answered in that gap.** `AlarmReceiver` drops an alarm if the dose was answered or cancelled after it
+  went off (`answeredOnItsWay`). That is no ring: no `fired_at`, and no `forget`, because the registry
+  can hold the snooze that replaced it. `AlarmService` looks once more, for a tap in between.
+- **What the answer is compared with** is `armedAt` in the alarm: the time it was set for, or an older
+  answer's time if that is later. Without the second part, an Undo after the clock was set back would
+  stay silent. Never check only whether there is an answer: a snooze leaves one too, and its own alarm
+  must ring. An alarm without `armedAt` was set by an older version of the app, and rings.
+- Known and left alone: the Android 12 backup notification starts its sound over when an alarm comes
+  twice, as Android 12 does on every update. Don't stop that with `setOnlyAlertOnce`: Android then turns
+  the sound off.
 
 ## Ringing (native)
 
@@ -164,8 +191,9 @@ sound in `AlarmService` too.
   doses, it gets no buttons.
 - **`dosekeeper_answered_doses`** remembers answers for 2 days, for an alarm screen that Android
   rebuilds from its first intent after killing it. An older rebuilt screen closes itself. The
-  mark is cleared each time the dose fires or rings, so it can't hide a ringing dose. Only its
-  presence counts, not its time: the clock can be set back between the ring and the answer.
+  mark is cleared each time the dose fires or rings, so it can't hide a ringing dose. For the screen
+  only its presence counts, not its time: the clock can be set back between the ring and the answer.
+  `AlarmReceiver` compares its time with the alarm's `armedAt`, `RingingDoseStore` with the ring's start.
 - **In Dart, use `DoseScheduler.silence`,** not `AlarmBridge.cancelDose` alone: it also tells the
   widget. Turn the alarm off before anything else, because the app can be gone a moment later.
 - **Undo** puts a dose back to pending only if nothing newer answered it (`revertDoseToPending`).
