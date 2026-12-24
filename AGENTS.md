@@ -68,12 +68,16 @@ Break one of these and a dose can stay silent, or ring after it was taken.
   someone takes a double dose.
 
 **Ringing**
-- `AlarmReceiver` records `fired_at` before anything else. It is the only proof that Android delivered
-  an alarm. It doesn't prove that the sound played.
+- `AlarmReceiver` records `fired_at` before anything else, except for an alarm it drops. It is the only
+  proof that Android delivered an alarm. It doesn't prove that the sound played.
 - Keep the alarm stream, the foreground service, the full-screen intent, the native alarm screen and
   full volume by default. Back must not close that screen (code and manifest).
 - No `goAsync()` in `AlarmReceiver`, and nothing slow before the ring. The ring never waits for storage.
 - Free the old player before every new ring, or Taken can't stop the sound.
+- Android can hand over an alarm many seconds late, and then it can't be cancelled any more. Drop it only
+  if the dose was answered after it went off (`armedAt`), or for a snooze that was answered or is over its
+  2 hours (`suppressSnooze`). A second alarm for a dose that already rings leaves the sound alone.
+  Everything else rings.
 - Several doses can be due at once. The ring, the alarm screen and the Android 12 backup notification
   must list all of them, and answering some keeps it ringing for the rest.
 - A dose leaves the restart registry only after `RingingDoseStore` has it on disk.

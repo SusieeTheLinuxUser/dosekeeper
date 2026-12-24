@@ -26,6 +26,7 @@ object AlarmScheduler {
     const val EXTRA_DOSAGE = "dosage"
     const val EXTRA_TRIGGER_AT = "triggerAt"
     const val EXTRA_SNOOZED_UNTIL = "snoozedUntil"
+    private const val EXTRA_ARMED_AT = "armedAt" // when it goes off, or a later answer: see answeredOnItsWay
 
     private fun broadcast(context: Context, doseId: Long, flags: Int): PendingIntent? {
         val intent = Intent(context, AlarmReceiver::class.java).apply {
@@ -57,6 +58,8 @@ object AlarmScheduler {
             putExtra(EXTRA_DOSAGE, dosage)
             putExtra(EXTRA_TRIGGER_AT, ringStart)
             putExtra(EXTRA_SNOOZED_UNTIL, snoozedUntil)
+            // An answer can look newer than this alarm although it was undone: the clock was set back since.
+            putExtra(EXTRA_ARMED_AT, maxOf(triggerAtMillis, AlarmActivity.answeredAt(context, doseId)))
         }
         val operation = PendingIntent.getBroadcast(
             context,
@@ -176,6 +179,16 @@ object AlarmScheduler {
             ?.let { JSONObject(it).optLong("snoozedUntil", 0L) }
             ?: RingingDoseStore(context).snoozedUntil(doseId)
 
+    /**
+     * True when the dose was answered or cancelled after [alarm] went off, but before it reached the app.
+     * Android can be that slow (18 s seen, after a restart), and an alarm it has sent can't be cancelled any
+     * more. An answer from before that is about an earlier ring, and this alarm must ring: it ends a snooze,
+     * or was set after an Undo. So must one that an older version armed, which has no such time.
+     */
+    internal fun answeredOnItsWay(context: Context, alarm: Intent): Boolean =
+        AlarmActivity.answeredAt(context, alarm.getLongExtra(EXTRA_DOSE_ID, -1L)) >
+            alarm.getLongExtra(EXTRA_ARMED_AT, Long.MAX_VALUE)
+
     // A restart can interrupt cancellation after the answer was committed. The
     // answered marker alone is ambiguous here because Snooze also writes it.
     internal fun suppressSnooze(
@@ -242,8 +255,8 @@ object AlarmScheduler {
         // Their alarm fired, so the registry forgot them, and Android doesn't restart the
         // ringing service after either. Without this they never rang again. Same delay as
         // a late dose above; restore() leaves out answered and missed ones. Not one this
-        // process still rings: BOOT_COMPLETED follows LOCKED_BOOT_COMPLETED, and re-arming
-        // that would restart its sound.
+        // process still rings (BOOT_COMPLETED follows LOCKED_BOOT_COMPLETED): it needs no
+        // second alarm.
         for (dose in RingingDoseStore(context).restore(now)) {
             if (dose.id in rearmed || AlarmService.isRinging(dose.id)) continue
             schedule(context, dose.id, now + BOOT_RING_DELAY_MS, dose.name, dose.dosage, ringStart = dose.triggerAt, snoozedUntil = dose.snoozedUntil)

@@ -35,6 +35,7 @@ Look at `rang` (`fired_at`) before you ask the user "did it ring?":
 - **It is empty:** the time may still wait natively, because only a sync copies it to the database. Look
   for `fired_at_<dose id>` before you say it never rang:
   `adb -s <serial> shell run-as dev.susiee.dosekeeper cat /data/user_de/0/dev.susiee.dosekeeper/shared_prefs/dosekeeper_native.xml`
+  An alarm that the app drops, because its dose was answered first, records no new time. The log says so.
 
 An alarm on ColorOS can arrive minutes late: its own alarm helper once held back a test alarm. Check the
 database before you call a late ring a bug in the app.
@@ -90,6 +91,23 @@ adb -s <serial> shell dumpsys battery reset          # always, or the fake stays
 4. Unlock without a screen: `input keyevent KEYCODE_WAKEUP`, swipe up, `input text <PIN>`, Enter.
    Remove the PIN with `locksettings clear --old <PIN>`.
 
+### An alarm that arrives late
+
+It takes a second app with receivers that sleep for 9 seconds. Send this 2 or 3 seconds before the dose:
+
+```bash
+# up to Android 13 one receiver is enough
+adb -s <serial> shell am broadcast -n <app>/<receiver>
+# from 14 on it takes five at once, each in its own process (android:process) that already runs
+adb -s <serial> shell 'for n in 1 2 3 4 5; do am broadcast --receiver-foreground -n <app>/<receiver>$n & done; wait'
+```
+
+The alarm arrives when a receiver is done. Compare the time of "alarm fired" in the log with the dose's:
+if they match, the alarm wasn't late and the try proves nothing. Right after it, the log says what the app
+made of it: "ringing", "rings already" or "was answered while its alarm was on its way". The end of a snooze
+writes none of these. For that, look for `state:started` with `usage=USAGE_ALARM` in
+`adb -s <serial> shell dumpsys audio`.
+
 ### The Android 12 backup notification
 
 1. `flutter build apk --debug`, then `adb -s <serial> install -r …/app-debug.apk`.
@@ -126,6 +144,8 @@ cancelled, a restore, swiping away the missed-dose notification, the low-battery
 - Alarms after a restart: app closed, then with the phone still locked. ColorOS may not send
   `LOCKED_BOOT_COMPLETED` to an app that may not auto-launch. Open the app once after installing,
   `adb reboot`, unlock, don't open the app, and compare `dumpsys alarm`.
+- One ring for an alarm that comes late or twice, and none for one that the app drops because its dose was
+  answered first (seen on emulators only).
 - Sync with the app closed, and whether swiping the app away on ColorOS deletes the alarms like a
   force-stop does.
 - Two doses at one minute: answer one on Today, and the open alarm screen drops it. Answer the

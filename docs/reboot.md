@@ -24,9 +24,9 @@ The rules in `rearmAll`:
   The same check runs again when the alarm arrives and in the service, since an answer can come
   in between.
 - A dose this process still rings is skipped: `BOOT_COMPLETED` comes after `LOCKED_BOOT_COMPLETED`.
-- **Known and left alone:** if its alarm is on its way to the app at that very moment, it is set once
-  more, and the sound starts over about 10 seconds later. An answer in between cancels it. Seen on
-  slow emulators.
+- **A dose whose alarm is on its way to the app at that very moment is set once more, on purpose.**
+  `rearmAll` can't tell that alarm from one that is lost, and a lost one is a silent dose. So both
+  arrive, and the ring sorts it out: see "An alarm can arrive late, or twice" in [alarms.md](alarms.md).
 
 The actions in `BootReceiver.onReceive` and in the manifest must match. The receiver is exported,
 so it ignores any other action.

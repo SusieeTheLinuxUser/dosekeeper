@@ -346,6 +346,10 @@ class AlarmActivity : Activity() {
             return DeviceStorage.actionHidesRing(context, dose, now)
         }
 
+        /** When the dose was answered or cancelled, if it hasn't rung since. */
+        internal fun answeredAt(context: Context, doseId: Long): Long =
+            answered(context).getLong(doseId.toString(), Long.MIN_VALUE)
+
         /** Dose id -> when it was answered elsewhere. Its own file: Dart drains BootReceiver.PREFS. */
         private fun answered(context: Context) =
             DeviceStorage.prefs(context, "dosekeeper_answered_doses")
