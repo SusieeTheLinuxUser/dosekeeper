@@ -13,6 +13,7 @@ import android.system.Os
 import android.system.OsConstants
 import java.io.File
 import java.io.FileNotFoundException
+import java.io.IOException
 import java.util.Locale
 
 /**
@@ -67,10 +68,12 @@ object BackupStore {
         // not release the grant we are about to rely on.
         context.contentResolver.takePersistableUriPermission(tree, GRANT_FLAGS)
         val leftover = prefs(context).getString(KEY_PENDING_TREE_URI, null)
-        prefs(context).edit().putString(KEY_PENDING_TREE_URI, tree.toString()).apply()
+        // commit, not apply: after a restore from this folder, only this still says where to back up.
+        val saved = prefs(context).edit().putString(KEY_PENDING_TREE_URI, tree.toString()).commit()
         if (leftover != null && leftover != tree.toString()) {
             releaseGrant(context, Uri.parse(leftover))
         }
+        if (!saved) throw IOException("Couldn't save the picked folder") // Dart discards it
         return mapOf("folderName" to folderName(context, tree))
     }
 
@@ -79,10 +82,16 @@ object BackupStore {
         val pending = prefs(context).getString(KEY_PENDING_TREE_URI, null) ?: return
         // Let go of the previous folder's grant: Android caps how many an app may hold.
         val previous = prefs(context).getString(KEY_TREE_URI, null)
-        prefs(context).edit()
-            .putString(KEY_TREE_URI, pending)
-            .remove(KEY_PENDING_TREE_URI)
-            .apply()
+        // commit, not apply: a restore forgets the folder once this returns. A failed commit still
+        // changes the copy in memory, so put that back, or the next try finds nothing to confirm.
+        val edit = prefs(context).edit().putString(KEY_TREE_URI, pending).remove(KEY_PENDING_TREE_URI)
+        if (!edit.commit()) {
+            prefs(context).edit()
+                .putString(KEY_TREE_URI, previous)
+                .putString(KEY_PENDING_TREE_URI, pending)
+                .apply()
+            throw IOException("Couldn't save the backup folder")
+        }
         if (previous != null && previous != pending) {
             // The last-backup timestamp belongs to the previous folder: shown under
             // the new folder's name it would claim a fresh backup exists there

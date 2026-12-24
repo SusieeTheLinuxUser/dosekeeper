@@ -30,6 +30,7 @@ Future<Object?> _open() async => {
           made['name']: made['sql'],
       },
       'old alarms': await DoseDatabase.instance.restoredAlarmCancellations(),
+      'folder to switch to': await DoseDatabase.instance.restoredFolderWaits(),
     };
 
 Future<void> _restore() async => DoseDatabase.instance.replaceAll(
@@ -42,6 +43,7 @@ Future<void> _restore() async => DoseDatabase.instance.replaceAll(
           Dose(medicationId: 7, scheduledAt: DateTime(2026, 11, day, 10)),
       ],
       [PrnLog(medicationId: 9, takenAt: DateTime(2026, 11, 2, 15))],
+      fromPickedFolder: true,
     );
 
 Future<void> _failingRestore() => _restore().catchError((_) {});

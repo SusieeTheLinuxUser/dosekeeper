@@ -91,6 +91,9 @@ class _BackupPageState extends State<BackupPage> {
   }
 
   Future<void> _chooseFolder() => _run(() async {
+        // The folder of an earlier restore may still wait to be switched to. Picked now, this
+        // one would take its place, and be switched to before the user has answered.
+        await _service.confirmRestoredFolder();
         // The picked folder stays *pending* until an explicit confirm, so any exit
         // without an answer (backed out, page closed, error -- the pick itself
         // included) leaves the old folder active and automatic backups untouched.
@@ -135,11 +138,8 @@ class _BackupPageState extends State<BackupPage> {
             // that backup lands in this folder, the old folder's file for today keeps
             // the pre-restore data, and a failed restore leaves this folder unconfirmed
             // so no automatic backup can overwrite the file being restored.
-            final restored = await _restore(backup, onReplaced: () async {
-              await BackupBridge.confirmFolder();
-              confirmed = true;
-            });
-            if (restored) return;
+            confirmed = await _restore(backup, fromPickedFolder: true);
+            if (confirmed) return;
           }
           // Candidates ran out after unreadable files and the user never answered
           // "keep": a Restore answer must not silently become a Keep that confirms
@@ -237,7 +237,7 @@ class _BackupPageState extends State<BackupPage> {
 
   /// Confirms, then replaces everything. Always confirmed: a restore overwrites every
   /// medication and all history currently on the phone. True once restored.
-  Future<bool> _restore(Backup backup, {Future<void> Function()? onReplaced}) async {
+  Future<bool> _restore(Backup backup, {bool fromPickedFolder = false}) async {
     final taken = backup.doses.where((d) => d.status == DoseStatus.taken).length;
     if (!mounted) return false;
     final confirmed = await showDialog<bool>(
@@ -267,7 +267,7 @@ class _BackupPageState extends State<BackupPage> {
 
     setState(() => _restoring = true);
     try {
-      await widget.scheduler.restore(backup);
+      await widget.scheduler.restore(backup, fromPickedFolder: fromPickedFolder);
     } finally {
       if (mounted) setState(() => _restoring = false);
     }
@@ -279,8 +279,7 @@ class _BackupPageState extends State<BackupPage> {
     // _armAlarms) means that run did not arm everything: never claim "Alarms re-armed"
     // then -- say the alarms couldn't be fully updated and where to retry.
     final syncFailed = widget.scheduler.lastRestoreSyncError != null;
-    await onReplaced?.call();
-    await _service.backUpQuietly(answersUndrained: syncFailed);
+    await _service.backUpQuietly(answersUndrained: syncFailed); // confirms a picked folder first
     // Any post-replacement sync failure (arming pass, materialise, OR the
     // cancellation-queue read/cancels) means this restore did not fully update
     // the alarms -- and old alarms of the replaced schedule may still be armed.

@@ -92,8 +92,8 @@ Break one of these and a dose can stay silent, or ring after it was taken.
 - An answer never overwrites a newer one.
 - Deleting a medicine: write the delete first, then cancel its alarms. The other way round, a failed
   write silences a medicine that is still there.
-- A dose that must ring again (Undo, restore, resume) needs `ringAgain`, or Android says "armed" and
-  stays silent.
+- A dose that must ring again (Undo, resume) needs `ringAgain`, or Android says "armed" and stays
+  silent.
 
 **Missed and snoozed**
 - The 2 hours are in two places that must match: `Dose.missedAfter` and `LATE_RING_WINDOW_MS`.
@@ -124,7 +124,8 @@ Break one of these and a dose can stay silent, or ring after it was taken.
   the good one.
 - A picked backup folder is not used until the user has answered "restore or keep?".
 - Restore: store waiting answers, replace all in one transaction, and only then cancel the old alarms.
-  Never say "Alarms re-armed" when the sync after it failed.
+  Whatever comes after that transaction is saved in it, never only in memory: Android can close the app
+  right then. Never say "Alarms re-armed" when the sync after it failed.
 - Raise the backup format when an older app would restore a file wrongly. Old formats must keep loading.
 - Google backup stays off by default, and its switch stays in `noBackupFilesDir`.
 

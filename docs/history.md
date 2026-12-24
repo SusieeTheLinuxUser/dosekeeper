@@ -77,5 +77,9 @@ upgrade is one call now.
 system font or colour in the middle closed the app's screen and left the database locked, and only a
 force-stop helped. Hence one batch for everything that must not stop halfway.
 
+**2026-12-23, a restore cut short.** Android closed the app in the middle of one. The data was back, but
+a late dose stayed silent, and the next backup could still go to the old folder. Both were only
+remembered in memory. Hence everything a restore has left to do is saved together with its data.
+
 **2026-12-23, Back.** Closing the app with Back cut its sync short, and a back swipe closed the ringing
 alarm screen on Android 16.

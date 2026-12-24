@@ -414,10 +414,32 @@ void main() {
             DateTime(2026, 11, 9, 9, 0), DateTime(2026, 11, 9, 9, 1)))
         .single;
     expect(armed[restored.id], ms(now.add(const Duration(seconds: 10))));
-    // An ordinary sync afterwards still leaves a rung dose alone.
+    // Once: after that ring, a sync leaves it alone.
     armed.clear();
-    await scheduler.sync(now: now.add(const Duration(minutes: 1)));
-    expect(armed.containsKey(restored.id), isFalse);
+    firedEvents = [
+      {'doseId': restored.id, 'firedAt': ms(now.add(const Duration(seconds: 10)))},
+    ];
+    for (final minutes in [1, 2]) {
+      await scheduler.sync(now: now.add(Duration(minutes: minutes)));
+      expect(armed.containsKey(restored.id), isFalse);
+    }
+  });
+
+  test('a restored dose that no sync rings again keeps the time it rang', () async {
+    // Or the history would say that its alarm may not have rung.
+    final rang = DateTime(2026, 11, 9, 9);
+    final backup = Backup(
+      exportedAt: rang,
+      medications: const [
+        Medication(id: 1, name: 'Paused', timesOfDay: [540], daysOfWeek: Medication.everyDay,
+            active: false),
+        Medication(id: 2, name: 'Moved', timesOfDay: [600], daysOfWeek: Medication.everyDay),
+      ],
+      doses: [for (final med in [1, 2]) Dose(medicationId: med, scheduledAt: rang, firedAt: rang)],
+    );
+    await scheduler.restore(backup, now: DateTime(2026, 11, 9, 9, 10));
+    final restored = await db.dosesBetween(rang, DateTime(2026, 11, 9, 9, 1));
+    expect([for (final d in restored) (d.firedAt, armed[d.id])], [(rang, null), (rang, null)]);
   });
 
   test('retrying a failed acknowledgement preserves a newer Today answer', () async {
@@ -503,15 +525,37 @@ void main() {
     expect(firedAtWhenAck[id], firedAt,
         reason: 'if SQLite fails before this point, the native event must remain');
     expect(firedEvents, isEmpty);
+    expect(cancelled, isEmpty, reason: 'it still rings: this sync runs 3 s after it started');
   });
 
-  test('a fired event for a missing dose is acknowledged', () async {
+  test('a fired event for an unknown dose is acknowledged, and its alarm is left alone', () async {
+    // Android starts a new database file when this one is damaged. The old alarms still ring.
     firedEvents = [
       {'doseId': 987654, 'firedAt': ms(DateTime(2026, 11, 9, 9, 0))},
     ];
 
     await scheduler.sync(now: DateTime(2026, 11, 9, 9, 1));
 
+    expect(firedEvents, isEmpty);
+    expect(cancelled, isEmpty);
+  });
+
+  test('an alarm that was cancelled on its way, and rings all the same, is cancelled again',
+      () async {
+    final id = (await db.ensureDose(await addMed(), DateTime(2026, 11, 9, 9, 0)))!;
+    await db.replaceAll(const [], const [], const []); // a restore
+    await scheduler.sync(now: DateTime(2026, 11, 9, 9, 0));
+    expect(cancelled, [id]);
+    firedEvents = [
+      {'doseId': id, 'firedAt': ms(DateTime(2026, 11, 9, 9, 0, 5))},
+    ];
+    failCancelOnce = 1;
+    await expectLater(
+        scheduler.sync(now: DateTime(2026, 11, 9, 9, 0, 8)), throwsA(isA<PlatformException>()));
+    expect(firedEvents, isNotEmpty, reason: 'or no later sync would cancel it');
+
+    await scheduler.sync(now: DateTime(2026, 11, 9, 9, 1));
+    expect(cancelled, [id, id], reason: 'or it rings again after every restart');
     expect(firedEvents, isEmpty);
   });
 

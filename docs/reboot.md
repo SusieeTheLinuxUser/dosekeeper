@@ -24,6 +24,9 @@ The rules in `rearmAll`:
   The same check runs again when the alarm arrives and in the service, since an answer can come
   in between.
 - A dose this process still rings is skipped: `BOOT_COMPLETED` comes after `LOCKED_BOOT_COMPLETED`.
+- **Known and left alone:** if its alarm is on its way to the app at that very moment, it is set once
+  more, and the sound starts over about 10 seconds later. An answer in between cancels it. Seen on
+  slow emulators.
 
 The actions in `BootReceiver.onReceive` and in the manifest must match. The receiver is exported,
 so it ignores any other action.
@@ -34,7 +37,8 @@ so it ignores any other action.
 - **Android 12:** when "Alarms & reminders" is granted again, the registry is armed again. It is
   not a restart, so the boot count stays as it is.
 - **Force-stop can't be fixed.** Android deletes the alarms of a force-stopped app until it is
-  opened again.
+  opened again. From Android 15 on, that sends both restart broadcasts, so a dose that was ringing
+  rings again.
 
 ## Before the first unlock (Direct Boot)
 
