@@ -35,7 +35,7 @@ Look at `rang` (`fired_at`) before you ask the user "did it ring?":
 - **It is empty:** the time may still wait natively, because only a sync copies it to the database. Look
   for `fired_at_<dose id>` before you say it never rang:
   `adb -s <serial> shell run-as dev.susiee.dosekeeper cat /data/user_de/0/dev.susiee.dosekeeper/shared_prefs/dosekeeper_native.xml`
-  An alarm that the app drops, because its dose was answered first, leaves no time at all. The log says so.
+  An alarm that the app drops, because its dose was answered first, records no new time. The log says so.
 
 An alarm on ColorOS can arrive minutes late: its own alarm helper once held back a test alarm. Check the
 database before you call a late ring a bug in the app.
@@ -104,7 +104,9 @@ adb -s <serial> shell 'for n in 1 2 3 4 5; do am broadcast --receiver-foreground
 
 The alarm arrives when a receiver is done. Compare the time of "alarm fired" in the log with the dose's:
 if they match, the alarm wasn't late and the try proves nothing. Right after it, the log says what the app
-made of it: "ringing", "rings already" or "was answered while its alarm was on its way".
+made of it: "ringing", "rings already" or "was answered while its alarm was on its way". The end of a snooze
+writes none of these. For that, look for `state:started` with `usage=USAGE_ALARM` in
+`adb -s <serial> shell dumpsys audio`.
 
 ### The Android 12 backup notification
 
