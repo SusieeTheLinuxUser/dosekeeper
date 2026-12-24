@@ -70,8 +70,12 @@ on, `ringAgain`, and the guard against ringing a dose taken under its old time.
 restart can't extend them.
 
 **2026-12-22, an upgrade cut in half.** In a debug build, opening the app right after an update could
-cancel the database upgrade that the background sync was running. Hence
-`rollbackActiveTransactionOnOpen: false`.
+cancel the database upgrade that the background sync was running. Solved for good the day after: an
+upgrade is one call now.
+
+**2026-12-23, a first start that never ended.** Making the tables took many calls to Android. A new
+system font or colour in the middle closed the app's screen and left the database locked, and only a
+force-stop helped. Hence one batch for everything that must not stop halfway.
 
 **2026-12-23, Back.** Closing the app with Back cut its sync short, and a back swipe closed the ringing
 alarm screen on Android 16.

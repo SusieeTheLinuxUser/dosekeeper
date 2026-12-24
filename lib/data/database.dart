@@ -8,6 +8,8 @@ class DoseDatabase {
   DoseDatabase._();
   static final DoseDatabase instance = DoseDatabase._();
 
+  static const _version = 5;
+
   Database? _db;
 
   Future<Database> get database async => _db ??= await _open();
@@ -15,14 +17,24 @@ class DoseDatabase {
   Future<Database> _open() async {
     final path = p.join(await getDatabasesPath(), 'dosekeeper.db');
     final options = OpenDatabaseOptions(
-      version: 5,
-      // The app and the background sync share one connection. In a debug build, sqflite lets
-      // a second open cancel a transaction that is still running on it: the app, opened right
-      // after an update, could leave the upgrade below half done for good.
-      rollbackActiveTransactionOnOpen: false,
-      onCreate: (db, _) async {
-        await db.execute('''
-          CREATE TABLE medications (
+      // The app and the background sync share one connection, and it outlives them both. A
+      // transaction still open on it can only be a failed restore, whose app closed before it
+      // could undo it (see [replaceAll]). Undo it now, or all that is saved from here on would
+      // be lost with it. A restore that is still running is safe: Android finishes it first.
+      rollbackActiveTransactionOnOpen: true,
+      onConfigure: (db) => db.execute('PRAGMA foreign_keys = ON'),
+      // Not sqflite's version, onCreate and onUpgrade: those are one transaction of many calls
+      // to Android, which can end this program between two of them (a new system font is enough).
+      // The transaction then stayed open until the process ended, and so did the loading circle.
+      //
+      // This is one call, and Android always finishes it. Each statement is saved on its own and
+      // can run again, with the version last: if the phone dies halfway, the next open goes on.
+      onOpen: (db) async {
+        final oldVersion = await db.getVersion();
+        if (oldVersion == _version) return;
+        final batch = db.batch();
+        batch.execute('''
+          CREATE TABLE IF NOT EXISTS medications (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             name TEXT NOT NULL,
             dosage TEXT NOT NULL DEFAULT '',
@@ -37,8 +49,8 @@ class DoseDatabase {
             active_changed_at INTEGER
           )
         ''');
-        await db.execute('''
-          CREATE TABLE doses (
+        batch.execute('''
+          CREATE TABLE IF NOT EXISTS doses (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             medication_id INTEGER NOT NULL,
             scheduled_at INTEGER NOT NULL,
@@ -49,32 +61,32 @@ class DoseDatabase {
             FOREIGN KEY (medication_id) REFERENCES medications (id) ON DELETE CASCADE
           )
         ''');
-        await db.execute(
-          'CREATE INDEX idx_doses_scheduled ON doses (scheduled_at)',
+        batch.execute(
+          'CREATE INDEX IF NOT EXISTS idx_doses_scheduled ON doses (scheduled_at)',
         );
-        await db.execute('''
-          CREATE TABLE prn_logs (
+        batch.execute('''
+          CREATE TABLE IF NOT EXISTS prn_logs (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             medication_id INTEGER NOT NULL,
             taken_at INTEGER NOT NULL,
             FOREIGN KEY (medication_id) REFERENCES medications (id) ON DELETE CASCADE
           )
         ''');
-        await db.execute(
-          'CREATE INDEX idx_prn_logs_taken ON prn_logs (taken_at)',
+        batch.execute(
+          'CREATE INDEX IF NOT EXISTS idx_prn_logs_taken ON prn_logs (taken_at)',
         );
-        await db.execute(
-          'CREATE INDEX idx_prn_logs_med_taken ON prn_logs (medication_id, taken_at)',
+        batch.execute(
+          'CREATE INDEX IF NOT EXISTS idx_prn_logs_med_taken ON prn_logs (medication_id, taken_at)',
         );
-      },
-      // Every step must also work on a file that already has its change. An older build that
-      // opens this file lowers its version but keeps what was added, and adding it twice would
-      // fail every open after that: no list, no sync, no alarms.
-      onUpgrade: (db, oldVersion, newVersion) async {
+
+        // Every step must also work on a file that already has its change. An older build that
+        // opens this file lowers its version but keeps what was added, and adding it twice would
+        // fail every open after that: no list, no sync, no alarms.
         Future<void> addColumn(String table, String column, String type) async {
           final columns = await db.rawQuery('PRAGMA table_info($table)');
-          if (columns.any((c) => c['name'] == column)) return;
-          await db.execute('ALTER TABLE $table ADD COLUMN $column $type');
+          // No table yet? Then the statement above makes it, with this column.
+          if (columns.isEmpty || columns.any((c) => c['name'] == column)) return;
+          batch.execute('ALTER TABLE $table ADD COLUMN $column $type');
         }
 
         // v1 -> v2: fired_at records when an alarm actually rang, independent of what
@@ -88,31 +100,25 @@ class DoseDatabase {
           await addColumn('medications', 'deleted', 'INTEGER NOT NULL DEFAULT 0');
         }
         // v3 -> v4: as-needed (PRN) medications. Additive only: new columns with
-        // defaults and a new table for hand-logged PRN doses. Existing rows read
+        // defaults and a new table (above) for hand-logged PRN doses. Existing rows read
         // as plain scheduled medications with no limits, and prn_logs starts empty.
         if (oldVersion < 4) {
           await addColumn('medications', 'as_needed', 'INTEGER NOT NULL DEFAULT 0');
           await addColumn('medications', 'min_gap_minutes', 'INTEGER');
           await addColumn('medications', 'max_per_24h', 'INTEGER');
-          await db.execute('''
-            CREATE TABLE IF NOT EXISTS prn_logs (
-              id INTEGER PRIMARY KEY AUTOINCREMENT,
-              medication_id INTEGER NOT NULL,
-              taken_at INTEGER NOT NULL,
-              FOREIGN KEY (medication_id) REFERENCES medications (id) ON DELETE CASCADE
-            )
-          ''');
-          await db.execute(
-            'CREATE INDEX IF NOT EXISTS idx_prn_logs_taken ON prn_logs (taken_at)',
-          );
-          await db.execute(
-            'CREATE INDEX IF NOT EXISTS idx_prn_logs_med_taken ON prn_logs (medication_id, taken_at)',
-          );
         }
         // v4 -> v5: when a medication was last paused or resumed.
         if (oldVersion < 5) await addColumn('medications', 'active_changed_at', 'INTEGER');
+
+        batch.execute('PRAGMA user_version = $_version');
+        try {
+          await batch.apply(noResult: true);
+        } on DatabaseException {
+          // The app and the background sync can get here together. The second one to add a
+          // column fails, but by then the first one has done it all.
+          if (await db.getVersion() != _version) rethrow;
+        }
       },
-      onConfigure: (db) => db.execute('PRAGMA foreign_keys = ON'),
     );
     return databaseFactory.openDatabase(path, options: options);
   }
@@ -352,7 +358,7 @@ class DoseDatabase {
     for (final id in ids) {
       batch.delete('restore_cancellations', where: 'id = ?', whereArgs: [id]);
     }
-    await batch.commit(noResult: true);
+    await batch.apply(noResult: true); // No transaction, see [_open].
   }
 
   /// Same, for one medication at any time: a snoozed dose keeps its passed
@@ -450,6 +456,9 @@ class DoseDatabase {
   /// can collide with a native alarm or an undrained alarm-screen outcome still
   /// keyed by an old dose id.
   ///
+  /// One call to Android, for the same reason as in [_open]: an app closed halfway
+  /// would leave the transaction open.
+  ///
   /// Returns the new ids of the unanswered doses and when each is due, so the caller
   /// needs no read that could fail after the replacement.
   Future<Map<int, DateTime>> replaceAll(
@@ -458,62 +467,83 @@ class DoseDatabase {
     List<PrnLog> prnLogs,
   ) async {
     final db = await database;
-    final unanswered = <int, DateTime>{};
-    await db.transaction((txn) async {
-      // Save raw ids (including unreadable rows and snoozes) in the same
-      // transaction. Never cancel a single alarm if the restore rolls back.
-      await txn.execute(
-          'CREATE TABLE IF NOT EXISTS restore_cancellations (id INTEGER PRIMARY KEY)');
-      await txn.execute('INSERT OR IGNORE INTO restore_cancellations '
-          "SELECT id FROM doses WHERE status = 'pending'");
-      await txn.delete('prn_logs');
-      await txn.delete('doses');
-      await txn.delete('medications');
-      final newIds = <int?, int>{};
-      for (final m in meds) {
-        newIds[m.id] = await txn.insert(
-          'medications',
-          Medication(
-            name: m.name,
-            dosage: m.dosage,
-            timesOfDay: m.timesOfDay,
-            daysOfWeek: m.daysOfWeek,
-            active: m.active,
-            notes: m.notes,
-            deleted: m.deleted,
-            asNeeded: m.asNeeded,
-            minGapMinutes: m.minGapMinutes,
-            maxDosesPer24h: m.maxDosesPer24h,
-            activeChangedAt: m.activeChangedAt,
-          ).toRow(),
-        );
-      }
-      for (final d in doses) {
-        final medId = newIds[d.medicationId];
-        if (medId == null) continue;
-        final id = await txn.insert(
-          'doses',
-          Dose(
-            medicationId: medId,
-            scheduledAt: d.scheduledAt,
-            status: d.status,
-            actionedAt: d.actionedAt,
-            firedAt: d.firedAt,
-          ).toRow(),
-          conflictAlgorithm: ConflictAlgorithm.ignore,
-        );
-        if (d.status == DoseStatus.pending) unanswered[id] = d.scheduledAt;
-      }
-      for (final log in prnLogs) {
-        final medId = newIds[log.medicationId];
-        if (medId == null) continue;
-        await txn.insert(
-          'prn_logs',
-          PrnLog(medicationId: medId, takenAt: log.takenAt).toRow(),
-        );
-      }
-    });
-    return unanswered;
+    // A batch can't read back the id SQLite gives a medication, so go on counting here.
+    final last = await db.rawQuery("SELECT seq FROM sqlite_sequence WHERE name = 'medications'");
+    var id = last.isEmpty ? 0 : last.first['seq'] as int;
+    final batch = db.batch();
+    // Before BEGIN: on a full phone this fails without ending the transaction. Empty, it's harmless.
+    batch.execute(
+        'CREATE TABLE IF NOT EXISTS restore_cancellations (id INTEGER PRIMARY KEY)');
+    batch.execute('BEGIN IMMEDIATE');
+    // Save raw ids (including unreadable rows and snoozes) in the same
+    // transaction. Never cancel a single alarm if the restore rolls back.
+    batch.execute('INSERT OR IGNORE INTO restore_cancellations '
+        "SELECT id FROM doses WHERE status = 'pending'");
+    batch.delete('prn_logs');
+    batch.delete('doses');
+    batch.delete('medications');
+    final newIds = <int?, int>{};
+    for (final m in meds) {
+      newIds[m.id] = ++id;
+      batch.insert(
+        'medications',
+        Medication(
+          id: id,
+          name: m.name,
+          dosage: m.dosage,
+          timesOfDay: m.timesOfDay,
+          daysOfWeek: m.daysOfWeek,
+          active: m.active,
+          notes: m.notes,
+          deleted: m.deleted,
+          asNeeded: m.asNeeded,
+          minGapMinutes: m.minGapMinutes,
+          maxDosesPer24h: m.maxDosesPer24h,
+          activeChangedAt: m.activeChangedAt,
+        ).toRow(),
+      );
+    }
+    for (final d in doses) {
+      final medId = newIds[d.medicationId];
+      if (medId == null) continue;
+      batch.insert(
+        'doses',
+        Dose(
+          medicationId: medId,
+          scheduledAt: d.scheduledAt,
+          status: d.status,
+          actionedAt: d.actionedAt,
+          firedAt: d.firedAt,
+        ).toRow(),
+        conflictAlgorithm: ConflictAlgorithm.ignore,
+      );
+    }
+    for (final log in prnLogs) {
+      final medId = newIds[log.medicationId];
+      if (medId == null) continue;
+      batch.insert(
+        'prn_logs',
+        PrnLog(medicationId: medId, takenAt: log.takenAt).toRow(),
+      );
+    }
+    // Read back, not counted: a dose that is twice in the backup is skipped above. And before
+    // COMMIT: if this read fails, nothing has been replaced.
+    batch.query('doses', columns: ['id', 'scheduled_at'], where: "status = 'pending'");
+    batch.execute('COMMIT');
+    final restored = batch.apply();
+    // If a statement failed, the batch stopped there, with the transaction still open. Queued
+    // right behind it, so that nothing the app saves can get in between and be undone too.
+    // After a COMMIT there is nothing to undo, and this fails.
+    final undone = db.execute('ROLLBACK').catchError((_) {});
+    try {
+      final [..., unanswered, _] = await restored;
+      return {
+        for (final row in (unanswered as List).cast<Map<String, Object?>>())
+          row['id'] as int: DateTime.fromMillisecondsSinceEpoch(row['scheduled_at'] as int),
+      };
+    } finally {
+      await undone;
+    }
   }
 
   /// Still-pending doses whose scheduled time has already passed. The caller decides

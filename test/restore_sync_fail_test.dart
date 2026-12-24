@@ -257,4 +257,33 @@ void main() {
     final rang = (await db.allDoses()).firstWhere((d) => d.scheduledAt == rangAt);
     expect(armed, contains(rang.id));
   });
+
+  test('a dose that is twice in the backup does not shift the ids of the ones after it',
+      () async {
+    failFromRead = 1 << 30;
+    DateTime at(int hour) => DateTime(2026, 11, 9, hour);
+    const med = Medication(
+        id: 1, name: 'Restored', timesOfDay: [420, 480], daysOfWeek: Medication.everyDay);
+    final doses = [
+      Dose(medicationId: 1, scheduledAt: at(6), status: DoseStatus.taken, actionedAt: at(6)),
+      Dose(medicationId: 1, scheduledAt: at(6)), // the first one counts
+      Dose(medicationId: 1, scheduledAt: at(7), firedAt: at(7)),
+      Dose(medicationId: 1, scheduledAt: at(7), firedAt: at(7)),
+      Dose(medicationId: 1, scheduledAt: at(8), firedAt: at(8)),
+    ];
+    Future<Map<int, DateTime>> unanswered() async => {
+          for (final d in await db.allDoses())
+            if (d.status == DoseStatus.pending) d.id!: d.scheduledAt,
+        };
+
+    final returned = await db.replaceAll([med], doses, []);
+    expect(returned.values, unorderedEquals([at(7), at(8)]));
+    expect(returned, await unanswered());
+
+    // And with those ids, both late doses ring again.
+    await scheduler.restore(Backup(exportedAt: now, medications: [med], doses: doses), now: now);
+    final late = {...await unanswered()}..removeWhere((_, due) => due.isAfter(now));
+    expect(late, hasLength(2));
+    expect(armed.keys, containsAll(late.keys));
+  });
 }
