@@ -118,6 +118,7 @@ while sleep 3; do adb -s <serial> shell am broadcast -n dev.susiee.dosekeeper/.B
 
 The dose must ring on time. One that came due while the phone was off rings 10 seconds after the first
 message. Less than 5 seconds between them is the hard case: Android moves an alarm that is set again then.
+Android 9 is no good for that case, it moves the alarm back by itself. Take 12 or newer.
 
 ### A snooze answered as it ends
 

@@ -103,7 +103,8 @@ restart. An alarm that was sent can't be cancelled or changed any more.
 What the app does about it:
 
 - **Twice.** A restart or a sync in that gap can't see the alarm, and sets the dose again. Leave that as
-  it is: not setting it again would risk a silent dose. When the second alarm comes, the dose already
+  it is: not setting it again would risk a silent dose. One in the last seconds before the alarm sets a spare
+  on purpose (see [reboot.md](reboot.md)). When the second alarm comes, the dose already
   rings, and `AlarmService` lets its sound go on. In any other case the sound starts: for another dose,
   after the app was killed, or when the player broke. The alarm that ends a snooze is different: it starts
   the sound only if there is no player yet.
@@ -117,6 +118,9 @@ What the app does about it:
 - Known and left alone: the Android 12 backup notification starts its sound over when an alarm comes
   twice, as Android 12 does on every update. Don't stop that with `setOnlyAlertOnce`: Android then turns
   the sound off.
+- Known and left alone: another app that sends restart messages all the time holds up the line too, because
+  each one makes the app sync (about 0.4 seconds). With 3 a second, Android 9 fell behind by half a minute
+  each minute, and a dose came that much later. Android 12 kept up, and 16 lets alarms go first.
 
 ## Ringing (native)
 
