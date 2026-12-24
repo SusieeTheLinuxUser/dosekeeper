@@ -132,18 +132,18 @@ class AlarmService : Service() {
     }
 
     /**
-     * For a ring that was answered at the last moment. Android crashes an app that ends this service without
-     * ever showing it, so show it, with no sound and no alarm screen. It goes away with the service.
+     * For a ring that was answered at the last moment, or is missed by now. Android crashes an app that ends this
+     * service without ever showing it, so show it, with no sound and no alarm screen. It goes away with the service.
      */
     private fun showQuietly() {
         createChannel(this)
         val quiet = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_popup_reminder)
-            .setContentTitle("Already answered")
+            .setContentTitle("Nothing left to ring")
             .setSilent(true) // the channel would let it pop up
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_DEFERRED) // Android 12+: gone before it shows
             .build()
-        // Android 12+ can refuse it for a ring that it brings back after killing the app. That one doesn't need it.
+        // Android 12+ can refuse it for a ring that it brings back after killing the app. Asking was enough then.
         runCatching { startForeground(QUIET_NOTIFICATION_ID, quiet) }.onFailure { Log.w(TAG, "couldn't show the service", it) }
     }
 

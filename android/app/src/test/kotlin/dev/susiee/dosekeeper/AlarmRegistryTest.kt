@@ -231,12 +231,12 @@ class AlarmRegistryTest {
 
     @Test fun setAgainADoseNeverRingsLater() {
         // Any app can send the quick-start messages. With one every few seconds, no dose ever rang.
-        val now = System.currentTimeMillis()
-        val start = now - 600_000
+        val now = System.currentTimeMillis() + 600_000 // 10 minutes ahead: a slow computer can't catch up with it
+        val start = now - 660_000 // really a minute ago
         AlarmScheduler.schedule(context, 1, now + 4_000, "On time", "")
         AlarmScheduler.schedule(context, 2, now + 5_000, "Snoozed", "", ringStart = start, snoozedUntil = now + 5_000)
-        AlarmScheduler.schedule(context, 3, now - 60_000, "Late", "") // due while the phone was off
-        RingingDoseStore(context).add(AlarmService.Due(4, "Cut off", "", now - 60_000)) // rang when it went off
+        AlarmScheduler.schedule(context, 3, start, "Late", "") // due while the phone was off
+        RingingDoseStore(context).add(AlarmService.Due(4, "Cut off", "", start)) // rang when it went off
         val rings = listOf(now + 4_000, now + 5_000, now + 10_000, now + 10_000)
         reboot()
 
@@ -252,9 +252,9 @@ class AlarmRegistryTest {
 
     @Test fun aSyncNeverMakesALateDoseRingLater() {
         // Those messages start a sync too, and every sync sets a late dose for 10 s from then.
-        val now = System.currentTimeMillis()
+        val now = System.currentTimeMillis() + 600_000 // see above
         for (syncAt in listOf(now, now + 3_000)) {
-            val late = mapOf("doseId" to 5L, "triggerAt" to syncAt + 10_000, "ringStart" to now - 60_000)
+            val late = mapOf("doseId" to 5L, "triggerAt" to syncAt + 10_000, "ringStart" to now - 660_000)
             val result = ChannelResult()
             AlarmChannel.handle(context, MethodCall("scheduleDose", late), result)
             assertFalse(result.failed)
@@ -264,6 +264,32 @@ class AlarmRegistryTest {
         // The alarm knows its own time too: a Taken after that must silence it (answeredOnItsWay).
         val alarm = shadowOf(shadowOf(alarms).scheduledAlarms.single().operation).savedIntent
         assertEquals(now + 10_000, alarm.getLongExtra("armedAt", 0))
+    }
+
+    @Test fun inItsLastSecondsAnAlarmIsLeftAloneAndGetsASpare() {
+        // Android sets no alarm less than 5 s ahead. Set again then, it came 5 s later each time.
+        val due = System.currentTimeMillis() + 5_500
+        AlarmScheduler.schedule(context, 6, due, "Med", "")
+        val first = shadowOf(alarms).scheduledAlarms.single()
+        AlarmScheduler.rearmAll(context)
+
+        assertEquals(listOf(due, due), armed())
+        val spare = shadowOf(alarms).scheduledAlarms.single { it !== first } // so the first is still the same one
+        // It knows that time too: a Taken after it must silence the spare (answeredOnItsWay).
+        assertEquals(due, shadowOf(spare.operation).savedIntent.getLongExtra("armedAt", 0))
+
+        assertTrue(AlarmScheduler.cancel(context, 6)) // taken a moment before
+        assertEquals(emptyList<Long>(), armed())
+    }
+
+    @Test fun aRestartInTheLastSecondsStillRings() {
+        val due = System.currentTimeMillis() + 5_500
+        AlarmScheduler.schedule(context, 6, due, "Med", "")
+        reboot()
+
+        AlarmScheduler.rearmAll(context)
+
+        assertEquals(listOf(due), armed())
     }
 
     @Test fun exactAlarmAccessGrantedAgainRearmsTheDeletedAlarms() {

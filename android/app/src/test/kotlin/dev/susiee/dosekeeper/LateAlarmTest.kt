@@ -201,7 +201,7 @@ class LateAlarmTest {
 
     @Test fun aSnoozeMovesAnAlarmThatWouldComeSooner() {
         deliver(goesOff(7, 15_000))
-        goesOff(7, -5_000) // set again meanwhile, for 5 s from now
+        goesOff(7, -60_000) // set again meanwhile, for a minute from now
         tap(7, R.id.alarm_snooze)
 
         assertTrue(alarm(7).triggerAtTime >= now + 5 * 60_000) // the shortest snooze
