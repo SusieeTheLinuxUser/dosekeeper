@@ -50,6 +50,7 @@ object AlarmScheduler {
         snoozedUntil: Long = 0L, // a snooze's deadline: see AlarmService.Due.snoozedUntil
     ): Boolean {
         val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val ringAt = minOf(triggerAtMillis, setFor(context, doseId, ringStart, snoozedUntil) ?: triggerAtMillis)
 
         val fireIntent = Intent(context, AlarmReceiver::class.java).apply {
             action = "dev.susiee.dosekeeper.ALARM_FIRE"
@@ -59,7 +60,7 @@ object AlarmScheduler {
             putExtra(EXTRA_TRIGGER_AT, ringStart)
             putExtra(EXTRA_SNOOZED_UNTIL, snoozedUntil)
             // An answer can look newer than this alarm although it was undone: the clock was set back since.
-            putExtra(EXTRA_ARMED_AT, maxOf(triggerAtMillis, AlarmActivity.answeredAt(context, doseId)))
+            putExtra(EXTRA_ARMED_AT, maxOf(ringAt, AlarmActivity.answeredAt(context, doseId)))
         }
         val operation = PendingIntent.getBroadcast(
             context,
@@ -78,13 +79,13 @@ object AlarmScheduler {
 
         try {
             try {
-                am.setAlarmClock(AlarmManager.AlarmClockInfo(triggerAtMillis, showIntent), operation)
+                am.setAlarmClock(AlarmManager.AlarmClockInfo(ringAt, showIntent), operation)
             } catch (e: SecurityException) {
                 // "Alarms & reminders" is off (Android 12, where it can be turned off). Throwing here
                 // stopped the whole sync, so no dose got an alarm and the Today warning never showed.
                 // An inexact alarm needs no permission. It can ring late (in deep sleep, by an hour or more), but
                 // late beats silent. Android 12 may also refuse to start AlarmService for it: see notifyInstead.
-                am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, operation)
+                am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, ringAt, operation)
             }
         } catch (e: RuntimeException) {
             // E.g. IllegalStateException at Android's per-app alarm limit (~500). Thrown on, one
@@ -93,9 +94,20 @@ object AlarmScheduler {
             Log.e("DoseKeeper/Scheduler", "couldn't arm the alarm for dose $doseId", e)
             return false
         }
-        remember(context, doseId, triggerAtMillis, ringStart, medName, dosage, snoozedUntil) // rearmAll re-arms from it
+        remember(context, doseId, ringAt, ringStart, medName, dosage, snoozedUntil) // rearmAll re-arms from it
         return true
     }
+
+    /**
+     * When this same ring is already set to go off, if that is still ahead. Set again, it must not come later:
+     * each restart message and each sync sets a late dose for 10 s from then. Any app can send us some of those
+     * messages, and with one every few seconds the dose never rang. A snooze or a new time is another ring.
+     */
+    private fun setFor(context: Context, doseId: Long, ringStart: Long, snoozedUntil: Long): Long? =
+        runCatching { registry(context).getString(doseId.toString(), null)?.let(::JSONObject) }.getOrNull()
+            ?.takeIf { it.optLong("triggerAt") == ringStart && it.optLong("snoozedUntil") == snoozedUntil }
+            ?.optLong("armedAt")
+            ?.takeIf { it > System.currentTimeMillis() }
 
     fun cancel(context: Context, doseId: Long): Boolean {
         val disarmed = disarm(context, doseId)

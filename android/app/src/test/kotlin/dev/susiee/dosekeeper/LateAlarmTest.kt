@@ -2,6 +2,7 @@ package dev.susiee.dosekeeper
 
 import android.app.AlarmManager
 import android.app.KeyguardManager
+import android.app.Notification
 import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
@@ -14,6 +15,9 @@ import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -123,6 +127,32 @@ class LateAlarmTest {
         assertTrue(players.last().isPlaying)
     }
 
+    @Test fun aSnoozeAnsweredJustBeforeItRingsEndsQuietly() {
+        AlarmReceiver().onReceive(context, goesOff(7, 5_000, snoozedUntil = now - 5_000))
+        channel("cancelDose", "doseId" to 7L) // the service starts a moment later
+
+        service.get().onStartCommand(shadowOf(RuntimeEnvironment.getApplication()).nextStartedService, 0, 1)
+
+        val ended = shadowOf(service.get())
+        assertTrue(ended.isStoppedBySelf)
+        assertEquals(0, players.size)
+        assertNotNull("Android crashes an app that ends this service without showing it", ended.lastForegroundNotification)
+        assertNull(ended.lastForegroundNotification.fullScreenIntent) // no alarm screen
+        assertEquals(Notification.GROUP_ALERT_SUMMARY, ended.lastForegroundNotification.groupAlertBehavior) // and no pop-up
+        assertNotEquals(AlarmService.NOTIFICATION_ID, ended.lastForegroundNotificationId)
+    }
+
+    @Test fun aDoseRightBehindAnAnsweredSnoozeRings() {
+        AlarmReceiver().onReceive(context, goesOff(7, 5_000, snoozedUntil = now - 5_000))
+        channel("cancelDose", "doseId" to 7L)
+        runService()
+
+        deliver(goesOff(8, 5_000))
+
+        assertEquals(listOf(8L), onScreen())
+        assertTrue(players.single().isPlaying)
+    }
+
     @Test fun anAnswerStopsTheSecondAlarmToo() {
         val ways = listOf<(Long) -> Unit>(
             { tap(it, R.id.alarm_taken) },
@@ -167,6 +197,14 @@ class LateAlarmTest {
         deliver(snooze)
         assertTrue(AlarmService.isRinging(7))
         assertTrue(players.last().isPlaying)
+    }
+
+    @Test fun aSnoozeMovesAnAlarmThatWouldComeSooner() {
+        deliver(goesOff(7, 15_000))
+        goesOff(7, -5_000) // set again meanwhile, for 5 s from now
+        tap(7, R.id.alarm_snooze)
+
+        assertTrue(alarm(7).triggerAtTime >= now + 5 * 60_000) // the shortest snooze
     }
 
     // --- in doubt it rings ---

@@ -229,6 +229,43 @@ class AlarmRegistryTest {
         assertFalse(deviceRegistry().contains("3"))
     }
 
+    @Test fun setAgainADoseNeverRingsLater() {
+        // Any app can send the quick-start messages. With one every few seconds, no dose ever rang.
+        val now = System.currentTimeMillis()
+        val start = now - 600_000
+        AlarmScheduler.schedule(context, 1, now + 4_000, "On time", "")
+        AlarmScheduler.schedule(context, 2, now + 5_000, "Snoozed", "", ringStart = start, snoozedUntil = now + 5_000)
+        AlarmScheduler.schedule(context, 3, now - 60_000, "Late", "") // due while the phone was off
+        RingingDoseStore(context).add(AlarmService.Due(4, "Cut off", "", now - 60_000)) // rang when it went off
+        val rings = listOf(now + 4_000, now + 5_000, now + 10_000, now + 10_000)
+        reboot()
+
+        AlarmScheduler.rearmAll(context, now) // before the unlock
+        assertEquals(rings, armed())
+        AlarmScheduler.rearmAll(context, now + 3_000) // after it, or from another app
+        assertEquals(rings, armed())
+
+        reboot() // still set each time: the alarm itself can be gone
+        AlarmScheduler.rearmAll(context, now + 3_000)
+        assertEquals(rings, armed())
+    }
+
+    @Test fun aSyncNeverMakesALateDoseRingLater() {
+        // Those messages start a sync too, and every sync sets a late dose for 10 s from then.
+        val now = System.currentTimeMillis()
+        for (syncAt in listOf(now, now + 3_000)) {
+            val late = mapOf("doseId" to 5L, "triggerAt" to syncAt + 10_000, "ringStart" to now - 60_000)
+            val result = ChannelResult()
+            AlarmChannel.handle(context, MethodCall("scheduleDose", late), result)
+            assertFalse(result.failed)
+        }
+
+        assertEquals(listOf(now + 10_000), armed())
+        // The alarm knows its own time too: a Taken after that must silence it (answeredOnItsWay).
+        val alarm = shadowOf(shadowOf(alarms).scheduledAlarms.single().operation).savedIntent
+        assertEquals(now + 10_000, alarm.getLongExtra("armedAt", 0))
+    }
+
     @Test fun exactAlarmAccessGrantedAgainRearmsTheDeletedAlarms() {
         // Android 12: revoking "Alarms & reminders" deletes the app's exact alarms;
         // granting it again sends this broadcast, and nothing re-armed them before.
