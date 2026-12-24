@@ -278,6 +278,9 @@ class AlarmRegistryTest {
         // It knows that time too: a Taken after it must silence the spare (answeredOnItsWay).
         assertEquals(due, shadowOf(spare.operation).savedIntent.getLongExtra("armedAt", 0))
 
+        AlarmScheduler.schedule(context, 6, due, "Med", "2 pills") // a new dosage: the first alarm must say it too
+        assertEquals("2 pills", shadowOf(first.operation).savedIntent.getStringExtra("dosage"))
+
         assertTrue(AlarmScheduler.cancel(context, 6)) // taken a moment before
         assertEquals(emptyList<Long>(), armed())
     }

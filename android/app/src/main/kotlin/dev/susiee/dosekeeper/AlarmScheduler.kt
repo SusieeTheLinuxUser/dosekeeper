@@ -63,7 +63,6 @@ object AlarmScheduler {
         val spare = already != null && already < System.currentTimeMillis() + LAST_SECONDS_MS
 
         val fireIntent = Intent(context, AlarmReceiver::class.java).apply {
-            action = if (spare) FIRE_SPARE else FIRE
             putExtra(EXTRA_DOSE_ID, doseId)
             putExtra(EXTRA_MED_NAME, medName)
             putExtra(EXTRA_DOSAGE, dosage)
@@ -72,12 +71,14 @@ object AlarmScheduler {
             // An answer can look newer than this alarm although it was undone: the clock was set back since.
             putExtra(EXTRA_ARMED_AT, maxOf(ringAt, AlarmActivity.answeredAt(context, doseId)))
         }
-        val operation = PendingIntent.getBroadcast(
+        fun operation(fire: String) = PendingIntent.getBroadcast(
             context,
             doseId.toInt(),
-            fireIntent,
+            Intent(fireIntent).setAction(fire),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
+        val first = operation(FIRE) // also for an alarm that is left alone: this gives it a new name or dosage
+        val operation = if (spare) operation(FIRE_SPARE) else first
 
         // Tapping the status-bar alarm icon opens the app.
         val showIntent = PendingIntent.getActivity(

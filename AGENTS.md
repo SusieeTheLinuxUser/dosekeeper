@@ -62,7 +62,7 @@ Break one of these and a dose can stay silent, or ring after it was taken.
 - One failed step or refused alarm must never stop the others from being armed, and Today must say so.
 - Arming the same ring again never moves it later while its time is still ahead (`AlarmScheduler.schedule`).
   Restart messages and syncs ask for 10 seconds from then, and any app can send some of those messages. With
-  one every few seconds no dose ever rang. In its last seconds the alarm isn't touched and gets a spare:
+  one every few seconds no dose ever rang. In its last seconds the alarm isn't set again and gets a spare:
   Android sets none less than 5 seconds ahead.
 - A dose that is no longer on the schedule: cancel its alarm first, delete the row only after that
   worked, and only while it is still pending. Never delete answered or missed doses.
