@@ -54,7 +54,8 @@ that are listed.
   paused, edited or deleted while it ran. Nothing else would ever cancel that one.
 - **Late doses.** A dose that came due within the last 2 hours and never rang is armed 10 seconds
   out, with `ringStart` set to its real time. This covers a medicine added just after its time,
-  and a flight east.
+  and a flight east. The next sync asks for 10 seconds again, but the first time stays (see
+  [reboot.md](reboot.md)).
   - Slots are made from yesterday on, but only those still inside the 2 hours: a jump from 22:30
     to 00:30 turns last night's 23:30 dose into an orphan, and its replacement is in the past.
   - **Double-dose guard:** an answered dose that no longer fits the schedule (time edited, or a
@@ -132,6 +133,9 @@ What the app does about it:
   - Vibration uses `USAGE_ALARM`. Battery Saver drops vibration without it.
   - The notification is `FOREGROUND_SERVICE_IMMEDIATE`. Without that, Android 12+ shows it, and
     the alarm screen with it, 10 seconds late.
+  - **Every start must call `startForeground`, also when nothing is left to ring.** Android closes the app
+    otherwise. That happened when a snooze was answered in the split second before it rang. Such a start now
+    shows a notification without a sound or a screen, and it goes away with the service (`showQuietly`).
   - `START_REDELIVER_INTENT` brings back only the last dose, so the full list of ringing doses
     is on disk in `RingingDoseStore`, and the service reads it on every start.
   - Free the old player, vibration and wake lock before every new ring, and also when `stop()`

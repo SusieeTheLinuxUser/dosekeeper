@@ -18,6 +18,9 @@ The rules in `rearmAll`:
 
 - A dose whose time passed while the phone was off rings 10 seconds later, if it is still inside
   its 2 hours.
+- **Set again, the same ring never comes later** (in `AlarmScheduler.schedule`, so for a sync too). Every
+  one of these messages sets a late dose for 10 seconds from then. Any app can send us some of them, and
+  with one every few seconds no dose ever rang. A snooze or a new time is another ring and does move it.
 - It keeps its own ring start. A second restart must not give it a new 2 hours.
 - A snooze is armed at its own end, not early, and its 2 hours count from there.
 - A snooze that was already answered, or is over its 2 hours, is not armed (`suppressSnooze`).
@@ -29,7 +32,11 @@ The rules in `rearmAll`:
   arrive, and the ring sorts it out: see "An alarm can arrive late, or twice" in [alarms.md](alarms.md).
 
 The actions in `BootReceiver.onReceive` and in the manifest must match. The receiver is exported,
-so it ignores any other action.
+so it ignores any other action. Any app can still send the two `QUICKBOOT_POWERON` ones, our own
+`DAILY_SYNC`, and before Android 12 the one about exact alarms. Android protects the rest. So nothing
+there may put off or drop a ring. Don't close the receiver for that: it would hear only Android itself,
+and we can't see who sends `QUICKBOOT_POWERON` on the phones that have it. Those could then stay silent
+after a restart.
 
 - **ColorOS** (the owner's phone) sends these broadcasts only to apps that may auto-launch. The
   README tells users to allow it. `BootReceiver` saves Android's `BOOT_COUNT` when it has run,
