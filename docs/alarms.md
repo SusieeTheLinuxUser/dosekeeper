@@ -63,6 +63,19 @@ that are listed.
   - **Double-dose guard:** an answered dose that no longer fits the schedule (time edited, or a
     new time zone) is the same dose under its old time. Each one, up to 12 hours either side of
     now, holds back the one past slot nearest to it. A time added in the same edit still rings.
+  - **The exception is a dose that the clock jumped over on a flight east** (`jumpedOver`): one that is past now,
+    but under its old time is still ahead. The nearest slot can be the wrong one. 22:00 was taken, and in the
+    morning the clock jumped from 07:30 to 08:30. That evening was too old to be made again, so its answer held
+    back the 08:00 dose, which nobody had taken.
+    - How far the clock jumped is stored nowhere. The last dose shows it, because doses are made for whole days.
+      Every dose from 12 hours ago on must then be the schedule moved by just as much, with none missing.
+    - Other things can look the same, so these don't count: the phone would come from a zone further behind than
+      UTC-10 (it was a flight west, from Asia to America), all times may have been moved past midnight (10:00 and
+      22:00 made 13:00 and 01:00) or from morning to evening (07:00 and 09:00 made 20:00 and 22:00), or a dose within
+      2 hours of it on the new clock was taken.
+    - Don't make this less strict: a dose already taken would ring again.
+    - Doses of the new clock hide the jump. So the ones ahead are made last, or a sync cut off halfway loses the
+      dose.
   - `scheduleDose` answers "armed" without arming when the dose has a fired record that isn't
     stored yet, or a dose ringing during a sync would ring twice.
 - **`ringAgain`** is the way past that guard. It is for a dose that must ring again: after Undo,
@@ -70,8 +83,19 @@ that are listed.
   Don't solve this by storing the ring times before arming: that drops the guard for a dose that
   rings during that very sync. A restore doesn't use it: `_ringAgain` is lost if the app closes, so
   its late doses come back as "has not rung yet" (see [data.md](data.md)).
-- **Known and left alone:** after a flight, a dose already taken can come back at the new zone's
-  same clock time. Doses follow the clock on the wall, and that is on purpose.
+- **Known and left alone:**
+  - After a flight, a dose already taken can come back at the new zone's same clock time. Doses follow the
+    clock on the wall, and that is on purpose. A phone near a border, going back and forth between two zones, can
+    ring one twice.
+  - The doses don't always show one clear flight east. Then only the double-dose guard decides, and a dose that was
+    jumped over can stay silent:
+    - a stopover (a second time zone within a day)
+    - more than 12 hours ahead (America to Asia), which looks like all times changed to later ones
+    - summer time starts or ends in one of the two zones, from 12 hours before the flight to about 8 days after it
+    - the medicine's times were changed within about a day before the flight
+    - an older dose, taken or rung, now stands at exactly its time (every 6 hours, and a flight 6 hours east)
+    - doses spread evenly over day and night, one of them near midnight (00:00, 08:00 and 16:00), and a long flight
+  - After a flight, a dose already taken can be listed as missed at the new zone's clock time.
 
 ## Did it ring? `fired_at`
 

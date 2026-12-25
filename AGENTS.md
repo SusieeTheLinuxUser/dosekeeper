@@ -75,7 +75,7 @@ Break one of these and a dose can stay silent, or ring after it was taken.
   The one exception: unanswered doses that came due during the current pause (docs/screens.md).
 - `sync()` looks once more after arming. Keep that: a dose answered in the meantime would ring.
 - A dose answered under its old time holds back its replacement. Without that it rings twice, and
-  someone takes a double dose.
+  someone takes a double dose. The exception is a dose that a flight east jumped over (`jumpedOver`).
 
 **Ringing**
 - `AlarmReceiver` records `fired_at` before anything else, except for an alarm it drops. It is the only

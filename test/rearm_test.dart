@@ -326,6 +326,212 @@ void main() {
     expect(armed[added.single.id], ms(now.add(const Duration(seconds: 10))));
   });
 
+  group('a flight east', () {
+    /// The wall clock goes [by] ahead: every dose made before now reads that much later.
+    Future<void> fly(Duration by) async {
+      final conn = await db.database;
+      // In two steps, so that no dose passes over the time of another one (UNIQUE).
+      await conn.rawUpdate('UPDATE doses SET scheduled_at = -scheduled_at - ?', [by.inMilliseconds]);
+      await conn.rawUpdate('UPDATE doses SET scheduled_at = -scheduled_at');
+      armed.clear();
+    }
+
+    Future<List<Dose>> dosesAt(DateTime at) =>
+        db.dosesBetween(at, at.add(const Duration(minutes: 1)));
+
+    Future<void> answer(Iterable<Dose> doses, [DoseStatus status = DoseStatus.taken]) async {
+      for (final d in doses) {
+        await db.setDoseStatus(d.id!, status, at: d.scheduledAt);
+      }
+    }
+
+    // In October, both zones (London and Warsaw) leave summer time a few days later.
+    for (final (month, day) in [(11, 9), (10, 20)]) {
+      test('a dose the clock jumped over rings, also when last evening\'s was answered, $day/$month',
+          () async {
+        final taken = await addMed(timesOfDay: [480, 1320]); // 08:00 and 22:00
+        final skipped = await addMed(timesOfDay: [480, 1320]);
+        final open = await addMed(timesOfDay: [480, 1320]);
+        final rang = await addMed(timesOfDay: [420, 1320]); // 07:00 and 22:00
+        await scheduler.sync(now: DateTime(2026, month, day, 22));
+        final evening = await dosesAt(DateTime(2026, month, day, 22));
+        await answer(evening.where((d) => [taken, rang].contains(d.medicationId)));
+        await answer(evening.where((d) => d.medicationId == skipped), DoseStatus.skipped);
+
+        // At 07:30 the clock jumps to 08:30. Last evening's answer, now at 23:00, used to hold
+        // back the 08:00 dose.
+        await fly(const Duration(hours: 1));
+        for (final now in [DateTime(2026, month, day + 1, 8, 30), DateTime(2026, month, day + 1, 8, 40)]) {
+          await scheduler.sync(now: now);
+          final morning = (await dosesAt(DateTime(2026, month, day + 1, 8)))
+              .where((d) => d.medicationId != rang)
+              .toList();
+          expect(morning.map((d) => d.medicationId), unorderedEquals([taken, skipped, open]));
+          for (final d in morning) {
+            expect(armed[d.id], ms(now.add(const Duration(seconds: 10))));
+            expect(ringStarts[d.id], ms(DateTime(2026, month, day + 1, 8)));
+          }
+          expect(await dosesAt(DateTime(2026, month, day + 1, 7)), isEmpty,
+              reason: 'this one rang half an hour before the jump');
+        }
+      });
+    }
+
+    test('every dose jumped over comes back, and no answered one rings again', () async {
+      // No flight is as long as the time between two doses: one would stand on the other's time.
+      const schedules = [
+        [480], [480, 1320], [420, 1140], [480, 840, 1200], [360, 600, 960, 1320], //
+      ];
+      const flights = {1: [0, 8, 22], 3: [9, 16], 7: [7, 15, 21], 11: [6, 19]};
+      var ring = 0, missed = 0, quiet = 0, close = 0;
+      for (final MapEntry(key: hours, value: landings) in flights.entries) {
+        for (final hour in landings) {
+          final landing = DateTime(2026, 11, 10, hour, 30);
+          final by = Duration(hours: hours), takeoff = landing.subtract(by);
+          await (await db.database).delete('doses');
+          await (await db.database).delete('medications');
+          // What was taken. 1: the last dose, 2: the one before it, 4: the next one, early.
+          // 8: the last dose was skipped.
+          final meds = {
+            for (final times in schedules)
+              for (final answers in [0, 1, 3, 5, 8]) await addMed(timesOfDay: times): answers,
+          };
+          await scheduler.sync(now: takeoff.subtract(const Duration(days: 1)));
+          await scheduler.sync(now: takeoff);
+          final before = await db.allDoses();
+          final taken = <Dose>{}, skipped = <Dose>{};
+          meds.forEach((id, answers) {
+            final doses = before.where((d) => d.medicationId == id).toList();
+            final next = doses.indexWhere((d) => d.scheduledAt.isAfter(takeoff));
+            if (answers & 1 != 0) taken.add(doses[next - 1]);
+            if (answers & 2 != 0 && next > 1) taken.add(doses[next - 2]);
+            if (answers & 4 != 0) taken.add(doses[next]);
+            if (answers & 8 != 0) skipped.add(doses[next - 1]);
+          });
+          await answer(taken);
+          await answer(skipped, DoseStatus.skipped);
+
+          await fly(by);
+          for (final now in [landing, landing.add(const Duration(minutes: 10))]) {
+            await scheduler.sync(now: now);
+            // On the new clock, a dose is due when that clock shows the time it had before.
+            for (final old in before) {
+              final at = old.scheduledAt, age = landing.difference(at);
+              if (age.isNegative || at.day != 10 && age > Dose.missedAfter) continue;
+              final dose =
+                  (await dosesAt(at)).where((d) => d.medicationId == old.medicationId).firstOrNull;
+              final reason = '$at, $hours hours east, landing at $landing, '
+                  'answered: ${meds[old.medicationId]}, sync at $now';
+              if (taken.contains(old) || skipped.contains(old)) {
+                expect(armed[dose?.id], isNull, reason: reason);
+                quiet++;
+              } else if (taken.any((d) =>
+                  d.medicationId == old.medicationId &&
+                  d.scheduledAt.add(by).difference(at).abs() <= Dose.missedAfter)) {
+                expect(armed[dose?.id], isNull, reason: 'one was taken just now, $reason');
+                close++;
+              } else if (at.isAfter(takeoff)) {
+                final rings = age < Dose.missedAfter;
+                expect(dose, isNotNull, reason: reason);
+                expect(armed[dose!.id], rings ? ms(now.add(const Duration(seconds: 10))) : isNull,
+                    reason: reason);
+                rings ? ring++ : missed++;
+              }
+            }
+          }
+        }
+      }
+      expect((ring, missed, quiet, close), (106, 54, 278, 28), reason: 'none left out');
+    });
+
+    test('a dose close to one just taken stays quiet', () async {
+      await addMed(timesOfDay: [480, 840, 1200]); // 08:00, 14:00 and 20:00
+      await scheduler.sync(now: DateTime(2026, 11, 10, 14));
+      await answer(await dosesAt(DateTime(2026, 11, 10, 14)));
+
+      // At 16:30 the clock jumps to 20:30. The dose taken at 14:00 now reads 18:00.
+      await fly(const Duration(hours: 4));
+      await scheduler.sync(now: DateTime(2026, 11, 10, 20, 30));
+      expect(await dosesAt(DateTime(2026, 11, 10, 20)), isEmpty);
+    });
+
+    test('12 hours west look the same: a dose taken half a day ago stays quiet', () async {
+      final medId = await addMed(timesOfDay: [480, 1020]); // 08:00 and 17:00
+      await scheduler.sync(now: DateTime(2026, 11, 9, 17));
+      await answer(await dosesAt(DateTime(2026, 11, 9, 17)));
+      await answer(await dosesAt(DateTime(2026, 11, 10, 8))); // early, at 06:20
+
+      // At 06:30 the clock goes back to 18:30 of the evening before.
+      await fly(const Duration(hours: -12));
+      await scheduler.sync(now: DateTime(2026, 11, 9, 18, 30));
+      expect(await dosesAt(DateTime(2026, 11, 9, 17)), isEmpty);
+      expect(await db.pendingDoseIdsForMedication(medId), isNotEmpty);
+    });
+
+    test('a dose taken two time zones ago stays quiet', () async {
+      await addMed(timesOfDay: [480, 1320]); // 08:00 and 22:00
+      await scheduler.sync(now: DateTime(2026, 11, 10, 8));
+      await answer(await dosesAt(DateTime(2026, 11, 10, 8)));
+
+      // 6 hours west, where the 08:00 dose is ahead again. Before it comes, 3 hours back east.
+      await fly(const Duration(hours: -6));
+      await scheduler.sync(now: DateTime(2026, 11, 10, 2, 10));
+      expect(await dosesAt(DateTime(2026, 11, 10, 8)), hasLength(1));
+      await fly(const Duration(hours: 3));
+      await scheduler.sync(now: DateTime(2026, 11, 10, 8, 30));
+      expect(await dosesAt(DateTime(2026, 11, 10, 8)), isEmpty);
+    });
+
+    // After 9 and after 11 hours east, the doses would stand there too.
+    for (final (what, before, after, hour) in [
+      ('past midnight', [600, 1320], [60, 780], 13), // 10:00 and 22:00 made 13:00 and 01:00
+      ('from morning to evening', [420, 540], [1200, 1320], 20), // 07:00 and 09:00: 20:00 and 22:00
+    ]) {
+      test('all times moved $what is no flight: the dose already taken still counts', () async {
+        final medId = await addMed(timesOfDay: before);
+        await scheduler.sync(now: DateTime(2026, 11, 10, 7));
+        final at = DateTime(2026, 11, 10, hour);
+        await answer(await db.dosesBetween(DateTime(2026, 11, 10), at));
+
+        await db.upsertMedication(Medication(
+            id: medId, name: 'Test med', timesOfDay: after, daysOfWeek: Medication.everyDay));
+        await scheduler.sync(now: at.add(const Duration(minutes: 10)));
+        expect(await dosesAt(at), isEmpty);
+      });
+    }
+
+    test('two times a day made one is no flight: the dose already taken still counts', () async {
+      final medId = await addMed(timesOfDay: [480, 1320]); // 08:00 and 22:00
+      await scheduler.sync(now: DateTime(2026, 11, 10, 8));
+      await answer(await dosesAt(DateTime(2026, 11, 10, 8)));
+
+      // Tonight's 22:00 is 10 hours after the new time, as it would be after 10 hours east.
+      await db.upsertMedication(Medication(
+          id: medId, name: 'Test med', timesOfDay: const [720], daysOfWeek: Medication.everyDay));
+      await scheduler.sync(now: DateTime(2026, 11, 10, 12, 10));
+      expect(await dosesAt(DateTime(2026, 11, 10, 12)), isEmpty);
+    });
+
+    test('a first sync that is cut off halfway doesn\'t lose the dose', () async {
+      await addMed(timesOfDay: [480, 1320]); // 08:00 and 22:00
+      await scheduler.sync(now: DateTime(2026, 11, 9, 22));
+      await answer(await dosesAt(DateTime(2026, 11, 9, 22)));
+      await fly(const Duration(hours: 1));
+
+      // Android closes the app after today's doses are made.
+      final conn = await db.database;
+      await conn.execute('CREATE TRIGGER cut_off BEFORE INSERT ON doses '
+          'WHEN NEW.scheduled_at > ${ms(DateTime(2026, 11, 11))} '
+          "BEGIN SELECT RAISE(ABORT, 'cut off'); END");
+      await expectLater(scheduler.sync(now: DateTime(2026, 11, 10, 8, 30)), throwsA(anything));
+      await conn.execute('DROP TRIGGER cut_off');
+
+      await scheduler.sync(now: DateTime(2026, 11, 10, 8, 31));
+      final dose = (await dosesAt(DateTime(2026, 11, 10, 8))).single;
+      expect(armed[dose.id], ms(DateTime(2026, 11, 10, 8, 31, 10)));
+    });
+  });
+
   test('an undone dose whose re-ring was refused rings on the next sync', () async {
     // The Today banner's Retry is a plain sync: it must still re-ring the dose.
     final medId = await addMed();

@@ -7,9 +7,9 @@ import android.os.Build
 import android.util.Log
 
 /**
- * Fires at dose time. Does as little as possible here -- a BroadcastReceiver gets ~10s
- * before the system kills it, so all it does is hand off to the foreground service that
- * actually rings.
+ * Fires at dose time. Does as little as possible here -- a BroadcastReceiver gets 60 s
+ * before the system kills it (10 s with FLAG_RECEIVER_FOREGROUND, see docs/alarms.md), so
+ * all it does is hand off to the foreground service that actually rings.
  */
 class AlarmReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
