@@ -233,7 +233,9 @@ class DoseScheduler {
         await cancelRecentSnooze(d);
       } else if (med?.asNeeded == true) {
         pendingById[d.id!] = d;
-      } else if (d.firedAt == null && !(med?.coversSlot(d.scheduledAt) ?? false)) {
+      } else if (d.firedAt == null &&
+          !unsaved.contains(d.medicationId) &&
+          !(med?.coversSlot(d.scheduledAt) ?? false)) {
         // Its alarm got lost, and then the dose was moved (or the time zone changed): the second
         // one would still ring at the old time. Only that one goes: after a flight with the phone
         // off, the restart has set the first one again, and that can be the only ring this dose gets.
@@ -410,7 +412,7 @@ class DoseScheduler {
       if (d.status != DoseStatus.taken && d.status != DoseStatus.skipped) continue;
       if (!d.scheduledAt.isBefore(now.add(backFill))) continue;
       final med = meds.where((m) => m.id == d.medicationId).firstOrNull;
-      if (med != null && !med.coversSlot(d.scheduledAt)) {
+      if (med != null && !med.asNeeded && !med.coversSlot(d.scheduledAt)) {
         (moved[d.medicationId] ??= []).add(d.scheduledAt);
       }
     }
@@ -421,8 +423,9 @@ class DoseScheduler {
       if (!med.overAtResume(at, now)) await _db.ensureDose(med.id!, at);
     }
 
+    // Before the first save, because any of them can fail.
+    unsaved.addAll(moved.keys);
     final movedSlots = <Medication, List<DateTime>>{}; // of medications in [moved]
-    final otherSlots = <(Medication, DateTime)>[];
     for (var dayOffset = -1; dayOffset <= horizon.inDays; dayOffset++) {
       final day = DateTime(now.year, now.month, now.day + dayOffset);
       for (final med in meds) {
@@ -437,14 +440,13 @@ class DoseScheduler {
           if (dayOffset < 0 && at.isBefore(now.subtract(Dose.missedAfter))) continue;
           if (moved.containsKey(med.id)) {
             (movedSlots[med] ??= []).add(at);
-          } else {
-            otherSlots.add((med, at));
+            continue;
           }
+          await create(med, at);
         }
       }
     }
-    // Before the first save, because any of them can fail.
-    unsaved.addAll([for (final med in movedSlots.keys) med.id!]);
+    // After the others: a single dose can still fit when one of these statements doesn't.
     for (final MapEntry(key: med, value: all) in movedSlots.entries) {
       final slots = all.where((at) => at.isBefore(now)).toList();
       final jumped = jumpedOver(med, slots, rows[med.id]!, now);
@@ -459,9 +461,6 @@ class DoseScheduler {
       await _db.ensureDoses(
           med.id!, {...slots, ...jumped, ...coming}.where((at) => !med.overAtResume(at, now)));
       unsaved.remove(med.id);
-    }
-    for (final (med, at) in otherSlots) {
-      await create(med, at);
     }
   }
 

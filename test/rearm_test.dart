@@ -345,6 +345,14 @@ void main() {
       }
     }
 
+    /// From now on, no dose that fits [condition] can be saved.
+    Future<void> failSaving(String condition) async {
+      final conn = await db.database;
+      await conn.execute('CREATE TRIGGER no_dose BEFORE INSERT ON doses WHEN $condition '
+          "BEGIN SELECT RAISE(ABORT, 'no dose'); END");
+      addTearDown(() => conn.execute('DROP TRIGGER IF EXISTS no_dose'));
+    }
+
     // In October, both zones (London and Warsaw) leave summer time a few days later.
     for (final (month, day) in [(11, 9), (10, 20)]) {
       test('a dose the clock jumped over rings, also when last evening\'s was answered, $day/$month',
@@ -514,6 +522,32 @@ void main() {
       expect(await dosesAt(DateTime(2026, 11, 10, 12)), isEmpty);
     });
 
+    for (final own in [true, false]) {
+      test('a med keeps its alarms while ${own ? 'its' : 'another med\'s'} new doses can\'t be saved',
+          () async {
+        final taken = await addMed(timesOfDay: [480, 1260]); // 08:00 and 21:00
+        final open = await addMed(timesOfDay: [480, 1260]);
+        await scheduler.sync(now: DateTime(2026, 11, 9, 21));
+        final evening = await dosesAt(DateTime(2026, 11, 9, 21));
+        await answer(evening.where((d) => d.medicationId == taken));
+        await fly(const Duration(hours: 1));
+
+        await failSaving('NEW.medication_id = ${own ? taken : open}');
+        await expectLater(scheduler.sync(now: DateTime(2026, 11, 10, 8, 30)), throwsA(anything));
+        if (own) {
+          final other = (await dosesAt(DateTime(2026, 11, 10, 8))).single;
+          expect(other.medicationId, open);
+          expect(armed[other.id], ms(DateTime(2026, 11, 10, 8, 30, 10)));
+        }
+
+        // The first alarm of its old dose got lost, so the second one must still ring.
+        await expectLater(scheduler.sync(now: DateTime(2026, 11, 10, 9, 1)), throwsA(anything));
+        final old = (await dosesAt(DateTime(2026, 11, 10, 9))).single;
+        expect(old.medicationId, taken);
+        expect([...cancelled, ...secondCancelled], isNot(contains(old.id)));
+      });
+    }
+
     for (final closed in [true, false]) {
       // It runs after the 08:00 and 09:00 doses were jumped over, or when they are still ahead.
       for (final landed in [9, 7]) {
@@ -521,31 +555,22 @@ void main() {
         for (final hour in [8, 9, 21, 32]) {
           test('a first sync at $landed:15 that ${closed ? 'is cut off' : 'can\'t save a dose'} '
               'doesn\'t lose one, $hour', () async {
-            final taken = await addMed(timesOfDay: [480, 540, 1260]); // 08:00, 09:00 and 21:00
-            await addMed(timesOfDay: [480, 540, 1260]); // not answered last evening
+            await addMed(timesOfDay: [480, 540, 1260]); // 08:00, 09:00 and 21:00
             await scheduler.sync(now: DateTime(2026, 11, 9, 21));
-            final evening = await dosesAt(DateTime(2026, 11, 9, 21));
-            await answer(evening.where((d) => d.medicationId == taken));
+            await answer(await dosesAt(DateTime(2026, 11, 9, 21)));
             await fly(const Duration(hours: 2));
 
-            final conn = await db.database;
-            await conn.execute('CREATE TRIGGER no_dose BEFORE INSERT ON doses '
-                'WHEN NEW.scheduled_at = ${ms(DateTime(2026, 11, 10, hour))} '
-                "BEGIN SELECT RAISE(ABORT, 'no dose'); END");
-            addTearDown(() => conn.execute('DROP TRIGGER IF EXISTS no_dose'));
+            await failSaving('NEW.scheduled_at = ${ms(DateTime(2026, 11, 10, hour))}');
             failCancel = closed; // when Android closes the app, the old doses stay too
             await expectLater(
                 scheduler.sync(now: DateTime(2026, 11, 10, landed, 15)), throwsA(anything));
-            await conn.execute('DROP TRIGGER no_dose');
+            await (await db.database).execute('DROP TRIGGER no_dose');
             failCancel = false;
 
             await scheduler.sync(now: DateTime(2026, 11, 10, 9, 16));
             for (final hour in [8, 9]) {
-              final doses = await dosesAt(DateTime(2026, 11, 10, hour));
-              expect(doses, hasLength(2));
-              for (final dose in doses) {
-                expect(armed[dose.id], ms(DateTime(2026, 11, 10, 9, 16, 10)));
-              }
+              final dose = (await dosesAt(DateTime(2026, 11, 10, hour))).single;
+              expect(armed[dose.id], ms(DateTime(2026, 11, 10, 9, 16, 10)));
             }
           });
         }

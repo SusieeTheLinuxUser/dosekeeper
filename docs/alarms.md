@@ -76,7 +76,8 @@ that are listed.
     - Don't make this less strict: a dose already taken would ring again.
     - Doses of the new clock hide the jump. So a medicine with such an answered dose gets all its new ones in one
       statement, or a sync cut off halfway loses one. If that fails (storage full), its old ones stay: they still
-      ring at their old time, and the next sync sees the jump again.
+      ring at their old time, and the next sync sees the jump again. The other medicines are saved first, because
+      a single dose needs less space.
   - `scheduleDose` answers "armed" without arming when the dose has a fired record that isn't
     stored yet, or a dose ringing during a sync would ring twice.
 - **`ringAgain`** is the way past that guard. It is for a dose that must ring again: after Undo,
@@ -99,6 +100,8 @@ that are listed.
   - After a flight, a dose already taken can be listed as missed at the new zone's clock time.
   - Taken, tapped in the very second in which the first sync after a flight replaces that dose: the new one still
     rings.
+  - Android closes the app in the middle of that sync, with the new doses saved and the old alarms not yet cancelled:
+    if an old one rings before the next sync, that dose rings twice.
   - The storage is full when the clock changes: a medicine with nothing answered in the last 12 hours has no alarms
     until a sync works again.
 
