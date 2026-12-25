@@ -194,6 +194,7 @@ cancelled, a restore, swiping away the missed-dose notification, the low-battery
 - A dose that rings on time while another app keeps sending restart messages, and a snooze answered in the
   split second before it rings (seen on emulators only).
 - The second alarm, 3 minutes after a dose that stayed silent (seen on emulators only).
+- A dose that the clock jumped over on a flight east (seen on emulators only).
 - Sync with the app closed, and whether swiping the app away on ColorOS deletes the alarms like a
   force-stop does.
 - Two doses at one minute: answer one on Today, and the open alarm screen drops it. Answer the

@@ -126,6 +126,10 @@ void main() {
     // A future dose beyond the horizon window (materialised for a later day).
     final beyondId = (await db.ensureDose(
         medId, monday.add(const Duration(days: 30))))!;
+    // Today's 09:00 was taken an hour ago.
+    final takenId = (await db.dosesBetween(DateTime(2026, 11, 2, 9), monday)).single.id!;
+    await db.setDoseStatus(takenId, DoseStatus.taken);
+    armed.remove(takenId);
 
     // Now edit it to as-needed (the editor clears times/days) and sync again.
     final med = (await db.medications()).single;

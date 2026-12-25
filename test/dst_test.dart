@@ -73,6 +73,46 @@ void main() {
     expect(satMed.coversSlot(at), isTrue);
   });
 
+  test('a dose was only jumped over if the phone can come from so far west', () {
+    Dose dose(DateTime utc, [DoseStatus status = DoseStatus.pending]) =>
+        Dose(medicationId: 1, scheduledAt: utc.toLocal(), status: status);
+
+    // 08:00 in Honolulu, UTC-10. From there it is 8 hours ahead to Nuuk, and 11 to Warsaw.
+    const once = Medication(id: 1, name: 'A', timesOfDay: [480], daysOfWeek: Medication.everyDay);
+    final morning = DateTime(2026, 11, 10, 8);
+    expect(
+      DoseScheduler.jumpedOver(
+        once,
+        [morning],
+        [for (var day = 10; day <= 18; day++) dose(DateTime.utc(2026, 11, day, 18))],
+        DateTime(2026, 11, 10, 8, 30),
+      ),
+      [morning],
+    );
+
+    // Only bites in America, e.g. TZ=America/Nuuk: 13 hours back from Sydney (UTC+11) look like
+    // 11 hours ahead. In Sydney it is 11:30 and the 08:00 dose was taken. In Nuuk it is 22:30
+    // the evening before, and that evening's 22:00 dose was taken long ago.
+    const twice =
+        Medication(id: 1, name: 'A', timesOfDay: [480, 1320], daysOfWeek: Medication.everyDay);
+    final now = DateTime.utc(2026, 11, 10, 0, 30).toLocal();
+    expect(
+      DoseScheduler.jumpedOver(
+        twice,
+        [DoseScheduler.slot(now, 1320)],
+        [
+          dose(DateTime.utc(2026, 11, 9, 21), DoseStatus.taken),
+          for (var day = 10; day <= 18; day++) ...[
+            dose(DateTime.utc(2026, 11, day, 11)),
+            if (day < 18) dose(DateTime.utc(2026, 11, day, 21)),
+          ],
+        ],
+        now,
+      ),
+      isEmpty,
+    );
+  });
+
   test('slot keeps midnight and 23:59 on their own day, including December 31', () {
     final midnight = DoseScheduler.slot(DateTime(2026, 12, 31), 0);
     expect(
