@@ -53,6 +53,8 @@ Break one of these and a dose can stay silent, or ring after it was taken.
 
 **Arming**
 - Doses use `AlarmManager.setAlarmClock()`. Never `setExact`, never WorkManager.
+- Never put `FLAG_RECEIVER_FOREGROUND` on the alarm. It would come sooner after a restart, but Android drops it
+  when the app takes over 10 seconds to start.
 - The scheduling rules live only in Dart (`DoseScheduler.sync`). The background sync runs that same
   code. Don't port it to Kotlin.
 - `horizon` (8 days) must stay longer than any gap between syncs, a weekly medicine's included.

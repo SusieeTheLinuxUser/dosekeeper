@@ -93,8 +93,8 @@ sound in `AlarmService` too. An alarm that is dropped (see below) leaves no reco
 
 ## An alarm can arrive late, or twice
 
-Android sends an alarm on time, but can hand it to the app much later: 18 seconds were seen after a
-restart. An alarm that was sent can't be cancelled or changed any more.
+Android sends an alarm on time, but can hand it to the app much later: 20 seconds were seen after a
+restart, and 36 with 30 more apps. An alarm that was sent can't be cancelled or changed any more.
 
 - Up to Android 13 all apps wait in one line, so one slow app holds up everybody's alarms.
 - From 14 on that takes about four slow apps at once, or this app itself: Android holds its next
@@ -122,9 +122,38 @@ What the app does about it:
   each one makes the app sync (about 0.4 seconds). With 3 a second, Android 9 fell behind by half a minute
   each minute, and a dose came that much later. Android 12 kept up, and 16 lets alarms go first.
 
+### Tried and left out: the fast line
+
+Up to Android 13 there is a second, much shorter line, for a broadcast with `Intent.FLAG_RECEIVER_FOREGROUND`.
+`setAlarmClock` doesn't set that flag by itself (source of 9, 12 and 16). Measured on emulators on 2026-12-24,
+in seconds late, median and longest:
+
+| | Tries (without + with) | Without the flag | With it |
+|---|---|---|---|
+| Android 9, after a restart | 13 + 12 | 4.4, up to 7.3 | 0.4, up to 0.6 |
+| Android 12, after a restart | 13 + 13 | 5.2, up to 20.5 | 0.1, up to 0.3 |
+| Android 9, with 30 more apps | 14 + 15 | 21.9, up to 25.1 | 0.6, up to 1.6 |
+| Android 12, with 30 more apps | 13 + 14 | 21.8, up to 36.3 | 0.1, up to 0.2 |
+| Android 16, after a restart | 12 + 12 | 0.4, up to 3.2 | 0.2, up to 1.3 |
+| Any other dose, app closed | 18 + 18 | 0.2, up to 0.4 | 0.2, up to 0.7 |
+| **App needs 12 seconds to start**, 9 and 12 | 26 + 26 | 10 to 13, all rang | **all silent** |
+
+The last row decides it. In the fast line an app gets 10 seconds instead of 60, and its start counts. After
+that Android closes the app and drops the alarm. Only a sync or a restart within the 2 hours sets it again. So
+the flag wins some seconds after a restart, and can make any dose on any day silent.
+
+- The emulators needed 1.6 seconds at most to start the app and hand over the alarm. A slow or busy phone
+  wasn't tried, and neither was Android 13.
+- The flag only on alarms set after a restart: the same risk, just when the phone is slowest.
+- A service started straight from the alarm doesn't wait in line. But Android gives up on it too if the app's
+  process hasn't reported after 10 seconds (from its source, not tried).
+- **Android 16 has this hole already, without the flag.** If the app's process hasn't reported 10 seconds
+  after its start, the alarm is gone. That made 4 of 6 tries silent, and a spare that was set by chance saved
+  the other two. Android 9 starts the app again, and the dose rings. Known, not solved.
+
 ## Ringing (native)
 
-- **`AlarmReceiver` does almost nothing.** It has about 10 seconds. No `goAsync()` there: Android
+- **`AlarmReceiver` does almost nothing**, though it has 60 seconds. No `goAsync()` there: Android
   holds the app's next broadcast until this one is done, and a second dose at the same minute
   rang 3 seconds late. The sync it asks for waits 3 seconds, so the ring comes first.
 - **The order in `recordFired`:** the fired record, clear the old "answered" mark, save to

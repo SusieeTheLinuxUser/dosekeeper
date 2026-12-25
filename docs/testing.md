@@ -90,6 +90,8 @@ adb -s <serial> shell dumpsys battery reset          # always, or the fake stays
    `/sdcard` doesn't exist yet, so write `uiautomator dump` to `/data/local/tmp`.
 4. Unlock without a screen: `input keyevent KEYCODE_WAKEUP`, swipe up, `input text <PIN>`, Enter.
    Remove the PIN with `locksettings clear --old <PIN>`.
+5. Never force-stop the app shortly before `adb reboot`, kill it instead. Android saves only up to 10 seconds
+   later that it was opened again. With a restart before that, it still counts as force-stopped and stays silent.
 
 ### An alarm that arrives late
 
@@ -107,6 +109,18 @@ if they match, the alarm wasn't late and the try proves nothing. Right after it,
 made of it: "ringing", "rings already" or "was answered while its alarm was on its way". The end of a snooze
 writes none of these. For that, look for `state:started` with `usage=USAGE_ALARM` in
 `adb -s <serial> shell dumpsys audio`.
+
+### An app that takes long to start
+
+On an emulator after `adb root`, with the app closed (`kill -9`, not a force-stop), some seconds before the
+dose. This stops the app as soon as Android has started it for the alarm:
+
+```bash
+adb -s <serial> shell 'until p=$(pidof dev.susiee.dosekeeper); do :; done; kill -STOP $p; sleep 12; kill -CONT $p'
+```
+
+The dose must ring, 12 seconds late. If `am_proc_bound` is missing in `logcat -b events`, the app was stopped
+before it had reported to Android. Android 9 then starts it again after 10 seconds, and 16 drops the alarm.
 
 ### Restart messages from any app
 
