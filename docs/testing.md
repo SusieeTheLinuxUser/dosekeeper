@@ -108,6 +108,34 @@ made of it: "ringing", "rings already" or "was answered while its alarm was on i
 writes none of these. For that, look for `state:started` with `usage=USAGE_ALARM` in
 `adb -s <serial> shell dumpsys audio`.
 
+### Restart messages from any app
+
+```bash
+# from 15 seconds before a dose until it rings, with the app closed
+while sleep 3; do adb -s <serial> shell am broadcast -n dev.susiee.dosekeeper/.BootReceiver \
+  -a android.intent.action.QUICKBOOT_POWERON; done
+```
+
+The dose must ring on time. One that came due while the phone was off goes off 10 seconds after the first
+message. Right after a restart Android 9 and 12 handed it over 5 to 11 seconds later still, because every other
+app hears about the restart first. `dumpsys activity broadcasts` tells the two apart (`enq` and `disp`).
+
+Less than 5 seconds between the messages is the hard case: Android moves an alarm that is set again then.
+Android 9 is no good for that case, it moves the alarm back by itself. Take 12 or newer.
+
+### A snooze answered as it ends
+
+The alarm has reached the app, and the dose is marked taken before the ringing service starts. Hard to hit by
+hand. The last step alone, on an emulator after `adb root`, for a dose that was just marked taken:
+
+```bash
+adb -s <serial> shell am start-foreground-service -n dev.susiee.dosekeeper/.AlarmService \
+  -a dev.susiee.dosekeeper.RING --el doseId <id> --el triggerAt <when it was due, ms> --el snoozedUntil <now, ms>
+```
+
+Nothing may ring or open. `did not then call Service.startForeground()` in the log means that Android closed
+the app.
+
 ### The Android 12 backup notification
 
 1. `flutter build apk --debug`, then `adb -s <serial> install -r …/app-debug.apk`.
@@ -146,6 +174,8 @@ cancelled, a restore, swiping away the missed-dose notification, the low-battery
   `adb reboot`, unlock, don't open the app, and compare `dumpsys alarm`.
 - One ring for an alarm that comes late or twice, and none for one that the app drops because its dose was
   answered first (seen on emulators only).
+- A dose that rings on time while another app keeps sending restart messages, and a snooze answered in the
+  split second before it rings (seen on emulators only).
 - Sync with the app closed, and whether swiping the app away on ColorOS deletes the alarms like a
   force-stop does.
 - Two doses at one minute: answer one on Today, and the open alarm screen drops it. Answer the

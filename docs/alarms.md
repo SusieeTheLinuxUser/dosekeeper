@@ -54,7 +54,8 @@ that are listed.
   paused, edited or deleted while it ran. Nothing else would ever cancel that one.
 - **Late doses.** A dose that came due within the last 2 hours and never rang is armed 10 seconds
   out, with `ringStart` set to its real time. This covers a medicine added just after its time,
-  and a flight east.
+  and a flight east. The next sync asks for another 10 seconds, but the first time stays (see
+  [reboot.md](reboot.md)).
   - Slots are made from yesterday on, but only those still inside the 2 hours: a jump from 22:30
     to 00:30 turns last night's 23:30 dose into an orphan, and its replacement is in the past.
   - **Double-dose guard:** an answered dose that no longer fits the schedule (time edited, or a
@@ -102,7 +103,8 @@ restart. An alarm that was sent can't be cancelled or changed any more.
 What the app does about it:
 
 - **Twice.** A restart or a sync in that gap can't see the alarm, and sets the dose again. Leave that as
-  it is: not setting it again would risk a silent dose. When the second alarm comes, the dose already
+  it is: not setting it again would risk a silent dose. One in the last seconds before the alarm sets a spare
+  on purpose (see [reboot.md](reboot.md)). When the second alarm comes, the dose already
   rings, and `AlarmService` lets its sound go on. In any other case the sound starts: for another dose,
   after the app was killed, or when the player broke. The alarm that ends a snooze is different: it starts
   the sound only if there is no player yet.
@@ -116,6 +118,9 @@ What the app does about it:
 - Known and left alone: the Android 12 backup notification starts its sound over when an alarm comes
   twice, as Android 12 does on every update. Don't stop that with `setOnlyAlertOnce`: Android then turns
   the sound off.
+- Known and left alone: another app that sends restart messages all the time holds up the line too, because
+  each one makes the app sync (about 0.4 seconds). With 3 a second, Android 9 fell behind by half a minute
+  each minute, and a dose came that much later. Android 12 kept up, and 16 lets alarms go first.
 
 ## Ringing (native)
 
@@ -132,6 +137,10 @@ What the app does about it:
   - Vibration uses `USAGE_ALARM`. Battery Saver drops vibration without it.
   - The notification is `FOREGROUND_SERVICE_IMMEDIATE`. Without that, Android 12+ shows it, and
     the alarm screen with it, 10 seconds late.
+  - **Every `ACTION_RING` must call `startForeground`, also when nothing is left to ring.** Android closes the
+    app otherwise. That happened when a snooze was answered in the split second before it rang. Such a start
+    now shows a notification without a sound or a screen, and it goes away with the service (`showQuietly`).
+    `ACTION_STOP` doesn't need it: that one is a plain `startService`.
   - `START_REDELIVER_INTENT` brings back only the last dose, so the full list of ringing doses
     is on disk in `RingingDoseStore`, and the service reads it on every start.
   - Free the old player, vibration and wake lock before every new ring, and also when `stop()`

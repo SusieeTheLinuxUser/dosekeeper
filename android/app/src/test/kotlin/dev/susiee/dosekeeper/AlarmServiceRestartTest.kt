@@ -60,6 +60,9 @@ class AlarmServiceRestartTest {
         try {
             assertEquals(Service.START_NOT_STICKY, service.get().onStartCommand(intent, 0, 1))
             assertEquals(false, AlarmService.isRinging(101))
+            // Brought back after Android killed the app. From Android 12 on it can refuse to show the service then.
+            shadowOf(service.get()).setThrowInStartForeground(IllegalStateException("not allowed"))
+            assertEquals(Service.START_NOT_STICKY, service.get().onStartCommand(intent, Service.START_FLAG_REDELIVERY, 2))
         } finally {
             service.destroy()
         }

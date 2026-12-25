@@ -55,6 +55,8 @@ class AlarmService : Service() {
                     ringing.clear()
                     ringingStore.readd(due).forEach { ringing[it.id] = it }
                     if (ringing.isEmpty()) {
+                        Log.i(TAG, "dose ${due.id} was answered just before it rang, or is missed by now")
+                        showQuietly()
                         stopSelf(startId)
                         return START_NOT_STICKY
                     }
@@ -127,6 +129,22 @@ class AlarmService : Service() {
             playAlarmSound()
             startVibrating()
         }
+    }
+
+    /**
+     * For a ring that was answered at the last moment, or is missed by now. Android crashes an app that ends this
+     * service without ever showing it, so show it, with no sound and no alarm screen. It goes away with the service.
+     */
+    private fun showQuietly() {
+        createChannel(this)
+        val quiet = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_popup_reminder)
+            .setContentTitle("Nothing left to ring")
+            .setSilent(true) // the channel would let it pop up
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_DEFERRED) // Android 12+: gone before it shows
+            .build()
+        // Android 12+ can refuse it for a ring that it brings back after killing the app. Asking was enough then.
+        runCatching { startForeground(QUIET_NOTIFICATION_ID, quiet) }.onFailure { Log.w(TAG, "couldn't show the service", it) }
     }
 
     private fun acquireWakeLock() {
@@ -307,6 +325,8 @@ class AlarmService : Service() {
         // Its own id, not the service's: stopping the service removes whatever sits under
         // NOTIFICATION_ID, which took a still-unanswered fallback dose with it.
         private const val FALLBACK_NOTIFICATION_ID = 4244
+        // Its own too: a dose right behind it needs a new notification, or Android won't open its alarm screen.
+        private const val QUIET_NOTIFICATION_ID = 4246
         private const val RING_TIMEOUT_MS = 5 * 60 * 1000L
         private const val RAMP_START_VOLUME = 0.1f
         private const val RAMP_STEPS = 30

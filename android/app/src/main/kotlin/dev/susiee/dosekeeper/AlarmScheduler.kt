@@ -20,6 +20,10 @@ object AlarmScheduler {
     private const val REGISTRY = "dosekeeper_armed_alarms"
     internal const val LATE_RING_WINDOW_MS = 2 * 60 * 60 * 1000L // = Dose.missedAfter
     private const val BOOT_RING_DELAY_MS = 10 * 1000L
+    private const val LAST_SECONDS_MS = 6 * 1000L // Android's 5, and one for a slow phone: see schedule
+
+    private const val FIRE = "dev.susiee.dosekeeper.ALARM_FIRE"
+    private const val FIRE_SPARE = "dev.susiee.dosekeeper.ALARM_FIRE_SPARE"
 
     const val EXTRA_DOSE_ID = "doseId"
     const val EXTRA_MED_NAME = "medName"
@@ -28,9 +32,9 @@ object AlarmScheduler {
     const val EXTRA_SNOOZED_UNTIL = "snoozedUntil"
     private const val EXTRA_ARMED_AT = "armedAt" // when it goes off, or a later answer: see answeredOnItsWay
 
-    private fun broadcast(context: Context, doseId: Long, flags: Int): PendingIntent? {
+    private fun broadcast(context: Context, doseId: Long, fire: String, flags: Int): PendingIntent? {
         val intent = Intent(context, AlarmReceiver::class.java).apply {
-            action = "dev.susiee.dosekeeper.ALARM_FIRE"
+            action = fire
         }
         return PendingIntent.getBroadcast(context, doseId.toInt(), intent, flags)
     }
@@ -50,23 +54,31 @@ object AlarmScheduler {
         snoozedUntil: Long = 0L, // a snooze's deadline: see AlarmService.Due.snoozedUntil
     ): Boolean {
         val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val sameRing = setFor(context, doseId, ringStart, snoozedUntil)
+        val already = sameRing?.optLong("armedAt")?.takeIf { it > System.currentTimeMillis() }
+        val ringAt = minOf(triggerAtMillis, already ?: triggerAtMillis)
+        // Android sets no alarm less than 5 s ahead. Set again in its last seconds, it would come 5 s later each
+        // time, so leave it alone then. A restart can have deleted it, though, so set a spare next to it. If both
+        // go off, the second one finds a dose that already rings, or was answered.
+        val spare = already != null && already < System.currentTimeMillis() + LAST_SECONDS_MS
 
         val fireIntent = Intent(context, AlarmReceiver::class.java).apply {
-            action = "dev.susiee.dosekeeper.ALARM_FIRE"
             putExtra(EXTRA_DOSE_ID, doseId)
             putExtra(EXTRA_MED_NAME, medName)
             putExtra(EXTRA_DOSAGE, dosage)
             putExtra(EXTRA_TRIGGER_AT, ringStart)
             putExtra(EXTRA_SNOOZED_UNTIL, snoozedUntil)
             // An answer can look newer than this alarm although it was undone: the clock was set back since.
-            putExtra(EXTRA_ARMED_AT, maxOf(triggerAtMillis, AlarmActivity.answeredAt(context, doseId)))
+            putExtra(EXTRA_ARMED_AT, maxOf(ringAt, AlarmActivity.answeredAt(context, doseId)))
         }
-        val operation = PendingIntent.getBroadcast(
+        fun operation(fire: String) = PendingIntent.getBroadcast(
             context,
             doseId.toInt(),
-            fireIntent,
+            Intent(fireIntent).setAction(fire),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
+        val first = operation(FIRE) // also for an alarm that is left alone: this gives it a new name or dosage
+        val operation = if (spare) operation(FIRE_SPARE) else first
 
         // Tapping the status-bar alarm icon opens the app.
         val showIntent = PendingIntent.getActivity(
@@ -78,13 +90,13 @@ object AlarmScheduler {
 
         try {
             try {
-                am.setAlarmClock(AlarmManager.AlarmClockInfo(triggerAtMillis, showIntent), operation)
+                am.setAlarmClock(AlarmManager.AlarmClockInfo(ringAt, showIntent), operation)
             } catch (e: SecurityException) {
                 // "Alarms & reminders" is off (Android 12, where it can be turned off). Throwing here
                 // stopped the whole sync, so no dose got an alarm and the Today warning never showed.
                 // An inexact alarm needs no permission. It can ring late (in deep sleep, by an hour or more), but
                 // late beats silent. Android 12 may also refuse to start AlarmService for it: see notifyInstead.
-                am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, operation)
+                am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, ringAt, operation)
             }
         } catch (e: RuntimeException) {
             // E.g. IllegalStateException at Android's per-app alarm limit (~500). Thrown on, one
@@ -93,9 +105,21 @@ object AlarmScheduler {
             Log.e("DoseKeeper/Scheduler", "couldn't arm the alarm for dose $doseId", e)
             return false
         }
-        remember(context, doseId, triggerAtMillis, ringStart, medName, dosage, snoozedUntil) // rearmAll re-arms from it
+        // A snooze or a new time replaces the ring before it, so that one's spare goes too. The same ring keeps
+        // its spare: after a restart in the last seconds nothing else is left.
+        if (sameRing == null) disarm(context, doseId, FIRE_SPARE)
+        remember(context, doseId, ringAt, ringStart, medName, dosage, snoozedUntil) // rearmAll re-arms from it
         return true
     }
+
+    /**
+     * What this same ring is already set for. While that is still ahead, setting it again must not make it later:
+     * restart messages and syncs ask for 10 s from then. Any app can send us some of those messages, and with
+     * one every few seconds no dose ever rang. A snooze or a new time is another ring.
+     */
+    private fun setFor(context: Context, doseId: Long, ringStart: Long, snoozedUntil: Long): JSONObject? =
+        runCatching { registry(context).getString(doseId.toString(), null)?.let(::JSONObject) }.getOrNull()
+            ?.takeIf { it.optLong("triggerAt") == ringStart && it.optLong("snoozedUntil") == snoozedUntil }
 
     fun cancel(context: Context, doseId: Long): Boolean {
         val disarmed = disarm(context, doseId)
@@ -104,10 +128,15 @@ object AlarmScheduler {
 
     /** Cancels the alarm only. A fallback notification that's ringing keeps ringing. */
     fun disarm(context: Context, doseId: Long): Boolean {
-        val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-        broadcast(context, doseId, PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE)
-            ?.let { am.cancel(it); it.cancel() }
+        disarm(context, doseId, FIRE)
+        disarm(context, doseId, FIRE_SPARE)
         return forget(context, doseId)
+    }
+
+    private fun disarm(context: Context, doseId: Long, fire: String) {
+        val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        broadcast(context, doseId, fire, PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE)
+            ?.let { am.cancel(it); it.cancel() }
     }
 
     // --- surviving a reboot ---

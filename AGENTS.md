@@ -60,6 +60,10 @@ Break one of these and a dose can stay silent, or ring after it was taken.
   wrong when the clocks change.
 - Doses are armed again if they came due in the last 2 hours and never rang (new medicine, flight east).
 - One failed step or refused alarm must never stop the others from being armed, and Today must say so.
+- Arming the same ring again never moves it later while its time is still ahead (`AlarmScheduler.schedule`).
+  Restart messages and syncs ask for 10 seconds from then, and any app can send some of those messages. With
+  one every few seconds no dose ever rang. In its last seconds the alarm isn't set again and gets a spare:
+  Android sets none less than 5 seconds ahead.
 - A dose that is no longer on the schedule: cancel its alarm first, delete the row only after that
   worked, and only while it is still pending. Never delete answered or missed doses.
   The one exception: unanswered doses that came due during the current pause (docs/screens.md).
@@ -74,6 +78,8 @@ Break one of these and a dose can stay silent, or ring after it was taken.
   full volume by default. Back must not close that screen (code and manifest).
 - No `goAsync()` in `AlarmReceiver`, and nothing slow before the ring. The ring never waits for storage.
 - Free the old player before every new ring, or Taken can't stop the sound.
+- `AlarmService` calls `startForeground` for every `ACTION_RING`, even with nothing left to ring, or Android
+  closes the app. `ACTION_STOP` doesn't need it.
 - Android can hand over an alarm many seconds late, and then it can't be cancelled any more. Drop it only
   if the dose was answered after it went off (`armedAt`), or for a snooze that was answered or is over its
   2 hours (`suppressSnooze`). A second alarm for a dose that already rings leaves the sound alone.

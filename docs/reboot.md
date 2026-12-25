@@ -18,6 +18,15 @@ The rules in `rearmAll`:
 
 - A dose whose time passed while the phone was off rings 10 seconds later, if it is still inside
   its 2 hours.
+- **Set again, the same ring never comes later while its time is still ahead** (in `AlarmScheduler.schedule`,
+  so for a sync too). A restart message asks for 10 seconds from then for a dose that is late or due before
+  that. Any app can send us some of those messages, and with one every few seconds no dose ever rang. A
+  snooze or a new time is another ring, and does move it.
+  - Android sets no alarm less than 5 seconds ahead. Set again for the same time in its last seconds, an
+    alarm still came 5 seconds later each time. So then it only gets the new name and dosage, and a spare is
+    set next to it (`FIRE_SPARE`). After a restart the first one is gone, and the spare rings, up to 5 seconds
+    late. If both go off, the second finds a dose that already rings, or was answered. `disarm` cancels both,
+    and a snooze or a new time takes the spare away.
 - It keeps its own ring start. A second restart must not give it a new 2 hours.
 - A snooze is armed at its own end, not early, and its 2 hours count from there.
 - A snooze that was already answered, or is over its 2 hours, is not armed (`suppressSnooze`).
@@ -29,7 +38,11 @@ The rules in `rearmAll`:
   arrive, and the ring sorts it out: see "An alarm can arrive late, or twice" in [alarms.md](alarms.md).
 
 The actions in `BootReceiver.onReceive` and in the manifest must match. The receiver is exported,
-so it ignores any other action.
+so it ignores any other action. Any app can still send the two `QUICKBOOT_POWERON` ones, our own
+`DAILY_SYNC`, and before Android 12 the one about exact alarms. Android protects the rest. So nothing
+there may put off or drop a ring. Don't set it to `exported="false"` for that: it would hear only Android
+itself then, and we can't see who sends `QUICKBOOT_POWERON` on the phones that have it. Those could stay
+silent after a restart.
 
 - **ColorOS** (the owner's phone) sends these broadcasts only to apps that may auto-launch. The
   README tells users to allow it. `BootReceiver` saves Android's `BOOT_COUNT` when it has run,
