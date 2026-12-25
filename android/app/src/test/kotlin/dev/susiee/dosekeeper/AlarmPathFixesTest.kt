@@ -124,7 +124,7 @@ class AlarmPathFixesTest {
         schedule(ringAgain = false) // it rang while this sync was running
         assertEquals(0, alarms.scheduledAlarms.size)
         schedule(ringAgain = true) // its answer was taken back
-        assertEquals(1, alarms.scheduledAlarms.size)
+        assertEquals(1, ringAlarms(context).size)
         assertEquals(listOf<Any?>(true, true), answers)
     }
 
@@ -296,7 +296,7 @@ class AlarmPathFixesTest {
         OutstandingActionReceiver().onReceive(failing, intent)
 
         // Nothing was saved: the alarm is still armed and no pending action was left...
-        assertEquals(1, shadowOf(context.getSystemService(AlarmManager::class.java)).scheduledAlarms.size)
+        assertEquals(1, ringAlarms(context).size)
         assertFalse(DeviceStorage.prefs(context, BootReceiver.PREFS).contains("pending_action_7"))
         // ...and the notification is still up, now saying the save failed, buttons intact.
         val posted = nm.activeNotifications.first { it.id == 4243 }

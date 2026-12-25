@@ -129,6 +129,9 @@ class AlarmService : Service() {
             playAlarmSound()
             startVibrating()
         }
+        // The first alarm of a slow app can be refused this service, and rings as a notification (notifyInstead). The
+        // second one gets here: one sound is enough. Without a player, the notification's is the only one.
+        if (player != null) runCatching { dropFallback(this, ringing.keys.toLongArray()) }
     }
 
     /**
@@ -463,7 +466,7 @@ class AlarmService : Service() {
 
         private fun postFallback(context: Context, doses: List<Due>) {
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) { // only Android 12 reaches here
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) { // only Android 12 and 13 get here
                 nm.createNotificationChannel(
                     NotificationChannel(FALLBACK_CHANNEL_ID, "Medication alarms (backup)", NotificationManager.IMPORTANCE_HIGH)
                         .apply {

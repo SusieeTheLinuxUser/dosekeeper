@@ -23,8 +23,8 @@ class DoseScheduler {
   ///
   /// Over a week, so a once-weekly med's next dose is armed by the fire of the one
   /// before it -- not left to the inexact daily safety net (OEM alarm helpers can
-  /// defer or drop those). 5 meds x 3 times x 9 days is ~135 alarms, far under
-  /// Android's ~500 per-app cap.
+  /// defer or drop those). 5 meds x 3 times x 9 days is ~135 alarms, plus a second one
+  /// for each dose of the next 2 days. Far under Android's 500 per app.
   static const horizon = Duration(days: 8);
 
   /// [minutes] past midnight on [day], by the wall clock. Built from date parts, never
@@ -151,10 +151,11 @@ class DoseScheduler {
         allMeds[d.medicationId]?.asNeeded == true &&
         d.effectiveStatus(effectiveClassifyAt) == DoseStatus.missed;
 
-    Future<void> cancelRecentSnooze(Dose d) async {
+    Future<void> cancelRecentSnooze(Dose d,
+        [Future<void> Function(int) cancel = AlarmBridge.cancelDose]) async {
       if (d.scheduledAt.isAfter(now.subtract(const Duration(days: 1)))) {
         try {
-          await AlarmBridge.cancelDose(d.id!);
+          await cancel(d.id!);
         } on PlatformException catch (e) {
           debugPrint('Cancelling the alarm of past dose ${d.id} failed: $e');
           recordFailure();
@@ -228,6 +229,11 @@ class DoseScheduler {
         await cancelRecentSnooze(d);
       } else if (med?.asNeeded == true) {
         pendingById[d.id!] = d;
+      } else if (d.firedAt == null && !(med?.coversSlot(d.scheduledAt) ?? false)) {
+        // Its alarm got lost, and then the dose was moved (or the time zone changed): the second
+        // one would still ring at the old time. Only that one goes: after a flight with the phone
+        // off, the restart has set the first one again, and that can be the only ring this dose gets.
+        await cancelRecentSnooze(d, AlarmBridge.cancelSecondAlarm);
       }
     }
     final pending = pendingById.values.toList();

@@ -15,7 +15,7 @@ bugs in this app were found by reading a phone's database and its list of armed 
 Works on debug builds. The output is health data: never put it in the repo, a PR or an issue.
 
 ```bash
-# Which alarms are armed? Compare with what should be armed.
+# Which alarms are armed? Compare with what should be armed. Doses of the next 2 days have a second one (FIRE_AGAIN).
 adb -s <serial> shell dumpsys alarm | grep dev.susiee.dosekeeper
 
 # Every dose: when it was due, its status, when it was answered, when it rang.
@@ -119,8 +119,9 @@ dose. This stops the app as soon as Android has started it for the alarm:
 adb -s <serial> shell 'until p=$(pidof dev.susiee.dosekeeper); do :; done; kill -STOP $p; sleep 12; kill -CONT $p'
 ```
 
-The dose must ring, 12 seconds late. If `am_proc_bound` is missing in `logcat -b events`, the app was stopped
-before it had reported to Android. Android 9 then starts it again after 10 seconds, and 16 drops the alarm.
+The dose must ring, 12 seconds late. If `logcat -b events` has `am_process_start_timeout`, the app was stopped
+before it had reported to Android. Up to 13, Android then starts it again after 10 seconds. From 14 on it drops the
+alarm, and the dose must ring 3 minutes after its time.
 
 ### Restart messages from any app
 
@@ -161,6 +162,8 @@ the app.
    dose 4 minutes ahead in one run.
 5. The log says `can't start the ringing service from the background`. The notification is in
    `adb -s <serial> shell dumpsys notification --noredact | grep android.title`.
+6. No sound? Look for `mDisableNotificationEffects=true` in `dumpsys notification`. Then the emulator mutes the
+   notifications of all apps, as GitHub's Android 12 one does. It isn't the app.
 
 ### Google backup
 
@@ -190,6 +193,7 @@ cancelled, a restore, swiping away the missed-dose notification, the low-battery
   answered first (seen on emulators only).
 - A dose that rings on time while another app keeps sending restart messages, and a snooze answered in the
   split second before it rings (seen on emulators only).
+- The second alarm, 3 minutes after a dose that stayed silent (seen on emulators only).
 - Sync with the app closed, and whether swiping the app away on ColorOS deletes the alarms like a
   force-stop does.
 - Two doses at one minute: answer one on Today, and the open alarm screen drops it. Answer the

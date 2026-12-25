@@ -32,6 +32,10 @@ class AlarmBridge {
   static Future<void> cancelDose(int doseId) =>
       _channel.invokeMethod('cancelDose', {'doseId': doseId});
 
+  /// Only the one that would ring if the first one got lost (AlarmScheduler.schedule).
+  static Future<void> cancelSecondAlarm(int doseId) =>
+      _channel.invokeMethod('cancelSecondAlarm', {'doseId': doseId});
+
   static Future<bool> canScheduleExact() async =>
       await _channel.invokeMethod<bool>('canScheduleExact') ?? false;
 

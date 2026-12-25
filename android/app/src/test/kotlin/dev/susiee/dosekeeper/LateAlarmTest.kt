@@ -4,6 +4,7 @@ import android.app.AlarmManager
 import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.media.MediaPlayer
@@ -28,6 +29,9 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.android.controller.ServiceController
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
+import org.robolectric.shadows.ShadowAlarmManager
 import org.robolectric.shadows.ShadowMediaPlayer
 import java.time.Duration
 
@@ -216,6 +220,154 @@ class LateAlarmTest {
         assertTrue(alarm(7).triggerAtTime >= now + 5 * 60_000) // the snooze is the only one left
     }
 
+    // --- the second alarm, 3 minutes later ---
+
+    @Test fun aDoseWhoseAlarmAndroidDroppedRingsWithTheSecond() {
+        goesOff(7, 180_000) // Android 14+ drops it when the app takes over 10 s to start
+
+        deliver(sentAgain(7))
+
+        assertTrue(players.single().isPlaying)
+        assertEquals(listOf(7L), onScreen())
+        assertTrue(FiredAlarmEvents.hasFired(context, 7))
+    }
+
+    @Test fun theSecondAlarmLeavesARingAlone() {
+        deliver(goesOff(7, 180_000))
+        deliver(sentAgain(7))
+
+        assertTrue(players.single().isPlaying) // the sound never started over
+        assertEquals(listOf(7L), onScreen())
+    }
+
+    @Test fun theSecondAlarmTakesOverFromTheNotification() {
+        // Android 12 and 13 refuse the service to an alarm that the app took over 10 s to load for.
+        fun refused(doseId: Long, snoozedUntil: Long = 0L) =
+            AlarmService.notifyInstead(context, AlarmService.dueFrom(goesOff(doseId, 180_000, snoozedUntil)))
+        fun rung() = shadowOf(context.getSystemService(NotificationManager::class.java)).getNotification(4244)
+            ?.let { shown -> AlarmService.dosesFrom(shown.extras).map { it.id } }
+        refused(7)
+        refused(8)
+
+        ShadowMediaPlayer.setMediaInfoProvider { null } // the service can't play a sound
+        deliver(sentAgain(7))
+        assertEquals(listOf(7L, 8L), rung())
+
+        ShadowMediaPlayer.setMediaInfoProvider { ShadowMediaPlayer.MediaInfo(5_000, 0) }
+        deliver(sentAgain(7))
+        assertNull("two sounds at once", rung())
+        assertTrue(players.last().isPlaying)
+        assertEquals(setOf(7L, 8L), onScreen().toSet())
+
+        refused(9, snoozedUntil = now - 180_000)
+        deliver(sentAgain(9))
+        assertNull("two sounds at once", rung())
+        assertTrue(AlarmService.isRinging(9))
+    }
+
+    @Test fun anAnswerTakesTheSecondAlarmAway() {
+        fun notification(action: String) = { id: Long ->
+            val tapped = Intent(context, OutstandingActionReceiver::class.java)
+                .putExtra(AlarmScheduler.EXTRA_DOSE_ID, id).putExtra(OutstandingNotifier.EXTRA_ACTION, action)
+            OutstandingActionReceiver().onReceive(context, tapped)
+            runService()
+        }
+        val ways = listOf<(Long) -> Unit>(
+            { tap(it, R.id.alarm_taken) },
+            { channel("cancelDose", "doseId" to it); runService() }, // Taken or Skip on Today, a pause, a deleted medicine
+            notification(OutstandingNotifier.ACTION_TAKEN),
+            notification(OutstandingNotifier.ACTION_SKIPPED),
+        )
+        ways.forEachIndexed { i, answer ->
+            val id = 7L + i
+            deliver(goesOff(id, 60_000)) // so the answer comes before the second alarm's time
+            val second = sentAgain(id)
+
+            answer(id)
+
+            assertEquals(0, allAlarms(context).size) // or the lock screen would show it
+            deliver(second) // it was on its way already
+            assertFalse(AlarmService.isRinging(id))
+            assertEquals(i + 1, players.size)
+        }
+    }
+
+    @Test fun anAnsweredDoseLeavesTheSecondAlarmOfTheOther() {
+        deliver(goesOff(7, 180_000))
+        goesOff(8, 180_000) // dropped
+        tap(7, R.id.alarm_taken)
+
+        assertEquals(listOf(8L), secondAlarms(context).map { it.doseId })
+        deliver(sentAgain(8))
+        assertEquals(listOf(8L), onScreen())
+        assertTrue(players.last().isPlaying)
+    }
+
+    @Test fun aSnoozeHasItsOwnSecondAlarm() {
+        deliver(goesOff(7, 180_000))
+        val old = sentAgain(7)
+        tap(7, R.id.alarm_snooze)
+
+        deliver(old)
+        assertFalse(AlarmService.isRinging(7))
+        assertTrue(alarm(7).triggerAtTime >= now + 5 * 60_000) // the shortest snooze, and ringAlarms has seen its second
+
+        assertTrue(AlarmScheduler.schedule(context, 8, now - 180_000, "Med", "", now - 900_000, now - 180_000)) // one that ended
+        deliver(sentAgain(8))
+        assertTrue(AlarmService.isRinging(8))
+        assertTrue(players.last().isPlaying)
+    }
+
+    @Test fun aMovedDoseLosesOnlyItsSecondAlarm() {
+        goesOff(7, 180_000) // dropped, or the phone was off. A restart sets it again
+        AlarmScheduler.rearmAll(context)
+        channel("cancelSecondAlarm", "doseId" to 7L) // and the sync sees another time, or another time zone
+
+        assertEquals(emptyList<Long>(), secondAlarms(context).map { it.doseId })
+        assertTrue(DeviceStorage.prefs(context, "dosekeeper_armed_alarms").contains("7")) // for one more restart
+        deliver(Intent(allAlarms(context).single().intent)) // it can be the only ring this dose gets
+        assertTrue(AlarmService.isRinging(7))
+        assertTrue(players.single().isPlaying)
+    }
+
+    @Test fun aSnoozeOfAMovedDoseKeepsItsSecondAlarm() {
+        deliver(goesOff(7, 5_000))
+        tap(7, R.id.alarm_snooze)
+        channel("cancelSecondAlarm", "doseId" to 7L) // the sync doesn't know yet that it rang
+
+        assertEquals(listOf(7L), secondAlarms(context).map { it.doseId })
+    }
+
+    @Test fun onlyTheNextTwoDaysHaveSecondAlarms() {
+        // Android allows 500 alarms per app: with one for each dose of the 8 days, 32 doses a day would be too many.
+        val day = 24 * 60 * 60_000L
+        AlarmScheduler.schedule(context, 7, now + day, "Med", "")
+        AlarmScheduler.schedule(context, 8, now + 3 * day, "Med", "")
+        assertEquals(listOf(7L), secondAlarms(context).map { it.doseId })
+
+        AlarmScheduler.schedule(context, 7, now + 3 * day, "Med", "") // its time was changed
+        assertEquals(emptyList<Long>(), secondAlarms(context).map { it.doseId })
+        assertEquals(2, allAlarms(context).size)
+    }
+
+    @Test @Config(shadows = [NoSecondAlarms::class])
+    fun aRefusedSecondAlarmIsNoFailure() {
+        assertTrue(AlarmScheduler.schedule(context, 7, now + 60_000, "Med", ""))
+
+        assertEquals(listOf(now + 60_000), allAlarms(context).map { it.triggerAtTime })
+        assertTrue(DeviceStorage.prefs(context, "dosekeeper_armed_alarms").contains("7")) // a restart sets it again
+    }
+
+    /** Android at its limit of alarms per app, just before the second one. */
+    @Implements(AlarmManager::class)
+    class NoSecondAlarms : ShadowAlarmManager() {
+        @Implementation
+        override fun setAlarmClock(info: AlarmManager.AlarmClockInfo, operation: PendingIntent) {
+            check(shadowOf(operation).savedIntent.action != "dev.susiee.dosekeeper.ALARM_FIRE_AGAIN") { "500 alarms" }
+            super.setAlarmClock(info, operation)
+        }
+    }
+
     // --- in doubt it rings ---
 
     @Test fun aDoseThatIsDueAgainAfterAnAnswerRings() {
@@ -280,12 +432,12 @@ class LateAlarmTest {
         return sent(doseId)
     }
 
-    private fun alarm(doseId: Long) =
-        shadowOf(context.getSystemService(AlarmManager::class.java)).scheduledAlarms
-            .single { shadowOf(it.operation).savedIntent.getLongExtra(AlarmScheduler.EXTRA_DOSE_ID, -1) == doseId }
+    private fun alarm(doseId: Long) = ringAlarms(context).single { it.doseId == doseId }
 
     /** A copy: Android sends the alarm as it is now, whatever the app does to it afterwards. */
-    private fun sent(doseId: Long) = Intent(shadowOf(alarm(doseId).operation).savedIntent)
+    private fun sent(doseId: Long) = Intent(alarm(doseId).intent)
+
+    private fun sentAgain(doseId: Long) = Intent(secondAlarms(context).single { it.doseId == doseId }.intent)
 
     private fun deliver(alarm: Intent) {
         AlarmReceiver().onReceive(context, alarm)

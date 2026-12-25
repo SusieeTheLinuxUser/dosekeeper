@@ -26,7 +26,8 @@ The rules in `rearmAll`:
     alarm still came 5 seconds later each time. So then it only gets the new name and dosage, and a spare is
     set next to it (`FIRE_SPARE`). After a restart the first one is gone, and the spare rings, up to 5 seconds
     late. If both go off, the second finds a dose that already rings, or was answered. `disarm` cancels both,
-    and a snooze or a new time takes the spare away.
+    and a snooze or a new time takes the spare away. The second alarm 3 minutes later is another one, see
+    [alarms.md](alarms.md#the-second-alarm).
 - It keeps its own ring start. A second restart must not give it a new 2 hours.
 - A snooze is armed at its own end, not early, and its 2 hours count from there.
 - A snooze that was already answered, or is over its 2 hours, is not armed (`suppressSnooze`).

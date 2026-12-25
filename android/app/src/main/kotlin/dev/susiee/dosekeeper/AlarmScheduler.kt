@@ -21,9 +21,12 @@ object AlarmScheduler {
     internal const val LATE_RING_WINDOW_MS = 2 * 60 * 60 * 1000L // = Dose.missedAfter
     private const val BOOT_RING_DELAY_MS = 10 * 1000L
     private const val LAST_SECONDS_MS = 6 * 1000L // Android's 5, and one for a slow phone: see schedule
+    private const val AGAIN_AFTER_MS = 3 * 60 * 1000L // see schedule
+    private const val AGAIN_DAYS_MS = 2 * 24 * 60 * 60 * 1000L
 
     private const val FIRE = "dev.susiee.dosekeeper.ALARM_FIRE"
     private const val FIRE_SPARE = "dev.susiee.dosekeeper.ALARM_FIRE_SPARE"
+    private const val FIRE_AGAIN = "dev.susiee.dosekeeper.ALARM_FIRE_AGAIN"
 
     const val EXTRA_DOSE_ID = "doseId"
     const val EXTRA_MED_NAME = "medName"
@@ -108,6 +111,17 @@ object AlarmScheduler {
         // A snooze or a new time replaces the ring before it, so that one's spare goes too. The same ring keeps
         // its spare: after a restart in the last seconds nothing else is left.
         if (sameRing == null) disarm(context, doseId, FIRE_SPARE)
+        // Android 14+ throws an alarm away when the app takes over 10 s to start, so a second one follows. A dose that
+        // rings by then rings on, and an answer has cancelled it. Not sooner than 3 minutes: after two crashes within
+        // 2 (deep sleep doesn't count), Android gives the app no more alarms until the user opens it. Only for the
+        // next 2 days: Android allows 500 alarms per app, and normally a sync comes that often. The first alarm
+        // counts, so a refused second one is no failure.
+        disarm(context, doseId, FIRE_AGAIN)
+        if (ringAt < System.currentTimeMillis() + AGAIN_DAYS_MS) try {
+            am.setAlarmClock(AlarmManager.AlarmClockInfo(ringAt + AGAIN_AFTER_MS, showIntent), operation(FIRE_AGAIN))
+        } catch (e: RuntimeException) {
+            Log.w("DoseKeeper/Scheduler", "no second alarm for dose $doseId", e)
+        }
         remember(context, doseId, ringAt, ringStart, medName, dosage, snoozedUntil) // rearmAll re-arms from it
         return true
     }
@@ -126,10 +140,14 @@ object AlarmScheduler {
         return AlarmService.cancelFallback(context, doseId) && disarmed
     }
 
+    /** Only the second alarm (see schedule). The first one still rings. */
+    fun cancelSecond(context: Context, doseId: Long) = disarm(context, doseId, FIRE_AGAIN)
+
     /** Cancels the alarm only. A fallback notification that's ringing keeps ringing. */
     fun disarm(context: Context, doseId: Long): Boolean {
         disarm(context, doseId, FIRE)
         disarm(context, doseId, FIRE_SPARE)
+        disarm(context, doseId, FIRE_AGAIN)
         return forget(context, doseId)
     }
 

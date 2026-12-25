@@ -257,10 +257,9 @@ class AlarmServiceRestartTest {
         val now = System.currentTimeMillis() + 2
         AlarmScheduler.rearmAll(context, now)
 
-        val armed = alarms.scheduledAlarms
+        val armed = ringAlarms(context)
         assertEquals(listOf(now + 10_000), armed.map { it.triggerAtTime })
-        assertEquals(101L, shadowOf(armed.single().operation).savedIntent
-            .getLongExtra(AlarmScheduler.EXTRA_DOSE_ID, -1))
+        assertEquals(101L, armed.single().doseId)
     }
 
     @Test fun aRebootRingsADoseLeftOnTheFallbackNotificationAgain() {
@@ -275,10 +274,9 @@ class AlarmServiceRestartTest {
         val now = t + 1_000
         AlarmScheduler.rearmAll(context, now)
 
-        val armed = alarms.scheduledAlarms
+        val armed = ringAlarms(context)
         assertEquals(listOf(now + 10_000), armed.map { it.triggerAtTime })
-        assertEquals(303L, shadowOf(armed.single().operation).savedIntent
-            .getLongExtra(AlarmScheduler.EXTRA_DOSE_ID, -1))
+        assertEquals(303L, armed.single().doseId)
     }
 
     @Test fun aRebootDoesNotRestartTheMissedGrace() {
@@ -286,7 +284,7 @@ class AlarmServiceRestartTest {
         val manager = context.getSystemService(AlarmManager::class.java)
         val alarms = shadowOf(manager)
         AlarmScheduler.rearmAll(context, t + 1_000) // first reboot
-        val fired = shadowOf(alarms.scheduledAlarms.single().operation).savedIntent
+        val fired = ringAlarms(context).single().intent
         assertEquals(t, fired.getLongExtra(AlarmScheduler.EXTRA_TRIGGER_AT, -1))
 
         // It rings again (AlarmReceiver hands its extras to the service), then another
