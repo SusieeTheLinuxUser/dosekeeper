@@ -195,6 +195,16 @@ class DoseDatabase {
     );
   }
 
+  /// The same for several, all or none: Android can close the app before or after a statement,
+  /// but not halfway.
+  Future<void> ensureDoses(int medicationId, Iterable<DateTime> times) async {
+    if (times.isEmpty) return;
+    final db = await database;
+    final rows = [for (final at in times) "($medicationId, ${at.millisecondsSinceEpoch}, 'pending')"];
+    await db.rawInsert(
+        'INSERT OR IGNORE INTO doses (medication_id, scheduled_at, status) VALUES ${rows.join(', ')}');
+  }
+
   Future<List<Dose>> dosesBetween(DateTime from, DateTime to) async {
     final db = await database;
     final rows = await db.query(

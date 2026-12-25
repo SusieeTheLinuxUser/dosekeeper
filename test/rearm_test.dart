@@ -371,6 +371,8 @@ void main() {
             expect(armed[d.id], ms(now.add(const Duration(seconds: 10))));
             expect(ringStarts[d.id], ms(DateTime(2026, month, day + 1, 8)));
           }
+          expect(await dosesAt(DateTime(2026, month, day + 1, 9)), isEmpty,
+              reason: 'the 08:00 doses under their old time: they would ring too');
           expect(await dosesAt(DateTime(2026, month, day + 1, 7)), isEmpty,
               reason: 'this one rang half an hour before the jump');
         }
@@ -512,24 +514,34 @@ void main() {
       expect(await dosesAt(DateTime(2026, 11, 10, 12)), isEmpty);
     });
 
-    test('a first sync that is cut off halfway doesn\'t lose the dose', () async {
-      await addMed(timesOfDay: [480, 1320]); // 08:00 and 22:00
-      await scheduler.sync(now: DateTime(2026, 11, 9, 22));
-      await answer(await dosesAt(DateTime(2026, 11, 9, 22)));
-      await fly(const Duration(hours: 1));
+    for (final closed in [true, false]) {
+      // Before the second and the first dose jumped over, today's last one, tomorrow's first.
+      for (final hour in [8, 9, 21, 32]) {
+        test('a first sync that ${closed ? 'is cut off' : 'can\'t save a dose'} doesn\'t lose '
+            'one, $hour', () async {
+          await addMed(timesOfDay: [480, 540, 1260]); // 08:00, 09:00 and 21:00
+          await scheduler.sync(now: DateTime(2026, 11, 9, 21));
+          await answer(await dosesAt(DateTime(2026, 11, 9, 21)));
+          await fly(const Duration(hours: 2)); // from 07:15 to 09:15
 
-      // Android closes the app after today's doses are made.
-      final conn = await db.database;
-      await conn.execute('CREATE TRIGGER cut_off BEFORE INSERT ON doses '
-          'WHEN NEW.scheduled_at > ${ms(DateTime(2026, 11, 11))} '
-          "BEGIN SELECT RAISE(ABORT, 'cut off'); END");
-      await expectLater(scheduler.sync(now: DateTime(2026, 11, 10, 8, 30)), throwsA(anything));
-      await conn.execute('DROP TRIGGER cut_off');
+          final conn = await db.database;
+          await conn.execute('CREATE TRIGGER no_dose BEFORE INSERT ON doses '
+              'WHEN NEW.scheduled_at = ${ms(DateTime(2026, 11, 10, hour))} '
+              "BEGIN SELECT RAISE(ABORT, 'no dose'); END");
+          addTearDown(() => conn.execute('DROP TRIGGER IF EXISTS no_dose'));
+          failCancel = closed; // when Android closes the app, the old doses stay too
+          await expectLater(scheduler.sync(now: DateTime(2026, 11, 10, 9, 15)), throwsA(anything));
+          await conn.execute('DROP TRIGGER no_dose');
+          failCancel = false;
 
-      await scheduler.sync(now: DateTime(2026, 11, 10, 8, 31));
-      final dose = (await dosesAt(DateTime(2026, 11, 10, 8))).single;
-      expect(armed[dose.id], ms(DateTime(2026, 11, 10, 8, 31, 10)));
-    });
+          await scheduler.sync(now: DateTime(2026, 11, 10, 9, 16));
+          for (final hour in [8, 9]) {
+            final dose = (await dosesAt(DateTime(2026, 11, 10, hour))).single;
+            expect(armed[dose.id], ms(DateTime(2026, 11, 10, 9, 16, 10)));
+          }
+        });
+      }
+    }
   });
 
   test('an undone dose whose re-ring was refused rings on the next sync', () async {
@@ -1509,11 +1521,11 @@ void main() {
 
     test('resuming rings the dose that is due, not one taken under its old time', () async {
       // 08:00 taken, paused, 08:00 moved to 08:30. At 15:00 only 14:00 is still due.
-      final med = await addMed(timesOfDay: [480, 840]);
+      final med = await addMed(timesOfDay: [480, 600, 840]);
       final taken = (await db.ensureDose(med, nov(9, 8)))!;
       await db.setDoseStatus(taken, DoseStatus.taken, at: nov(9, 8));
       await setPaused(med, true, nov(9, 9));
-      await db.upsertMedication((await db.medication(med))!.copyWith(timesOfDay: [510, 840]));
+      await db.upsertMedication((await db.medication(med))!.copyWith(timesOfDay: [510, 600, 840]));
 
       await setPaused(med, false, nov(9, 15));
       expect((await dosesOf(med)).take(3), [nov(9, 8), nov(9, 14), nov(10, 8, 30)]);

@@ -74,8 +74,9 @@ that are listed.
       22:00 made 13:00 and 01:00) or from morning to evening (07:00 and 09:00 made 20:00 and 22:00), or a dose within
       2 hours of it on the new clock was taken.
     - Don't make this less strict: a dose already taken would ring again.
-    - Doses of the new clock hide the jump. So the ones ahead are made last, or a sync cut off halfway loses the
-      dose.
+    - Doses of the new clock hide the jump. So the past ones are saved first, all in one statement, or a sync cut
+      off halfway loses the dose. If they can't be saved (storage full), the old ones stay: they still ring at
+      their old time, and the next sync sees the jump again.
   - `scheduleDose` answers "armed" without arming when the dose has a fired record that isn't
     stored yet, or a dose ringing during a sync would ring twice.
 - **`ringAgain`** is the way past that guard. It is for a dose that must ring again: after Undo,
@@ -96,6 +97,8 @@ that are listed.
     - an older dose, taken or rung, now stands at exactly its time (every 6 hours, and a flight 6 hours east)
     - doses spread evenly over day and night, one of them near midnight (00:00, 08:00 and 16:00), and a long flight
   - After a flight, a dose already taken can be listed as missed at the new zone's clock time.
+  - Taken, tapped in the very second in which the first sync after a flight replaces that dose: the new one still
+    rings.
 
 ## Did it ring? `fired_at`
 

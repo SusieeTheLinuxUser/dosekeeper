@@ -85,9 +85,13 @@ class DoseScheduler {
     await step('applying alarm-screen answers', applyPendingAlarmActions);
     final meds = await _db.medications(activeOnly: true);
 
-    await step('materialising doses', () => _materialiseDoses(meds, start));
+    // Medications whose past doses couldn't be saved. Their old ones stay and still ring, and the
+    // next sync needs them to see how far the clock jumped.
+    final unsaved = <int>{};
+    await step('materialising doses', () => _materialiseDoses(meds, start, unsaved));
     await step('reconciling orphans',
-        () => _reconcileOrphanedDoses(start, recordFailure, injectedNow: now, classifyAt: classifyAt));
+        () => _reconcileOrphanedDoses(start, recordFailure,
+            unsaved: unsaved, injectedNow: now, classifyAt: classifyAt));
     uncancelledOrphans = failedCancellations;
     await _armAlarms(meds, start);
     if (firstError != null) Error.throwWithStackTrace(firstError!, firstStack!);
@@ -134,7 +138,7 @@ class DoseScheduler {
   /// past ones only go when they came due during the pause (its first sync failed, say):
   /// one that was due before stays, as history, and just loses its alarm.
   Future<void> _reconcileOrphanedDoses(DateTime now, void Function() recordFailure,
-      {DateTime? injectedNow, DateTime? classifyAt}) async {
+      {required Set<int> unsaved, DateTime? injectedNow, DateTime? classifyAt}) async {
     final allMeds = {for (final m in await _db.medications()) m.id: m};
     // Classify with a clock read taken AFTER the medication snapshot above: a dose
     // that crosses its 2 h grace boundary during this sync (e.g. the app stalled
@@ -246,7 +250,7 @@ class DoseScheduler {
     final orphanIds = <int>[];
     for (final dose in pending) {
       final med = allMeds[dose.medicationId];
-      if (dose.id == null) continue;
+      if (dose.id == null || unsaved.contains(dose.medicationId)) continue;
       if (med == null || !med.coversSlot(dose.scheduledAt)) {
         try {
           await AlarmBridge.cancelDose(dose.id!);
@@ -381,7 +385,7 @@ class DoseScheduler {
     }
   }
 
-  Future<void> _materialiseDoses(List<Medication> meds, DateTime now) async {
+  Future<void> _materialiseDoses(List<Medication> meds, DateTime now, Set<int> unsaved) async {
     // From yesterday, for slots still inside the 2 h missed grace: a time-zone jump
     // east across midnight (22:30 -> 00:30) turns last night's 23:30 alarm into an
     // orphan, and its replacement is yesterday's 23:30 on the new clock, an hour ago.
@@ -411,7 +415,7 @@ class DoseScheduler {
       }
     }
     // A slot already missed at a resume came due while paused, so it is not created. Decided
-    // only here, no earlier: it can be the slot that a [moved] answer withholds below, and
+    // only then, no earlier: it can be the slot that a [moved] answer withholds below, and
     // without it a dose that really is due would be withheld instead.
     Future<void> create(Medication med, DateTime at) async {
       if (!med.overAtResume(at, now)) await _db.ensureDose(med.id!, at);
@@ -439,6 +443,7 @@ class DoseScheduler {
         }
       }
     }
+    unsaved.addAll([for (final med in pastSlots.keys) med.id!]);
     for (final MapEntry(key: med, value: slots) in pastSlots.entries) {
       final jumped = jumpedOver(med, slots, rows[med.id]!, now);
       for (final old in moved[med.id]!) {
@@ -446,12 +451,13 @@ class DoseScheduler {
         slots.remove(slots.reduce((a, b) =>
             a.difference(old).abs() <= b.difference(old).abs() ? a : b));
       }
-      for (final at in {...slots, ...jumped}) {
-        await create(med, at);
-      }
+      // In one go, and before the others: once a new one is among the [rows], they no longer show
+      // how far the clock jumped. Android can close the app halfway, and the next sync has to see
+      // it too.
+      await _db.ensureDoses(
+          med.id!, {...slots, ...jumped}.where((at) => !med.overAtResume(at, now)));
+      unsaved.remove(med.id);
     }
-    // Last: once a new one is among the [rows], they no longer show how far the clock jumped.
-    // Android can close the app halfway, and the next sync has to see it too.
     for (final (med, at) in otherSlots) {
       await create(med, at);
     }
