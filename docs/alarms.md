@@ -98,8 +98,8 @@ that are listed.
     - an older dose, taken or rung, now stands at exactly its time (every 6 hours, and a flight 6 hours east)
     - doses spread evenly over day and night, one of them near midnight (00:00, 08:00 and 16:00), and a long flight
   - After a flight, a dose already taken can be listed as missed at the new zone's clock time.
-  - Taken, tapped in the very second in which the first sync after a flight replaces that dose: the new one still
-    rings.
+  - Taken or Skip, tapped in the very second in which the first sync after a flight replaces that dose: the new one
+    still rings.
   - Android closes the app in the middle of that sync, with the new doses saved and the old alarms not yet cancelled:
     if an old one rings before the next sync, that dose rings twice.
   - The storage is full when the clock changes: a medicine with nothing answered in the last 12 hours has no alarms
