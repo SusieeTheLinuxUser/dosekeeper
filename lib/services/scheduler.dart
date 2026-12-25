@@ -85,8 +85,8 @@ class DoseScheduler {
     await step('applying alarm-screen answers', applyPendingAlarmActions);
     final meds = await _db.medications(activeOnly: true);
 
-    // Medications whose past doses couldn't be saved. Their old ones stay and still ring, and the
-    // next sync needs them to see how far the clock jumped.
+    // Medications whose new doses couldn't be saved after a flight, say. Their old ones stay and
+    // still ring, and the next sync needs them to see how far the clock jumped.
     final unsaved = <int>{};
     await step('materialising doses', () => _materialiseDoses(meds, start, unsaved));
     await step('reconciling orphans',
@@ -421,7 +421,7 @@ class DoseScheduler {
       if (!med.overAtResume(at, now)) await _db.ensureDose(med.id!, at);
     }
 
-    final pastSlots = <Medication, List<DateTime>>{}; // of medications in [moved]
+    final movedSlots = <Medication, List<DateTime>>{}; // of medications in [moved]
     final otherSlots = <(Medication, DateTime)>[];
     for (var dayOffset = -1; dayOffset <= horizon.inDays; dayOffset++) {
       final day = DateTime(now.year, now.month, now.day + dayOffset);
@@ -435,27 +435,29 @@ class DoseScheduler {
           // Don't create doses for times that already passed before the med existed.
           if (at.isBefore(now.subtract(const Duration(hours: 12)))) continue;
           if (dayOffset < 0 && at.isBefore(now.subtract(Dose.missedAfter))) continue;
-          if (at.isBefore(now) && moved.containsKey(med.id)) {
-            (pastSlots[med] ??= []).add(at);
+          if (moved.containsKey(med.id)) {
+            (movedSlots[med] ??= []).add(at);
           } else {
             otherSlots.add((med, at));
           }
         }
       }
     }
-    unsaved.addAll([for (final med in pastSlots.keys) med.id!]);
-    for (final MapEntry(key: med, value: slots) in pastSlots.entries) {
+    // Before the first save, because any of them can fail.
+    unsaved.addAll([for (final med in movedSlots.keys) med.id!]);
+    for (final MapEntry(key: med, value: all) in movedSlots.entries) {
+      final slots = all.where((at) => at.isBefore(now)).toList();
       final jumped = jumpedOver(med, slots, rows[med.id]!, now);
       for (final old in moved[med.id]!) {
         if (slots.isEmpty) break;
         slots.remove(slots.reduce((a, b) =>
             a.difference(old).abs() <= b.difference(old).abs() ? a : b));
       }
-      // In one go, and before the others: once a new one is among the [rows], they no longer show
-      // how far the clock jumped. Android can close the app halfway, and the next sync has to see
-      // it too.
+      final coming = all.where((at) => !at.isBefore(now));
+      // In one go: once a new one is among the [rows], they no longer show how far the clock
+      // jumped. Android can close the app halfway, and the next sync has to see it too.
       await _db.ensureDoses(
-          med.id!, {...slots, ...jumped}.where((at) => !med.overAtResume(at, now)));
+          med.id!, {...slots, ...jumped, ...coming}.where((at) => !med.overAtResume(at, now)));
       unsaved.remove(med.id);
     }
     for (final (med, at) in otherSlots) {

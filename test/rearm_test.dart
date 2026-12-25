@@ -515,31 +515,40 @@ void main() {
     });
 
     for (final closed in [true, false]) {
-      // Before the second and the first dose jumped over, today's last one, tomorrow's first.
-      for (final hour in [8, 9, 21, 32]) {
-        test('a first sync that ${closed ? 'is cut off' : 'can\'t save a dose'} doesn\'t lose '
-            'one, $hour', () async {
-          await addMed(timesOfDay: [480, 540, 1260]); // 08:00, 09:00 and 21:00
-          await scheduler.sync(now: DateTime(2026, 11, 9, 21));
-          await answer(await dosesAt(DateTime(2026, 11, 9, 21)));
-          await fly(const Duration(hours: 2)); // from 07:15 to 09:15
+      // It runs after the 08:00 and 09:00 doses were jumped over, or when they are still ahead.
+      for (final landed in [9, 7]) {
+        // It fails at the first dose, the second one, today's last one, tomorrow's first.
+        for (final hour in [8, 9, 21, 32]) {
+          test('a first sync at $landed:15 that ${closed ? 'is cut off' : 'can\'t save a dose'} '
+              'doesn\'t lose one, $hour', () async {
+            final taken = await addMed(timesOfDay: [480, 540, 1260]); // 08:00, 09:00 and 21:00
+            await addMed(timesOfDay: [480, 540, 1260]); // not answered last evening
+            await scheduler.sync(now: DateTime(2026, 11, 9, 21));
+            final evening = await dosesAt(DateTime(2026, 11, 9, 21));
+            await answer(evening.where((d) => d.medicationId == taken));
+            await fly(const Duration(hours: 2));
 
-          final conn = await db.database;
-          await conn.execute('CREATE TRIGGER no_dose BEFORE INSERT ON doses '
-              'WHEN NEW.scheduled_at = ${ms(DateTime(2026, 11, 10, hour))} '
-              "BEGIN SELECT RAISE(ABORT, 'no dose'); END");
-          addTearDown(() => conn.execute('DROP TRIGGER IF EXISTS no_dose'));
-          failCancel = closed; // when Android closes the app, the old doses stay too
-          await expectLater(scheduler.sync(now: DateTime(2026, 11, 10, 9, 15)), throwsA(anything));
-          await conn.execute('DROP TRIGGER no_dose');
-          failCancel = false;
+            final conn = await db.database;
+            await conn.execute('CREATE TRIGGER no_dose BEFORE INSERT ON doses '
+                'WHEN NEW.scheduled_at = ${ms(DateTime(2026, 11, 10, hour))} '
+                "BEGIN SELECT RAISE(ABORT, 'no dose'); END");
+            addTearDown(() => conn.execute('DROP TRIGGER IF EXISTS no_dose'));
+            failCancel = closed; // when Android closes the app, the old doses stay too
+            await expectLater(
+                scheduler.sync(now: DateTime(2026, 11, 10, landed, 15)), throwsA(anything));
+            await conn.execute('DROP TRIGGER no_dose');
+            failCancel = false;
 
-          await scheduler.sync(now: DateTime(2026, 11, 10, 9, 16));
-          for (final hour in [8, 9]) {
-            final dose = (await dosesAt(DateTime(2026, 11, 10, hour))).single;
-            expect(armed[dose.id], ms(DateTime(2026, 11, 10, 9, 16, 10)));
-          }
-        });
+            await scheduler.sync(now: DateTime(2026, 11, 10, 9, 16));
+            for (final hour in [8, 9]) {
+              final doses = await dosesAt(DateTime(2026, 11, 10, hour));
+              expect(doses, hasLength(2));
+              for (final dose in doses) {
+                expect(armed[dose.id], ms(DateTime(2026, 11, 10, 9, 16, 10)));
+              }
+            }
+          });
+        }
       }
     }
   });
