@@ -39,6 +39,7 @@ class TodayPageState extends State<TodayPage> {
   // log past a limit without the warning), so the button is disabled until
   // the in-flight log has landed.
   final Set<int> _prnBusy = {};
+  final Set<int> _answering = {};
   bool _loading = true;
   // Why the last refresh failed, or null if it worked (or hasn't run). A failed
   // load must not spin forever, and must not claim the doses are gone.
@@ -213,7 +214,18 @@ class TodayPageState extends State<TodayPage> {
   }
 
   Future<void> _setStatus(Dose dose, DoseStatus status) async {
-    if (dose.id == null) return;
+    // The old buttons can still be on screen after the save. A second tap would
+    // replace the first tap's confirmation and Undo with a failed-save message.
+    final id = dose.id;
+    if (id == null || !_answering.add(id)) return;
+    try {
+      await _answerAndRefresh(dose, status);
+    } finally {
+      _answering.remove(id);
+    }
+  }
+
+  Future<void> _answerAndRefresh(Dose dose, DoseStatus status) async {
     final taking = status == DoseStatus.taken;
     String? message;
     var marked = false;

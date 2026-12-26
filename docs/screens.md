@@ -12,6 +12,7 @@ missing dose on the screen leads to a wrong dose taken.
 - Today answers only the pending row with the id shown. If a sync replaced it or another answer
   got there first, the update changes no rows. Say the tap failed and refresh. Never offer Undo,
   cancel an alarm or pick another dose for that tap. History can still correct an answer.
+  Ignore repeat taps on the same row until refresh finishes, or the second tap hides Undo.
 - Snackbars with an action set `persist: false`. Flutter otherwise keeps them until dismissed, and
   they hide every later message.
 - Doses still ahead don't count in the adherence grid. Otherwise today is red just after midnight.
