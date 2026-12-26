@@ -366,6 +366,10 @@ void main() {
         await answer(evening.where((d) => [taken, rang].contains(d.medicationId)));
         await answer(evening.where((d) => d.medicationId == skipped), DoseStatus.skipped);
 
+        final early = (await dosesAt(DateTime(2026, month, day + 1, 7))).single;
+        firedEvents = [{'doseId': early.id, 'firedAt': ms(early.scheduledAt)}];
+        await scheduler.sync(now: early.scheduledAt.add(const Duration(seconds: 3)));
+
         // At 07:30 the clock jumps to 08:30. Last evening's answer, now at 23:00, used to hold
         // back the 08:00 dose.
         await fly(const Duration(hours: 1));
@@ -381,8 +385,42 @@ void main() {
           }
           expect(await dosesAt(DateTime(2026, month, day + 1, 9)), isEmpty,
               reason: 'the 08:00 doses under their old time: they would ring too');
-          expect(await dosesAt(DateTime(2026, month, day + 1, 7)), isEmpty,
+          expect((await dosesAt(DateTime(2026, month, day + 1, 7))).single.id, early.id);
+          expect(armed.containsKey(early.id), isFalse,
               reason: 'this one rang half an hour before the jump');
+        }
+      });
+    }
+
+    // Under its old time the dose stayed, and a second one was made for its new time. Both rang.
+    for (final (what, time, landing) in [
+      ('is snoozed', 480, DateTime(2026, 11, 10, 9, 20)), // 08:00
+      ('rings right now', 480, DateTime(2026, 11, 10, 9, 0, 3)), // Android didn't tell the app of the jump
+      ('came due while the phone was off', 480, DateTime(2026, 11, 10, 9, 20)),
+      ('came due before midnight while the phone was off', 1410, DateTime(2026, 11, 11, 0, 50)), // 23:30
+    ]) {
+      test('a dose that $what when the clock jumps an hour rings once', () async {
+        await addMed(timesOfDay: [time]);
+        await scheduler.sync(now: DateTime(2026, 11, 10, 2));
+        final due = DateTime(2026, 11, 10, 0, time), dose = (await dosesAt(due)).single;
+        final snoozed = what == 'is snoozed', ringing = what == 'rings right now';
+        if (snoozed) {
+          firedEvents = [{'doseId': dose.id, 'firedAt': ms(due)}];
+          await scheduler.sync(now: due.add(const Duration(seconds: 3)));
+        }
+        await fly(const Duration(hours: 1));
+        if (ringing) firedEvents = [{'doseId': dose.id, 'firedAt': ms(due.add(const Duration(hours: 1)))}];
+
+        for (final now in [landing, landing.add(const Duration(minutes: 10))]) {
+          await scheduler.sync(now: now);
+          final open = (await db.pendingDosesBefore(now)).single;
+          expect((open.id, open.scheduledAt), (dose.id, due), reason: 'the same dose, at its new time');
+          // One that rang keeps its own alarms: the end of the snooze is still to come.
+          expect(armed[dose.id],
+              snoozed || ringing ? isNull : ms(now.add(const Duration(seconds: 10))));
+          expect([...cancelled, ...secondCancelled], isNot(contains(dose.id)));
+          expect(armed.values.where((at) => at < ms(now.add(const Duration(hours: 6)))),
+              hasLength(snoozed || ringing ? 0 : 1));
         }
       });
     }

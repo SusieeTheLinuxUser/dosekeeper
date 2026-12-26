@@ -78,6 +78,10 @@ that are listed.
       statement, or a sync cut off halfway loses one. If that fails (storage full), its old ones stay: they still
       ring at their old time, and the next sync sees the jump again. The other medicines are saved first, because
       a single dose needs less space.
+  - **A dose that came due before a flight east and is still open is moved to its new time** (`moveOpenDoses`), with
+    the same id. It used to stay under its old time, and a second one was made beside it. So a snoozed dose rang again
+    10 seconds after the jump, and once more after Taken, when its snooze ended. One that was ringing rang on after
+    Taken. It keeps its alarms: the restart's one can be the only ring it gets.
   - `scheduleDose` answers "armed" without arming when the dose has a fired record that isn't
     stored yet, or a dose ringing during a sync would ring twice.
 - **`ringAgain`** is the way past that guard. It is for a dose that must ring again: after Undo,
@@ -97,6 +101,8 @@ that are listed.
     - the medicine's times were changed within about a day before the flight
     - an older dose, taken or rung, now stands at exactly its time (every 6 hours, and a flight 6 hours east)
     - doses spread evenly over day and night, one of them near midnight (00:00, 08:00 and 16:00), and a long flight
+
+    An open dose isn't moved then either, so it can ring twice.
   - After a flight, a dose already taken can be listed as missed at the new zone's clock time.
   - If a sync has already replaced a dose when Today tries to save Taken or Skip, the tap fails visibly.
     It never transfers to the replacement. If the tap wins the race, the old row keeps the answer, but

@@ -404,16 +404,24 @@ class DoseScheduler {
     // The nearest can be the wrong one, so a dose the clock jumped over is created anyway.
     // Last evening's 22:00 is taken, and a flight an hour east goes from 07:30 to 08:30: that
     // evening is too old to be back-filled, so its answer withheld the 08:00 dose instead.
+    //
+    // A dose that came due before a flight east and is still open is moved to its new time. With
+    // a new one beside it, both rang: the end of its snooze came after the other was taken.
     const backFill = Duration(hours: 12);
     final moved = <int, List<DateTime>>{};
+    final late = <int, List<Dose>>{}; // open, and off the schedule
     final rows = <int, List<Dose>>{};
     for (final d in await _db.dosesBetween(now.subtract(backFill), now.add(horizon * 2))) {
       (rows[d.medicationId] ??= []).add(d);
-      if (d.status != DoseStatus.taken && d.status != DoseStatus.skipped) continue;
-      if (!d.scheduledAt.isBefore(now.add(backFill))) continue;
+      final answered = d.status == DoseStatus.taken || d.status == DoseStatus.skipped;
+      if (!d.scheduledAt.isBefore(answered ? now.add(backFill) : now)) continue;
       final med = meds.where((m) => m.id == d.medicationId).firstOrNull;
       if (med != null && !med.asNeeded && !med.coversSlot(d.scheduledAt)) {
-        (moved[d.medicationId] ??= []).add(d.scheduledAt);
+        if (answered) {
+          (moved[d.medicationId] ??= []).add(d.scheduledAt);
+        } else {
+          (late[d.medicationId] ??= []).add(d);
+        }
       }
     }
     // A slot already missed at a resume came due while paused, so it is not created. Decided
@@ -425,7 +433,8 @@ class DoseScheduler {
 
     // Before the first save, because any of them can fail.
     unsaved.addAll(moved.keys);
-    final movedSlots = <Medication, List<DateTime>>{}; // of medications in [moved]
+    final slotsOf = <Medication, List<DateTime>>{};
+    final inOrder = <(Medication, DateTime)>[];
     for (var dayOffset = -1; dayOffset <= horizon.inDays; dayOffset++) {
       final day = DateTime(now.year, now.month, now.day + dayOffset);
       for (final med in meds) {
@@ -438,16 +447,36 @@ class DoseScheduler {
           // Don't create doses for times that already passed before the med existed.
           if (at.isBefore(now.subtract(const Duration(hours: 12)))) continue;
           if (dayOffset < 0 && at.isBefore(now.subtract(Dose.missedAfter))) continue;
-          if (moved.containsKey(med.id)) {
-            (movedSlots[med] ??= []).add(at);
-            continue;
-          }
-          await create(med, at);
+          (slotsOf[med] ??= []).add(at);
+          inOrder.add((med, at));
         }
       }
     }
+    final jumps = {
+      for (final med in slotsOf.keys)
+        if (moved.containsKey(med.id) || late.containsKey(med.id))
+          med.id: flightEast(med, rows[med.id]!, now),
+    };
+    // The [late] doses to move: those that would get a second one at their new time.
+    List<Dose> toMove(Medication med) => [
+          if (jumps[med.id] case final jump?)
+            for (final d in late[med.id] ?? const <Dose>[])
+              if (slotsOf[med]!.contains(d.scheduledAt.subtract(jump)) &&
+                  !med.overAtResume(d.scheduledAt.subtract(jump), now))
+                d,
+        ];
+    for (final med in slotsOf.keys) {
+      if (moved.containsKey(med.id)) continue;
+      final open = toMove(med);
+      if (open.isNotEmpty) await _db.moveOpenDoses(open, jumps[med.id]!);
+    }
+    for (final (med, at) in inOrder) {
+      if (!moved.containsKey(med.id)) await create(med, at);
+    }
     // After the others: a single dose can still fit when one of these statements doesn't.
-    for (final MapEntry(key: med, value: all) in movedSlots.entries) {
+    for (final MapEntry(key: med, value: all) in slotsOf.entries) {
+      if (!moved.containsKey(med.id)) continue;
+      final jump = jumps[med.id];
       final slots = all.where((at) => at.isBefore(now)).toList();
       final jumped = jumpedOver(med, slots, rows[med.id]!, now);
       for (final old in moved[med.id]!) {
@@ -455,50 +484,59 @@ class DoseScheduler {
         slots.remove(slots.reduce((a, b) =>
             a.difference(old).abs() <= b.difference(old).abs() ? a : b));
       }
+      final open = toMove(med);
+      for (final d in open) {
+        slots.remove(d.scheduledAt.subtract(jump!));
+      }
       final coming = all.where((at) => !at.isBefore(now));
       // In one go: once a new one is among the [rows], they no longer show how far the clock
       // jumped. Android can close the app halfway, and the next sync has to see it too.
       await _db.ensureDoses(
           med.id!, {...slots, ...jumped, ...coming}.where((at) => !med.overAtResume(at, now)));
+      if (open.isNotEmpty) await _db.moveOpenDoses(open, jump!);
       unsaved.remove(med.id);
     }
   }
 
-  /// Those of [slots] that the clock jumped over on a flight east: past by now, but under
-  /// their old time still ahead and not answered. [rows] are all doses of [med] from 12 hours
-  /// ago on.
+  static DateTime _day(DateTime of, int offset) => DateTime(of.year, of.month, of.day + offset);
+
+  /// How far the clock jumped ahead on a flight east since [rows] were made: all doses of [med]
+  /// from 12 hours ago on. Null if they don't show it clearly.
   ///
   /// Doses are made for whole days, so the last row is the last dose of its day and shows how
   /// far the clock jumped. All rows must then be the schedule moved by that much, with none
-  /// missing. If they aren't, or if something else explains them as well, a dose already
-  /// taken can look like one jumped over. So then none.
-  static List<DateTime> jumpedOver(
-      Medication med, List<DateTime> slots, List<Dose> rows, DateTime now) {
+  /// missing.
+  static Duration? flightEast(Medication med, List<Dose> rows, DateTime now) {
     final first = rows.first.scheduledAt, last = rows.last.scheduledAt;
-    DateTime day(DateTime of, int offset) => DateTime(of.year, of.month, of.day + offset);
     final jump = [
       for (final offset in [-1, 0, 1])
-        last.difference(slot(day(last, offset), med.timesOfDay.last)),
+        last.difference(slot(_day(last, offset), med.timesOfDay.last)),
     ].reduce((a, b) => a.abs() <= b.abs() ? a : b);
     // From Asia to America the clock goes back 13 hours or more, which looks like 11 hours
     // ahead or less. But then the phone would come from a zone further behind than UTC-10,
-    // where hardly anyone lives. All times moved from morning to evening look like a flight
-    // too: 07:00 and 09:00 made 20:00 and 22:00. But then even a day's first dose would read
-    // the next day.
-    if (jump <= Duration.zero ||
-        now.timeZoneOffset - jump < const Duration(hours: -10) ||
-        med.timesOfDay.first + jump.inMinutes >= 24 * 60) {
-      return const [];
-    }
+    // where hardly anyone lives.
+    if (jump <= Duration.zero || now.timeZoneOffset - jump < const Duration(hours: -10)) return null;
     final expected = [
-      for (var d = day(first, -1); !d.isAfter(last); d = day(d, 1))
+      for (var d = _day(first, -1); !d.isAfter(last); d = _day(d, 1))
         if (med.occursOn(d))
           for (final minutes in med.timesOfDay) slot(d, minutes).add(jump),
     ].where((at) => !at.isBefore(first) && !at.isAfter(last)).toList();
-    if (!listEquals(expected, [for (final d in rows) d.scheduledAt])) return const [];
+    return listEquals(expected, [for (final d in rows) d.scheduledAt]) ? jump : null;
+  }
+
+  /// Those of [slots] that the clock jumped over on a flight east: past by now, but under
+  /// their old time still ahead and not answered. [rows] as in [flightEast]. If something else
+  /// explains them as well, a dose already taken can look like one jumped over. So then none.
+  static List<DateTime> jumpedOver(
+      Medication med, List<DateTime> slots, List<Dose> rows, DateTime now) {
+    final jump = flightEast(med, rows, now);
+    // All times moved from morning to evening look like a flight too: 07:00 and 09:00 made 20:00
+    // and 22:00. But then even a day's first dose would read the next day.
+    if (jump == null || med.timesOfDay.first + jump.inMinutes >= 24 * 60) return const [];
     // All times changed to later ones, the last one to after midnight, look the same too: 10:00
     // and 22:00 made 13:00 and 01:00. Then the 10:00 dose already taken is the 13:00 one.
-    final later = slot(day(last, 1), med.timesOfDay.first).difference(last);
+    final last = rows.last.scheduledAt;
+    final later = slot(_day(last, 1), med.timesOfDay.first).difference(last);
     bool answered(DateTime at) => rows.any((d) =>
         d.status != DoseStatus.pending && later <= jump && d.scheduledAt.add(later) == at ||
         // After 7 hours east, a dose taken at 14:00 reads 21:00. It counts for the 20:00 one
