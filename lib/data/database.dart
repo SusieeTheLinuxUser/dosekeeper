@@ -205,6 +205,16 @@ class DoseDatabase {
         'INSERT OR IGNORE INTO doses (medication_id, scheduled_at, status) VALUES ${rows.join(', ')}');
   }
 
+  /// Moves those of [doses] that are still open back by [jump], all or none. One whose new
+  /// time already has a dose stays.
+  Future<void> moveOpenDoses(List<Dose> doses, Duration jump) async {
+    final db = await database;
+    await db.rawUpdate(
+        'UPDATE OR IGNORE doses SET scheduled_at = scheduled_at - ? '
+        "WHERE status = 'pending' AND id IN (${[for (final d in doses) d.id].join(', ')})",
+        [jump.inMilliseconds]);
+  }
+
   Future<List<Dose>> dosesBetween(DateTime from, DateTime to) async {
     final db = await database;
     final rows = await db.query(
