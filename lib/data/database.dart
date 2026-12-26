@@ -274,19 +274,30 @@ class DoseDatabase {
     );
   }
 
-  Future<void> setDoseStatus(int doseId, DoseStatus status,
-      {DateTime? at}) async {
+  /// False if the row disappeared or no longer accepts this answer. Check and
+  /// write together: a sync can replace the dose between a read and an update.
+  Future<bool> setDoseStatus(int doseId, DoseStatus status,
+      {DateTime? at, bool onlyIfPending = false}) async {
     final db = await database;
-    await db.update(
+    final changed = await db.update(
       'doses',
       {
         'status': status.name,
         'actioned_at': (at ?? DateTime.now()).millisecondsSinceEpoch,
       },
       // A replayed native action must not overwrite a later Today correction.
-      where: at == null ? 'id = ?' : 'id = ? AND (actioned_at IS NULL OR actioned_at <= ?)',
-      whereArgs: [doseId, if (at != null) at.millisecondsSinceEpoch],
+      where: [
+        'id = ?',
+        if (onlyIfPending) 'status = ?',
+        if (at != null) '(actioned_at IS NULL OR actioned_at <= ?)',
+      ].join(' AND '),
+      whereArgs: [
+        doseId,
+        if (onlyIfPending) DoseStatus.pending.name,
+        if (at != null) at.millisecondsSinceEpoch,
+      ],
     );
+    return changed == 1;
   }
 
   /// Undo of a Taken/Skip tap: back to pending, but only while the dose still holds

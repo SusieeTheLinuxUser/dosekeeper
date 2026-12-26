@@ -218,10 +218,15 @@ class TodayPageState extends State<TodayPage> {
     String? message;
     var marked = false;
     try {
-      taking
-          ? await widget.scheduler.markTaken(dose.id!)
-          : await widget.scheduler.markSkipped(dose.id!);
-      marked = true;
+      marked = await widget.scheduler.answerPending(dose.id!, status);
+      if (!marked) {
+        message = "Couldn't mark the dose. It changed. Check the updated list.";
+      }
+    } catch (e, st) {
+      debugPrint('Marking the dose failed: $e\n$st');
+      message = "Couldn't mark the dose. Try again.";
+    }
+    if (marked) {
       // The order decides what the user must be told: if only this fails, the
       // mark above has landed, so the dose IS taken/skipped -- only its alarm
       // is in doubt.
@@ -233,11 +238,6 @@ class TodayPageState extends State<TodayPage> {
             ? 'Marked as taken, but its alarm may still ring.'
             : 'Marked as skipped, but its alarm may still ring.';
       }
-    } catch (e, st) {
-      // The mark didn't happen. Say so plainly: a tap that silently does
-      // nothing reads as a marked dose, and this is a medication reminder.
-      debugPrint('Marking the dose failed: $e\n$st');
-      message = "Couldn't mark the dose. Try again.";
     }
     if (mounted && (message != null || marked)) {
       // Skip sits right next to Taken, and both turn the dose's alarm off: a mis-tap
