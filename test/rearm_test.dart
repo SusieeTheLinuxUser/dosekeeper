@@ -425,72 +425,75 @@ void main() {
       });
     }
 
-    test('every dose jumped over comes back, and no answered one rings again', () async {
-      // No flight is as long as the time between two doses: one would stand on the other's time.
-      const schedules = [
-        [480], [480, 1320], [420, 1140], [480, 840, 1200], [360, 600, 960, 1320], //
-      ];
-      const flights = {1: [0, 8, 22], 3: [9, 16], 7: [7, 15, 21], 11: [6, 19]};
-      var ring = 0, missed = 0, quiet = 0, close = 0;
-      for (final MapEntry(key: hours, value: landings) in flights.entries) {
-        for (final hour in landings) {
-          final landing = DateTime(2026, 11, 10, hour, 30);
-          final by = Duration(hours: hours), takeoff = landing.subtract(by);
-          await (await db.database).delete('doses');
-          await (await db.database).delete('medications');
-          // What was taken. 1: the last dose, 2: the one before it, 4: the next one, early.
-          // 8: the last dose was skipped.
-          final meds = {
-            for (final times in schedules)
-              for (final answers in [0, 1, 3, 5, 8]) await addMed(timesOfDay: times): answers,
-          };
-          await scheduler.sync(now: takeoff.subtract(const Duration(days: 1)));
-          await scheduler.sync(now: takeoff);
-          final before = await db.allDoses();
-          final taken = <Dose>{}, skipped = <Dose>{};
-          meds.forEach((id, answers) {
-            final doses = before.where((d) => d.medicationId == id).toList();
-            final next = doses.indexWhere((d) => d.scheduledAt.isAfter(takeoff));
-            if (answers & 1 != 0) taken.add(doses[next - 1]);
-            if (answers & 2 != 0 && next > 1) taken.add(doses[next - 2]);
-            if (answers & 4 != 0) taken.add(doses[next]);
-            if (answers & 8 != 0) skipped.add(doses[next - 1]);
-          });
-          await answer(taken);
-          await answer(skipped, DoseStatus.skipped);
+    // How far, the hour of the landing, and how many doses ring, are missed, stay quiet because they were
+    // answered, or because one close to them was. One test each: all in one took up to 30 s on GitHub.
+    for (final (hours, hour, counts) in [
+      (1, 0, (0, 0, 0, 0)), (1, 8, (24, 0, 22, 0)), (1, 22, (16, 0, 50, 0)), //
+      (3, 9, (24, 8, 16, 0)), (3, 16, (8, 8, 46, 0)),
+      (7, 7, (12, 0, 4, 4)), (7, 15, (4, 8, 44, 4)), (7, 21, (4, 12, 50, 8)),
+      (11, 6, (10, 0, 0, 0)), (11, 19, (4, 18, 46, 12)),
+    ]) {
+      test('every dose jumped over comes back, and no answered one rings again, '
+          '$hours hours, landing at $hour:30', () async {
+        // No flight is as long as the time between two doses: one would stand on the other's time.
+        const schedules = [
+          [480], [480, 1320], [420, 1140], [480, 840, 1200], [360, 600, 960, 1320], //
+        ];
+        var ring = 0, missed = 0, quiet = 0, close = 0;
+        final landing = DateTime(2026, 11, 10, hour, 30);
+        final by = Duration(hours: hours), takeoff = landing.subtract(by);
+        // What was taken. 1: the last dose, 2: the one before it, 4: the next one, early.
+        // 8: the last dose was skipped.
+        final meds = {
+          for (final times in schedules)
+            for (final answers in [0, 1, 3, 5, 8]) await addMed(timesOfDay: times): answers,
+        };
+        await scheduler.sync(now: takeoff.subtract(const Duration(days: 1)));
+        await scheduler.sync(now: takeoff);
+        final before = await db.allDoses();
+        final taken = <Dose>{}, skipped = <Dose>{};
+        meds.forEach((id, answers) {
+          final doses = before.where((d) => d.medicationId == id).toList();
+          final next = doses.indexWhere((d) => d.scheduledAt.isAfter(takeoff));
+          if (answers & 1 != 0) taken.add(doses[next - 1]);
+          if (answers & 2 != 0 && next > 1) taken.add(doses[next - 2]);
+          if (answers & 4 != 0) taken.add(doses[next]);
+          if (answers & 8 != 0) skipped.add(doses[next - 1]);
+        });
+        await answer(taken);
+        await answer(skipped, DoseStatus.skipped);
 
-          await fly(by);
-          for (final now in [landing, landing.add(const Duration(minutes: 10))]) {
-            await scheduler.sync(now: now);
-            // On the new clock, a dose is due when that clock shows the time it had before.
-            for (final old in before) {
-              final at = old.scheduledAt, age = landing.difference(at);
-              if (age.isNegative || at.day != 10 && age > Dose.missedAfter) continue;
-              final dose =
-                  (await dosesAt(at)).where((d) => d.medicationId == old.medicationId).firstOrNull;
-              final reason = '$at, $hours hours east, landing at $landing, '
-                  'answered: ${meds[old.medicationId]}, sync at $now';
-              if (taken.contains(old) || skipped.contains(old)) {
-                expect(armed[dose?.id], isNull, reason: reason);
-                quiet++;
-              } else if (taken.any((d) =>
-                  d.medicationId == old.medicationId &&
-                  d.scheduledAt.add(by).difference(at).abs() <= Dose.missedAfter)) {
-                expect(armed[dose?.id], isNull, reason: 'one was taken just now, $reason');
-                close++;
-              } else if (at.isAfter(takeoff)) {
-                final rings = age < Dose.missedAfter;
-                expect(dose, isNotNull, reason: reason);
-                expect(armed[dose!.id], rings ? ms(now.add(const Duration(seconds: 10))) : isNull,
-                    reason: reason);
-                rings ? ring++ : missed++;
-              }
+        await fly(by);
+        for (final now in [landing, landing.add(const Duration(minutes: 10))]) {
+          await scheduler.sync(now: now);
+          // On the new clock, a dose is due when that clock shows the time it had before.
+          for (final old in before) {
+            final at = old.scheduledAt, age = landing.difference(at);
+            if (age.isNegative || at.day != 10 && age > Dose.missedAfter) continue;
+            final dose =
+                (await dosesAt(at)).where((d) => d.medicationId == old.medicationId).firstOrNull;
+            final reason = '$at, $hours hours east, landing at $landing, '
+                'answered: ${meds[old.medicationId]}, sync at $now';
+            if (taken.contains(old) || skipped.contains(old)) {
+              expect(armed[dose?.id], isNull, reason: reason);
+              quiet++;
+            } else if (taken.any((d) =>
+                d.medicationId == old.medicationId &&
+                d.scheduledAt.add(by).difference(at).abs() <= Dose.missedAfter)) {
+              expect(armed[dose?.id], isNull, reason: 'one was taken just now, $reason');
+              close++;
+            } else if (at.isAfter(takeoff)) {
+              final rings = age < Dose.missedAfter;
+              expect(dose, isNotNull, reason: reason);
+              expect(armed[dose!.id], rings ? ms(now.add(const Duration(seconds: 10))) : isNull,
+                  reason: reason);
+              rings ? ring++ : missed++;
             }
           }
         }
-      }
-      expect((ring, missed, quiet, close), (106, 54, 278, 28), reason: 'none left out');
-    });
+        expect((ring, missed, quiet, close), counts, reason: 'none left out');
+      });
+    }
 
     test('a dose close to one just taken stays quiet', () async {
       await addMed(timesOfDay: [480, 840, 1200]); // 08:00, 14:00 and 20:00
