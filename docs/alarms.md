@@ -58,8 +58,9 @@ that are listed.
   out, with `ringStart` set to its real time. This covers a medicine added just after its time,
   and a flight east. The next sync asks for another 10 seconds, but the first time stays (see
   [reboot.md](reboot.md)).
-  - Slots are made from yesterday on, but only those still inside the 2 hours: a jump from 22:30
-    to 00:30 turns last night's 23:30 dose into an orphan, and its replacement is in the past.
+  - Slots are made from yesterday on. Today's go back up to 12 hours; unanswered ones over 2 hours old only show as
+    missed. Yesterday's must still be inside the 2 hours: a jump from 22:30 to 00:30 turns last night's
+    23:30 dose into an orphan, and its replacement is in the past.
   - **Double-dose guard:** an answered dose that no longer fits the schedule (time edited, or a
     new time zone) is the same dose under its old time. Each one, up to 12 hours either side of
     now, holds back the one past slot nearest to it. A time added in the same edit still rings.
@@ -86,7 +87,7 @@ that are listed.
     10 seconds after the jump, and once more after Taken, when its snooze ended. One that was ringing rang on after
     Taken. It keeps its alarms: the restart's one can be the only ring it gets.
   - `scheduleDose` answers "armed" without arming when the dose has a fired record that isn't
-    stored yet, or a dose ringing during a sync would ring twice.
+    stored yet and its time (`ringStart`) has passed, or a dose ringing during a sync would ring twice.
 - **`ringAgain`** is the way past that guard. It is for a dose that must ring again: after Undo,
   "Not taken yet" or a resume. The id stays in `_ringAgain` until an arm worked.
   Don't solve this by storing the ring times before arming: that drops the guard for a dose that
