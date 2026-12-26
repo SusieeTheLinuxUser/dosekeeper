@@ -63,7 +63,8 @@ that are listed.
     23:30 dose into an orphan, and its replacement is in the past.
   - **Double-dose guard:** an answered dose that no longer fits the schedule (time edited, or a
     new time zone) is the same dose under its old time. Each one, up to 12 hours either side of
-    now, holds back the one past slot nearest to it. A time added in the same edit still rings.
+    now, holds back the one past slot nearest to it. A time added in the same edit still rings, with one
+    exception (see below).
     If that slot already has a dose of its own, it also holds back the nearest earlier one without a dose: 08:00 is
     taken and 08:30 still open, then an hour east. Without that, 08:00 rings again. **Every sync must get this right,
     not just the first:** nothing stores that a slot was held back.
@@ -108,6 +109,9 @@ that are listed.
 
     An open dose isn't moved then either, so it can ring twice.
   - After a flight, a dose already taken can be listed as missed at the new zone's clock time.
+  - A time added in an edit can be skipped for that day, if it has already passed and the same edit moved a dose
+    already taken: 08:00 and 08:30 are taken, and at 08:50 the 08:30 becomes 09:00 and 07:30 is added. That looks
+    like 08:00 taken before a flight, and nothing stores which it was. Ringing here would ring that one again too.
   - If a sync has already replaced a dose when Today tries to save Taken or Skip, the tap fails visibly.
     It never transfers to the replacement. If the tap wins the race, the old row keeps the answer, but
     a replacement already made by that sync can still ring.
