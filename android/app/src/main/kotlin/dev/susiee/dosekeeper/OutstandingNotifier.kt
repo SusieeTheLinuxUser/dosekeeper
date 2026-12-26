@@ -80,18 +80,21 @@ object OutstandingNotifier {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
+        val body = if (saveFailed) {
+            // The note must match the buttons: a buttonless (multi-dose)
+            // notification can't offer Taken/Skip. A retry re-reads the posted
+            // text (no snapshot case), which may already carry the note --
+            // strip any generated note first so it never stacks up.
+            "${withoutFailureNote(text)}\n${if (doseId != null) SAVE_FAILED_RETRY else SAVE_FAILED_OPEN_APP}"
+        } else text
         val builder = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_popup_reminder)
             .setContentTitle(title)
-            .setContentText(
-                if (saveFailed) {
-                    // The note must match the buttons: a buttonless (multi-dose)
-                    // notification can't offer Taken/Skip. A retry re-reads the posted
-                    // text (no snapshot case), which may already carry the note --
-                    // strip any generated note first so it never stacks up.
-                    "${withoutFailureNote(text)}\n${if (doseId != null) SAVE_FAILED_RETRY else SAVE_FAILED_OPEN_APP}"
-                } else text,
-            )
+            .setContentText(body)
+            // Collapsed notifications show one line of content text. Without
+            // BigTextStyle the couldn't-save note after the newline is hidden,
+            // and a failed Taken looks as if the tap did nothing.
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .setCategory(NotificationCompat.CATEGORY_REMINDER)
             .setAutoCancel(false)

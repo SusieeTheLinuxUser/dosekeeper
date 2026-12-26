@@ -114,6 +114,9 @@ class _BackupPageState extends State<BackupPage> {
           while (existing.isNotEmpty) {
             if (!mounted) return; // nobody to ask: don't write over what is there
             final restore = await _askRestoreFromFolder(existing.first);
+            if (restore == null) {
+              return; // Cancel: finally discards the pending folder
+            }
             if (restore != true) {
               answeredKeep = true; // an explicit "keep this phone's data" answer
               break;
@@ -152,6 +155,19 @@ class _BackupPageState extends State<BackupPage> {
           }
           await BackupBridge.confirmFolder();
           confirmed = true;
+          // Drain alarm-screen and notification answers first: a backup that
+          // still lists a dose as pending would restore the wrong record.
+          // A failed acknowledgement leaves the native answer for retry; the
+          // file only needs the answers that are already stored.
+          try {
+            await widget.scheduler
+                .applyPendingAlarmActions(requireAcknowledgement: false);
+          } catch (e, st) {
+            debugPrint('Storing answers before the first folder backup failed: $e\n$st');
+            _toast("Backups will be saved to $name, but today's file was left "
+                'unchanged: the latest answers could not be stored.');
+            return;
+          }
           await _service.backUp();
           _toast('Backups will be saved to $name');
         } finally {
@@ -168,6 +184,7 @@ class _BackupPageState extends State<BackupPage> {
         builder: (ctx) => PopScope(
           canPop: false,
           child: AlertDialog(
+          scrollable: true,
           title: const Text('This folder has backups'),
           content: Text(
             'The newest is from ${Backup.dayOf(newest)}.\n\n'
@@ -175,6 +192,10 @@ class _BackupPageState extends State<BackupPage> {
             'here on (this replaces today\'s backup file, if there is one).',
           ),
           actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Cancel'),
+            ),
             TextButton(
               onPressed: () => Navigator.pop(ctx, false),
               child: const Text('Keep this phone\'s data'),
@@ -199,6 +220,7 @@ class _BackupPageState extends State<BackupPage> {
         builder: (ctx) => PopScope(
           canPop: false,
           child: AlertDialog(
+            scrollable: true,
             title: const Text('No readable backups'),
             content: const Text(
               'None of the backup files in this folder could be read.\n\n'
@@ -220,12 +242,28 @@ class _BackupPageState extends State<BackupPage> {
       );
 
   Future<void> _backUpNow() => _run(() async {
+        // Same drain as Today: a Taken on the missed-dose notification is still
+        // only native until it is stored. Arming can fail afterwards; the file
+        // only needs the answers.
+        try {
+          await widget.scheduler
+              .applyPendingAlarmActions(requireAcknowledgement: false);
+        } catch (e, st) {
+          debugPrint('Storing answers before Back up now failed: $e\n$st');
+          _toast("Today's backup was left unchanged: the latest answers "
+              'could not be stored.');
+          return;
+        }
         final before = await _service.snapshot();
         if (before.isEmpty) {
           _toast('Nothing to back up yet');
           return;
         }
-        await _service.backUp();
+        final status = await _service.backUp();
+        if (!status.enabled) {
+          _toast('Backups are off. Choose a folder.');
+          return;
+        }
         _toast('Backed up');
       });
 
@@ -243,6 +281,7 @@ class _BackupPageState extends State<BackupPage> {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
+        scrollable: true,
         title: const Text('Replace everything with this backup?'),
         content: Text(
           'Backup from ${DateFormat('d MMM yyyy, HH:mm').format(backup.exportedAt)}:\n'
