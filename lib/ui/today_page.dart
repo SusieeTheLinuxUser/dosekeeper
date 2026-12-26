@@ -343,8 +343,7 @@ class TodayPageState extends State<TodayPage> {
       if (currentMed == null ||
           !currentMed.asNeeded ||
           !currentMed.active ||
-          currentMed.deleted ||
-          currentMed.limitsUnreadable) {
+          currentMed.deleted) {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(content: Text("Couldn't log the dose. Try again.")),

@@ -157,10 +157,11 @@ class _BackupPageState extends State<BackupPage> {
           confirmed = true;
           // Drain alarm-screen and notification answers first: a backup that
           // still lists a dose as pending would restore the wrong record.
-          // A later alarm step failing must not block this write: the answers
-          // are already in the database.
+          // A failed acknowledgement leaves the native answer for retry; the
+          // file only needs the answers that are already stored.
           try {
-            await widget.scheduler.applyPendingAlarmActions();
+            await widget.scheduler
+                .applyPendingAlarmActions(requireAcknowledgement: false);
           } catch (e, st) {
             debugPrint('Storing answers before the first folder backup failed: $e\n$st');
             _toast("Backups will be saved to $name, but today's file was left "
@@ -245,7 +246,8 @@ class _BackupPageState extends State<BackupPage> {
         // only native until it is stored. Arming can fail afterwards; the file
         // only needs the answers.
         try {
-          await widget.scheduler.applyPendingAlarmActions();
+          await widget.scheduler
+              .applyPendingAlarmActions(requireAcknowledgement: false);
         } catch (e, st) {
           debugPrint('Storing answers before Back up now failed: $e\n$st');
           _toast("Today's backup was left unchanged: the latest answers "

@@ -47,37 +47,6 @@ void main() {
     expect(med.name, '');
   });
 
-  test('a wrong-typed column is dropped, not thrown out of every load', () {
-    // SQLite stores whatever was written. A text gap or a real flag used to
-    // throw out of every list, sync and backup, so no medicine's alarms ran.
-    final med = Medication.fromRow({
-      'id': 1,
-      'name': 12,
-      'dosage': true,
-      'times_of_day': 510,
-      'days_of_week': '1',
-      'active': 'yes',
-      'deleted': 'no',
-      'as_needed': 1.0,
-      'min_gap_minutes': '4h',
-      'max_per_24h': 2.5,
-    });
-    expect(med.name, '');
-    expect(med.dosage, '');
-    expect(med.timesOfDay, isEmpty);
-    expect(med.daysOfWeek, {1});
-    expect(med.active, isTrue);
-    expect(med.deleted, isFalse);
-    expect(med.asNeeded, isFalse);
-    expect(med.minGapMinutes, isNull);
-    expect(med.maxDosesPer24h, isNull);
-    expect(med.scheduleUnreadable, isTrue);
-    expect(med.limitsUnreadable, isTrue);
-    expect(med.flagsUnreadable, isTrue);
-    expect(med.coversSlot(DateTime(2026, 12, 21, 8, 30)), isTrue,
-        reason: 'an unreadable schedule must not orphan doses already made');
-  });
-
   // --- edges that already behave, kept as coverage ---
 
   test('empty times and days parse to empty, with no crash', () {

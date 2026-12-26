@@ -16,9 +16,6 @@ class Medication {
     this.minGapMinutes,
     this.maxDosesPer24h,
     this.activeChangedAt,
-    this.scheduleUnreadable = false,
-    this.limitsUnreadable = false,
-    this.flagsUnreadable = false,
   });
 
   final int? id;
@@ -54,19 +51,6 @@ class Medication {
   /// whole history with it, while the confirm dialog promised it was kept.
   final bool deleted;
 
-  /// Set only by [fromRow]: the stored times or days were not text, so the
-  /// empty schedule is a failed read, not a medicine with no doses. Existing
-  /// pending doses must keep their alarms until the row is repaired.
-  final bool scheduleUnreadable;
-
-  /// Set only by [fromRow]: a stored as-needed limit was not an integer.
-  /// Null then means "could not read", not "no limit".
-  final bool limitsUnreadable;
-
-  /// Set only by [fromRow]: active, deleted or as-needed was not a flag the
-  /// app wrote. A backup must not turn that guess into a restored setting.
-  final bool flagsUnreadable;
-
   static const everyDay = {1, 2, 3, 4, 5, 6, 7};
 
   bool occursOn(DateTime day) => daysOfWeek.contains(day.weekday);
@@ -87,15 +71,11 @@ class Medication {
       // An as-needed medication never covers a scheduled slot: it has no schedule,
       // so any still-pending dose row of it is an orphan and gets reconciled away.
       !asNeeded &&
-      // The stored schedule could not be read. Keep the doses already made:
-      // treating them as removed would cancel alarms for times that may still
-      // be on the real schedule.
-      (scheduleUnreadable ||
       [0, 1].any((back) {
         final day = DateTime(scheduledAt.year, scheduledAt.month, scheduledAt.day - back);
         return occursOn(day) &&
             timesOfDay.any((t) => DateTime(day.year, day.month, day.day, 0, t) == scheduledAt);
-      }));
+      });
 
   /// True for a slot that was already missed when this medication was last resumed. It came
   /// due during the pause (or before it), so resuming must not add it or warn about it.
@@ -159,9 +139,6 @@ class Medication {
             ? this.maxDosesPer24h
             : maxDosesPer24h as int?,
         activeChangedAt: activeChangedAt,
-        scheduleUnreadable: scheduleUnreadable,
-        limitsUnreadable: limitsUnreadable,
-        flagsUnreadable: flagsUnreadable,
       );
 
   Map<String, Object?> toRow() => {
@@ -180,63 +157,34 @@ class Medication {
       };
 
   static Medication fromRow(Map<String, Object?> row) => Medication(
-        id: row['id'] is int ? row['id'] as int : null,
+        id: row['id'] as int?,
         // The name is NOT NULL in the schema, but a hand-edited row can hold
         // null: one throw here used to kill every load, backup and sync.
-        // dosage and notes below read the same way. A wrong type is dropped
-        // the same way: SQLite keeps whatever was written, and one bad row
-        // must not stop every other medicine's alarms.
-        name: _text(row['name']),
-        dosage: _text(row['dosage']),
-        timesOfDay: _parseInts(_textOrNull(row['times_of_day'])).toList()..sort(),
+        // dosage and notes below read the same way.
+        name: (row['name'] as String?) ?? '',
+        dosage: (row['dosage'] as String?) ?? '',
+        timesOfDay: _parseInts(row['times_of_day'] as String?).toList()..sort(),
         // Days outside 1..7 are dropped, not kept: the list page maps each
         // day through names[d - 1], so a kept 0 or 9 crashes its build, and
         // a never-matching day would leave the med ringing nothing.
-        daysOfWeek: _parseInts(_textOrNull(row['days_of_week']))
+        daysOfWeek: _parseInts(row['days_of_week'] as String?)
             .where((d) => d >= 1 && d <= 7)
             .toSet(),
-        active: _flag(row['active'], fallback: true),
-        notes: _text(row['notes']),
-        // fallback false so rows from before the column existed read as not deleted.
-        deleted: _flag(row['deleted'], fallback: false),
+        active: (row['active'] as int? ?? 1) == 1,
+        notes: (row['notes'] as String?) ?? '',
+        // `?? 0` so rows from before the column existed read as not deleted.
+        deleted: (row['deleted'] as int? ?? 0) == 1,
         // Same for the v4 columns: a row from before them reads as a plain
         // scheduled medication with no limits.
-        asNeeded: _flag(row['as_needed'], fallback: false),
-        minGapMinutes: _optInt(row['min_gap_minutes']),
-        maxDosesPer24h: _optInt(row['max_per_24h']),
-        scheduleUnreadable: _unreadableText(row['times_of_day']) ||
-            _unreadableText(row['days_of_week']),
-        limitsUnreadable: _unreadableInt(row['min_gap_minutes']) ||
-            _unreadableInt(row['max_per_24h']),
-        flagsUnreadable: _unreadableFlag(row['active']) ||
-            _unreadableFlag(row['deleted']) ||
-            _unreadableFlag(row['as_needed']),
+        asNeeded: (row['as_needed'] as int? ?? 0) == 1,
+        minGapMinutes: row['min_gap_minutes'] as int?,
+        maxDosesPer24h: row['max_per_24h'] as int?,
         activeChangedAt: switch (row['active_changed_at']) {
           final int ms when ms >= -Dose._maxEpochMs && ms <= Dose._maxEpochMs =>
             DateTime.fromMillisecondsSinceEpoch(ms),
           _ => null,
         },
       );
-
-  static String _text(Object? value) => value is String ? value : '';
-
-  static String? _textOrNull(Object? value) => value is String ? value : null;
-
-  static bool _flag(Object? value, {required bool fallback}) => switch (value) {
-        final int n => n == 1,
-        final bool b => b,
-        _ => fallback,
-      };
-
-  static int? _optInt(Object? value) => value is int ? value : null;
-
-  static bool _unreadableText(Object? value) =>
-      value != null && value is! String;
-
-  static bool _unreadableInt(Object? value) => value != null && value is! int;
-
-  static bool _unreadableFlag(Object? value) =>
-      value != null && value is! int && value is! bool;
 
   /// Times are minutes past midnight, days are ISO weekdays; both arrive as
   /// comma-separated text. Rows are written only by the editor and restores,

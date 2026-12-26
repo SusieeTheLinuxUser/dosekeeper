@@ -627,7 +627,12 @@ class DoseScheduler {
 
   /// Applies outcomes the native alarm screen (or a missed-notification Taken/Skip
   /// button) recorded while Dart wasn't running.
-  Future<void> applyPendingAlarmActions() async {
+  ///
+  /// [requireAcknowledgement] stays true for sync, restore and History: a failed
+  /// ack must still fail that caller. Back up now passes false: once every answer
+  /// is in the database the file can be written, and a failed ack leaves the
+  /// native record for the next drain.
+  Future<void> applyPendingAlarmActions({bool requireAcknowledgement = true}) async {
     final pending = await AlarmBridge.readPendingActions();
     PlatformException? firstFailure;
     StackTrace? firstStack;
@@ -651,6 +656,10 @@ class DoseScheduler {
       } on PlatformException catch (e, stack) {
         // Android retains the failed answer for retry. Save the others before
         // arming runs, but still warn Today and stop restore before replacement.
+        if (!requireAcknowledgement) {
+          debugPrint('Acknowledging a stored alarm answer failed: $e\n$stack');
+          continue;
+        }
         firstFailure ??= e;
         firstStack ??= stack;
       }
