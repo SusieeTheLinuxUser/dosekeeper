@@ -101,15 +101,23 @@ class HistoryPageState extends State<HistoryPage> {
       _warnings = warnings;
       _loadError = null;
       _loading = false;
+      // A restore gives new ids, and deleting the last entry hides the medicine.
+      // Keep the old id and the filter comes back by itself when it has an entry again.
+      if (_medId != null && !entries.any((e) => e.med.id == _medId)) {
+        _medId = null;
+      }
     });
   }
 
   Future<void> _change(Dose dose, DoseStatus to) {
     final answered = to == DoseStatus.taken || to == DoseStatus.skipped;
+    // Captured once: a Retry after a failed write must keep this moment, or a
+    // Taken that landed meanwhile would be overwritten with a newer timestamp.
+    final at = DateTime.now();
     return _save(
       () => switch (to) {
-        DoseStatus.taken => widget.scheduler.markTaken(dose.id!),
-        DoseStatus.skipped => widget.scheduler.markSkipped(dose.id!),
+        DoseStatus.taken => widget.scheduler.markTaken(dose.id!, at: at),
+        DoseStatus.skipped => widget.scheduler.markSkipped(dose.id!, at: at),
         // Back to unanswered: missed again, or still due and then re-armed by the sync.
         _ => widget.scheduler.undoMark(dose.id!, dose.status),
       },
@@ -122,6 +130,7 @@ class HistoryPageState extends State<HistoryPage> {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
+        scrollable: true,
         title: Text('Delete ${e.med.name}, ${DateFormat('d MMM HH:mm').format(e.at)}?'),
         content: const Text(
           'It will no longer count towards any limits you set for this medication. '
@@ -139,7 +148,12 @@ class HistoryPageState extends State<HistoryPage> {
         ],
       ),
     );
-    if (confirmed == true) await _save(() => widget.scheduler.undoPrnLog(e.log!.id!));
+    if (confirmed == true) {
+      await _save(() async {
+        await widget.scheduler.undoPrnLog(e.log!.id!);
+        return true;
+      });
+    }
   }
 
   /// Writes one correction, then brings the alarms, this list and Today in line with it.
@@ -148,7 +162,7 @@ class HistoryPageState extends State<HistoryPage> {
   /// [reopened] is one put back to unanswered while still due: it leaves this list.
   /// Retry runs it all again, but without [write] once that is stored: a newer answer may
   /// have come in since.
-  Future<void> _save(Future<void> Function() write, {int? silence, int? reopened}) async {
+  Future<void> _save(Future<bool> Function() write, {int? silence, int? reopened}) async {
     if (_saving || !mounted) return;
     setState(() => _saving = true);
     // The Retry of an earlier change must not put that one back over this one.
@@ -160,9 +174,9 @@ class HistoryPageState extends State<HistoryPage> {
     }
   }
 
-  Future<void> _saveAndSync(Future<void> Function() write,
+  Future<void> _saveAndSync(Future<bool> Function() write,
       {int? silence, int? reopened}) async {
-    void say(String text, {Future<void> Function()? retry}) {
+    void say(String text, {Future<bool> Function()? retry}) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
         content: Text(text),
@@ -177,11 +191,19 @@ class HistoryPageState extends State<HistoryPage> {
       ));
     }
 
+    final bool stored;
     try {
-      await write();
+      stored = await write();
     } catch (e, st) {
       debugPrint('Saving a history change failed: $e\n$st');
       say("Couldn't save the change.", retry: write);
+      return;
+    }
+    if (!stored) {
+      // A newer answer won, or the row is gone. Say so first: a refresh rebuilds
+      // the list, and the message must not wait on that.
+      say('The dose was answered again since, so that answer stays.');
+      await refresh();
       return;
     }
     var alarmsUpdated = true;
@@ -200,7 +222,7 @@ class HistoryPageState extends State<HistoryPage> {
     alarmsUpdated = await widget.scheduler.syncAfterChange() && alarmsUpdated;
     widget.onChanged?.call();
     if (!alarmsUpdated) {
-      say("Change saved, but alarms couldn't be updated.", retry: () async {});
+      say("Change saved, but alarms couldn't be updated.", retry: () async => true);
     } else if (reopened != null && !_entries.any((e) => e.dose?.id == reopened)) {
       // Still listed would mean a newer answer stayed, and no alarm is on.
       say('Not taken yet. Its alarm is on again.');

@@ -190,12 +190,23 @@ object BackupStore {
 
     /** Reads any document the user picked with ACTION_OPEN_DOCUMENT. */
     fun readUri(context: Context, uri: Uri): String {
+        // Read at most MAX_BYTES+1: a video picked by mistake used to be loaded
+        // whole, and the size check ran only after that. OutOfMemoryError is not
+        // an Exception, so the Backup page never saw it.
         val bytes = context.contentResolver.openInputStream(uri).use { input ->
             requireNotNull(input) { "Could not open the file" }
-            input.readBytes()
+            val out = java.io.ByteArrayOutputStream()
+            val buf = ByteArray(16 * 1024)
+            var total = 0
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                total += n
+                require(total <= MAX_BYTES) { "File is too large to be a DoseKeeper backup" }
+                out.write(buf, 0, n)
+            }
+            out.toByteArray()
         }
-        // A real backup is kilobytes; refuse anything absurd rather than hand it on.
-        require(bytes.size <= MAX_BYTES) { "File is too large to be a DoseKeeper backup" }
         return String(bytes, Charsets.UTF_8)
     }
 

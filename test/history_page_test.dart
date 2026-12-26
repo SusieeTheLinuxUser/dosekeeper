@@ -348,6 +348,37 @@ void main() {
     expect((await prnRun(tester, () => prnDb.dose(id)))!.status, DoseStatus.taken);
   });
 
+  testWidgets('Retry after a failed save does not overwrite a newer answer', (tester) async {
+    late int id;
+    await tester.runAsync(() async {
+      id = await addDose(await addMed('Alpha'), daysAgo(1, 9));
+      await (await prnDb.database).execute('''
+        CREATE TRIGGER no_writes BEFORE UPDATE ON doses
+        BEGIN SELECT RAISE(ABORT, 'simulated disk error'); END
+      ''');
+    });
+    addTearDown(() async =>
+        (await prnDb.database).execute('DROP TRIGGER IF EXISTS no_writes'));
+    await pumpHistory(tester, find.textContaining('Missed'));
+
+    await choose(tester, 'Change to skipped');
+    await waitFor(tester, find.text("Couldn't save the change."));
+
+    await tester.runAsync(() async {
+      await (await prnDb.database).execute('DROP TRIGGER no_writes');
+      // A later answer, as if the alarm screen stored Taken after the failed tap.
+      await prnDb.setDoseStatus(id, DoseStatus.taken,
+          at: DateTime.now().add(const Duration(seconds: 2)));
+    });
+    expect((await prnRun(tester, () => prnDb.dose(id)))!.status, DoseStatus.taken);
+    await tester.pumpAndSettle(); // the snackbar finishes sliding in
+    expect(find.text('Retry'), findsOneWidget);
+    await tester.tap(find.text('Retry'));
+    await turn(tester, () => find.textContaining('· Taken').evaluate().isNotEmpty);
+    expect((await prnRun(tester, () => prnDb.dose(id)))!.status, DoseStatus.taken,
+        reason: 'Retry must not put the failed Skip over the newer Taken');
+  });
+
   testWidgets('a saved change whose alarm could not be cancelled says so', (tester) async {
     late int id;
     await tester.runAsync(() async => id = await addDose(await addMed('Alpha'), daysAgo(1, 9)));

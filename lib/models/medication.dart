@@ -157,34 +157,48 @@ class Medication {
       };
 
   static Medication fromRow(Map<String, Object?> row) => Medication(
-        id: row['id'] as int?,
+        id: row['id'] is int ? row['id'] as int : null,
         // The name is NOT NULL in the schema, but a hand-edited row can hold
         // null: one throw here used to kill every load, backup and sync.
-        // dosage and notes below read the same way.
-        name: (row['name'] as String?) ?? '',
-        dosage: (row['dosage'] as String?) ?? '',
-        timesOfDay: _parseInts(row['times_of_day'] as String?).toList()..sort(),
+        // dosage and notes below read the same way. A wrong type is dropped
+        // the same way: SQLite keeps whatever was written, and one bad row
+        // must not stop every other medicine's alarms.
+        name: _text(row['name']),
+        dosage: _text(row['dosage']),
+        timesOfDay: _parseInts(_textOrNull(row['times_of_day'])).toList()..sort(),
         // Days outside 1..7 are dropped, not kept: the list page maps each
         // day through names[d - 1], so a kept 0 or 9 crashes its build, and
         // a never-matching day would leave the med ringing nothing.
-        daysOfWeek: _parseInts(row['days_of_week'] as String?)
+        daysOfWeek: _parseInts(_textOrNull(row['days_of_week']))
             .where((d) => d >= 1 && d <= 7)
             .toSet(),
-        active: (row['active'] as int? ?? 1) == 1,
-        notes: (row['notes'] as String?) ?? '',
-        // `?? 0` so rows from before the column existed read as not deleted.
-        deleted: (row['deleted'] as int? ?? 0) == 1,
+        active: _flag(row['active'], fallback: true),
+        notes: _text(row['notes']),
+        // fallback false so rows from before the column existed read as not deleted.
+        deleted: _flag(row['deleted'], fallback: false),
         // Same for the v4 columns: a row from before them reads as a plain
         // scheduled medication with no limits.
-        asNeeded: (row['as_needed'] as int? ?? 0) == 1,
-        minGapMinutes: row['min_gap_minutes'] as int?,
-        maxDosesPer24h: row['max_per_24h'] as int?,
+        asNeeded: _flag(row['as_needed'], fallback: false),
+        minGapMinutes: _optInt(row['min_gap_minutes']),
+        maxDosesPer24h: _optInt(row['max_per_24h']),
         activeChangedAt: switch (row['active_changed_at']) {
           final int ms when ms >= -Dose._maxEpochMs && ms <= Dose._maxEpochMs =>
             DateTime.fromMillisecondsSinceEpoch(ms),
           _ => null,
         },
       );
+
+  static String _text(Object? value) => value is String ? value : '';
+
+  static String? _textOrNull(Object? value) => value is String ? value : null;
+
+  static bool _flag(Object? value, {required bool fallback}) => switch (value) {
+        final int n => n == 1,
+        final bool b => b,
+        _ => fallback,
+      };
+
+  static int? _optInt(Object? value) => value is int ? value : null;
 
   /// Times are minutes past midnight, days are ISO weekdays; both arrive as
   /// comma-separated text. Rows are written only by the editor and restores,

@@ -339,11 +339,14 @@ class DoseScheduler {
       return;
     }
 
-    final names = overdue
-        .map((d) => meds[d.medicationId]?.name)
-        .whereType<String>()
-        .toSet()
-        .join(', ');
+    // One line per dose, with its time: two missed doses of the same medicine
+    // used to collapse to one name, and Taken on a single-dose notification
+    // did not say which time it marked.
+    final names = [
+      for (final d in overdue)
+        if (meds[d.medicationId] case final med?)
+          '${_hhmm(d.scheduledAt)} ${med.name}',
+    ].join(', ');
     await AlarmBridge.updateOutstandingNotification(
       title: overdue.length == 1 ? '1 dose missed' : '${overdue.length} doses missed',
       text: names,
@@ -686,11 +689,14 @@ class DoseScheduler {
   Future<bool> answerPending(int doseId, DoseStatus status) =>
       _db.setDoseStatus(doseId, status, onlyIfPending: true);
 
-  Future<void> markTaken(int doseId) =>
-      _db.setDoseStatus(doseId, DoseStatus.taken);
+  /// History corrections. [at] is the moment the user chose the answer, kept
+  /// across a Retry so a newer Taken or Skip that landed meanwhile is not
+  /// overwritten. False when the row is gone or a newer answer already won.
+  Future<bool> markTaken(int doseId, {DateTime? at}) =>
+      _db.setDoseStatus(doseId, DoseStatus.taken, at: at);
 
-  Future<void> markSkipped(int doseId) =>
-      _db.setDoseStatus(doseId, DoseStatus.skipped);
+  Future<bool> markSkipped(int doseId, {DateTime? at}) =>
+      _db.setDoseStatus(doseId, DoseStatus.skipped, at: at);
 
   /// Turns off the alarm of a dose that was just answered, which no sync does, then tells the
   /// widget. The caller's sync tells it too, but the app can be gone before that ends (swiped
@@ -759,4 +765,7 @@ class DoseScheduler {
     }
     if (failure != null) throw failure;
   }
+
+  static String _hhmm(DateTime t) =>
+      '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
 }
