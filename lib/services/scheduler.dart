@@ -479,15 +479,23 @@ class DoseScheduler {
       final jump = jumps[med.id];
       final slots = all.where((at) => at.isBefore(now)).toList();
       final jumped = jumpedOver(med, slots, rows[med.id]!, now);
-      for (final old in moved[med.id]!) {
-        if (slots.isEmpty) break;
-        slots.remove(slots.reduce((a, b) =>
-            a.difference(old).abs() <= b.difference(old).abs() ? a : b));
-      }
       final open = toMove(med);
-      for (final d in open) {
-        slots.remove(d.scheduledAt.subtract(jump!));
+      final made = {
+        for (final d in rows[med.id]!) d.scheduledAt,
+        for (final d in open) d.scheduledAt.subtract(jump!),
+      };
+      for (final old in moved[med.id]!) {
+        DateTime nearest(DateTime a, DateTime b) =>
+            a.difference(old).abs() <= b.difference(old).abs() ? a : b;
+        if (slots.isEmpty) break;
+        final slot = slots.reduce(nearest);
+        slots.remove(slot);
+        // That one can be another dose: 08:00 is taken and 08:30 still open, then an hour east. The
+        // answer, now at 09:00, withheld the 08:30 one, and 08:00 rang again. Its own is earlier.
+        final own = slots.where((at) => at.isBefore(old) && !made.contains(at));
+        if (made.contains(slot) && own.isNotEmpty) slots.remove(own.reduce(nearest));
       }
+      slots.removeWhere(made.contains);
       final coming = all.where((at) => !at.isBefore(now));
       // In one go: once a new one is among the [rows], they no longer show how far the clock
       // jumped. Android can close the app halfway, and the next sync has to see it too.

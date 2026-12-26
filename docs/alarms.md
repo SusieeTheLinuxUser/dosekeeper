@@ -63,6 +63,9 @@ that are listed.
   - **Double-dose guard:** an answered dose that no longer fits the schedule (time edited, or a
     new time zone) is the same dose under its old time. Each one, up to 12 hours either side of
     now, holds back the one past slot nearest to it. A time added in the same edit still rings.
+    If that slot already has a dose of its own, it also holds back the nearest earlier one without a dose: 08:00 is
+    taken and 08:30 still open, then an hour east. Without that, 08:00 rings again. **Every sync must get this right,
+    not just the first:** nothing stores that a slot was held back.
   - **The exception is a dose that the clock jumped over on a flight east** (`jumpedOver`): one that is past now,
     but under its old time is still ahead. The nearest slot can be the wrong one. 22:00 was taken, and in the
     morning the clock jumped from 07:30 to 08:30. That evening was too old to be made again, so its answer held

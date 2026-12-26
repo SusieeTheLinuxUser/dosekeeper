@@ -425,6 +425,28 @@ void main() {
       });
     }
 
+    for (final rang in [true, false]) {
+      test('a dose already taken stays quiet while the next one, ${rang ? 'snoozed' : 'not rung yet'}, is open',
+          () async {
+        await addMed(timesOfDay: [480, 510]); // 08:00 and 08:30
+        await scheduler.sync(now: DateTime(2026, 11, 10, 2));
+        await answer(await dosesAt(DateTime(2026, 11, 10, 8)));
+        final due = DateTime(2026, 11, 10, 8, 30), open = (await dosesAt(due)).single;
+        if (rang) {
+          firedEvents = [{'doseId': open.id, 'firedAt': ms(due)}];
+          await scheduler.sync(now: due.add(const Duration(seconds: 3)));
+        }
+
+        await fly(const Duration(hours: 1));
+        for (final now in [DateTime(2026, 11, 10, 9, 40), DateTime(2026, 11, 10, 9, 50)]) {
+          await scheduler.sync(now: now);
+          expect((await db.pendingDosesBefore(now)).map((d) => (d.id, d.scheduledAt)), [(open.id, due)]);
+          expect(armed.keys.where((id) => armed[id]! < ms(DateTime(2026, 11, 10, 20))),
+              rang ? isEmpty : [open.id]);
+        }
+      });
+    }
+
     // How far, the hour of the landing, and how many doses ring, are missed, stay quiet because they were
     // answered, or because one close to them was. One test each: all in one took up to 30 s on GitHub.
     for (final (hours, hour, counts) in [
