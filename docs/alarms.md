@@ -58,7 +58,7 @@ that are listed.
   out, with `ringStart` set to its real time. This covers a medicine added just after its time,
   and a flight east. The next sync asks for another 10 seconds, but the first time stays (see
   [reboot.md](reboot.md)).
-  - Slots are made from yesterday on. Today's go back up to 12 hours; those over 2 hours old only show as
+  - Slots are made from yesterday on. Today's go back up to 12 hours; unanswered ones over 2 hours old only show as
     missed. Yesterday's must still be inside the 2 hours: a jump from 22:30 to 00:30 turns last night's
     23:30 dose into an orphan, and its replacement is in the past.
   - **Double-dose guard:** an answered dose that no longer fits the schedule (time edited, or a
