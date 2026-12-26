@@ -82,6 +82,8 @@ Break one of these and a dose can stay silent, or ring after it was taken.
   proof that Android delivered an alarm. It doesn't prove that the sound played.
 - Keep the alarm stream, the foreground service, the full-screen intent, the native alarm screen and
   full volume by default. Back must not close that screen (code and manifest).
+- Keep the alarm's own notification group on Android 16+. Auto-grouping with a missed dose can
+  block the lock screen even though sound plays.
 - No `goAsync()` in `AlarmReceiver`, and nothing slow before the ring. The ring never waits for storage.
 - Free the old player before every new ring, or Taken can't stop the sound.
 - `AlarmService` calls `startForeground` for every `ACTION_RING`, even with nothing left to ring, or Android
@@ -106,6 +108,8 @@ Break one of these and a dose can stay silent, or ring after it was taken.
   `NextDoseWidget.refresh`.
 - **Never cancel after a Snooze:** that removes the alarm it has just set, and nothing sets it again.
 - An answer never overwrites a newer one.
+- On Today, only a successful update of the original pending id earns a confirmation, Undo or
+  alarm cancellation. A sync can replace the row while the button is still on screen.
 - Deleting a medicine: write the delete first, then cancel its alarms. The other way round, a failed
   write silences a medicine that is still there.
 - A dose that must ring again (Undo, resume) needs `ringAgain`, or Android says "armed" and stays

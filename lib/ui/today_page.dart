@@ -39,6 +39,7 @@ class TodayPageState extends State<TodayPage> {
   // log past a limit without the warning), so the button is disabled until
   // the in-flight log has landed.
   final Set<int> _prnBusy = {};
+  final Map<int, Object> _answering = {};
   bool _loading = true;
   // Why the last refresh failed, or null if it worked (or hasn't run). A failed
   // load must not spin forever, and must not claim the doses are gone.
@@ -213,15 +214,33 @@ class TodayPageState extends State<TodayPage> {
   }
 
   Future<void> _setStatus(Dose dose, DoseStatus status) async {
-    if (dose.id == null) return;
+    // The old buttons can still be on screen after the save. A second tap would
+    // replace the first tap's confirmation and Undo with a failed-save message.
+    final id = dose.id;
+    if (id == null || _answering.containsKey(id)) return;
+    final token = _answering[id] = Object();
+    try {
+      await _answerAndRefresh(dose, status);
+    } finally {
+      // Undo may already have let a new answer start while this one refreshed.
+      if (identical(_answering[id], token)) _answering.remove(id);
+    }
+  }
+
+  Future<void> _answerAndRefresh(Dose dose, DoseStatus status) async {
     final taking = status == DoseStatus.taken;
     String? message;
     var marked = false;
     try {
-      taking
-          ? await widget.scheduler.markTaken(dose.id!)
-          : await widget.scheduler.markSkipped(dose.id!);
-      marked = true;
+      marked = await widget.scheduler.answerPending(dose.id!, status);
+      if (!marked) {
+        message = "Couldn't mark the dose. It changed. Check the updated list.";
+      }
+    } catch (e, st) {
+      debugPrint('Marking the dose failed: $e\n$st');
+      message = "Couldn't mark the dose. Try again.";
+    }
+    if (marked) {
       // The order decides what the user must be told: if only this fails, the
       // mark above has landed, so the dose IS taken/skipped -- only its alarm
       // is in doubt.
@@ -233,11 +252,6 @@ class TodayPageState extends State<TodayPage> {
             ? 'Marked as taken, but its alarm may still ring.'
             : 'Marked as skipped, but its alarm may still ring.';
       }
-    } catch (e, st) {
-      // The mark didn't happen. Say so plainly: a tap that silently does
-      // nothing reads as a marked dose, and this is a medication reminder.
-      debugPrint('Marking the dose failed: $e\n$st');
-      message = "Couldn't mark the dose. Try again.";
     }
     if (mounted && (message != null || marked)) {
       // Skip sits right next to Taken, and both turn the dose's alarm off: a mis-tap
@@ -261,11 +275,14 @@ class TodayPageState extends State<TodayPage> {
   /// its alarm if it is still upcoming. Says so when nothing was undone: an answer
   /// that landed since (the alarm screen, a second tap) is newer and stays.
   Future<void> _undoMark(Dose dose, DoseStatus from) async {
+    final token = _answering[dose.id];
     String? message;
     var failed = false;
     try {
       if (!await widget.scheduler.undoMark(dose.id!, from)) {
         message = 'The dose was answered again since, so that answer stays.';
+      } else if (identical(_answering[dose.id], token)) {
+        _answering.remove(dose.id);
       }
     } catch (e, st) {
       debugPrint('Undoing the mark failed: $e\n$st');

@@ -396,6 +396,10 @@ class AlarmService : Service() {
                 .setContentText("Tap to mark it taken")
                 .setPriority(NotificationCompat.PRIORITY_MAX)
                 .setCategory(NotificationCompat.CATEGORY_ALARM)
+                // Android 16 can auto-group this with an existing missed-dose notice and mark
+                // it SILENT before SystemUI sees it. Give the ring its own group at posting
+                // time or SystemUI refuses the full-screen intent even on a locked phone.
+                .setGroup(if (Build.VERSION.SDK_INT >= 36) channel else null)
                 .setOngoing(true)
                 .setAutoCancel(false)
                 .setFullScreenIntent(fullScreen, true)

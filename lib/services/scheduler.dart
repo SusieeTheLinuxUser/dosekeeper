@@ -682,6 +682,10 @@ class DoseScheduler {
     }
   }
 
+  /// Today can only answer a pending dose. History can also correct an answer.
+  Future<bool> answerPending(int doseId, DoseStatus status) =>
+      _db.setDoseStatus(doseId, status, onlyIfPending: true);
+
   Future<void> markTaken(int doseId) =>
       _db.setDoseStatus(doseId, DoseStatus.taken);
 

@@ -42,9 +42,21 @@ database before you call a late ring a bug in the app.
 
 ## Emulators
 
-- `dosekeeper-test`: Android 16 with Play Store. `dosekeeper-a12`: Android 12, for the backup
-  notification. Both hold only made-up data.
+- `dosekeeper-test` is for manual testing. Don't use it for automated runs. Use disposable
+  GitHub Actions emulators for Android 16. `dosekeeper-a12` is for the Android 12 backup notification.
 - Android 12 has no `POST_NOTIFICATIONS` permission, so there is nothing to grant there.
+
+### A locked screen with a missed dose
+
+1. On a disposable emulator with full-screen alarms allowed, leave one dose unanswered for over
+   two hours. Sync and check that notification 4243 is showing before the next dose.
+2. Press Home, close the process without force-stopping it, turn the screen off and let it lock.
+   Wait for the next scheduled alarm without tapping a notification.
+3. Check all three independently. `AlarmActivity` must open on its own and be on top,
+   `dumpsys audio` must show a started `USAGE_ALARM` player for the app, and
+   `dumpsys notification --noredact` must still list 4243 alongside 4242. Repeat without a miss.
+4. On Android 16, check the timing of the automatic group. The system can add the alarm to
+   one a few seconds later, so a group in the final dump alone doesn't prove the launch failed.
 
 ### Time and time zone
 
@@ -200,6 +212,7 @@ cancelled, a restore, swiping away the missed-dose notification, the low-battery
 - Two doses at one minute: answer one on Today, and the open alarm screen drops it. Answer the
   other, and the screen closes and nothing rings 10 minutes later. (Not on an emulator either.)
 - Taken/Skip on the missed-dose notification, and a dose missed after a swipe bringing it back.
+- The alarm screen opening by itself while a different dose's missed notification is showing.
 - Undo, pause, History and its export, the widget, and Back closing neither the app nor the alarm
   screen (the last two were seen on Android 12 and 16 emulators).
 - "Gradually louder", also with Taken, Snooze or a second dose while it gets louder.

@@ -5,8 +5,11 @@ import android.app.NotificationManager
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -15,6 +18,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.util.ReflectionHelpers
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -64,6 +68,27 @@ class AlarmServiceRestartTest {
             shadowOf(service.get()).setThrowInStartForeground(IllegalStateException("not allowed"))
             assertEquals(Service.START_NOT_STICKY, service.get().onStartCommand(intent, Service.START_FLAG_REDELIVERY, 2))
         } finally {
+            service.destroy()
+        }
+    }
+
+    @Test fun alarmHasItsOwnGroupOnAndroid16WithAMissedDoseStillPosted() {
+        OutstandingNotifier.show(context, "1 dose missed", "Earlier", t, doseId = 7)
+        val service = Robolectric.buildService(AlarmService::class.java).create()
+        // Java 17 runs Robolectric up to API 35. Exercise our builder's API check only.
+        // The actual SystemUI decision needs an Android 16 emulator.
+        val sdk = Build.VERSION.SDK_INT
+        try {
+            ReflectionHelpers.setStaticField(Build.VERSION::class.java, "SDK_INT", 36)
+            service.get().onStartCommand(ringIntent(101, "Now"), 0, 1)
+            val alarm = shadowOf(notifications).getNotification(AlarmService.NOTIFICATION_ID)
+            val missed = shadowOf(notifications).getNotification(4243)
+            assertEquals(2, missed.actions.size)
+            assertNull(missed.group)
+            assertNotNull(alarm.fullScreenIntent)
+            assertNotNull(alarm.group)
+        } finally {
+            ReflectionHelpers.setStaticField(Build.VERSION::class.java, "SDK_INT", sdk)
             service.destroy()
         }
     }
