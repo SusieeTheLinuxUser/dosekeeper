@@ -182,4 +182,30 @@ void main() {
     expect(written, isEmpty, reason: 'today\'s backup file must stay unchanged');
     expect(BackupService.instance.lastError, contains('damaged dose row'));
   });
+
+  test('a backup is not written from a medication flag that could not be read', () async {
+    final written = <String>[];
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+      const MethodChannel('dev.susiee.dosekeeper/alarms'),
+      (call) async => switch (call.method) {
+        'backupStatus' => <String, Object?>{'folderName': 'Backups'},
+        'writeBackup' => written.add((call.arguments as Map)['name'] as String),
+        'listBackups' => <Object?>[],
+        _ => null,
+      },
+    );
+    final db = DoseDatabase.instance;
+    final id = await db.upsertMedication(const Medication(
+        name: 'Paused', timesOfDay: [540], daysOfWeek: Medication.everyDay));
+    await (await db.database)
+        .execute("UPDATE medications SET active = 'yes' WHERE id = ?", [id]);
+    addTearDown(() async => (await db.database)
+        .execute('UPDATE medications SET active = 0 WHERE id = ?', [id]));
+
+    expect(await BackupService.instance.backUpQuietly(), isNull);
+    expect(written, isEmpty,
+        reason: 'a guessed active flag must not replace today\'s backup');
+    expect(BackupService.instance.lastError, contains('could not be read faithfully'));
+  });
 }

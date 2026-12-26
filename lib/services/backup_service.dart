@@ -40,6 +40,13 @@ class BackupService {
     // empty-snapshot return too: with no medications and only damaged dose rows the
     // snapshot looks empty, but those rows are still stored doses a backup must not
     // drop. Display and scheduling queries keep skipping the damaged row.
+    if (snap.medications.any((m) =>
+        m.scheduleUnreadable || m.limitsUnreadable || m.flagsUnreadable)) {
+      lastError = "a medication row could not be read faithfully. "
+          "Today's backup file was left unchanged. Open the medicine, check its "
+          'schedule, pause and limits, and save it.';
+      throw FormatException(lastError!);
+    }
     if (snap.doses.length < snap.doseRowCount) {
       lastError = '${snap.doseRowCount - snap.doses.length} damaged dose row(s) could not be '
           "backed up. Today's backup file was left unchanged. The rows stay in the "

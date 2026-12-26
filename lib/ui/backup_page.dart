@@ -157,10 +157,12 @@ class _BackupPageState extends State<BackupPage> {
           confirmed = true;
           // Drain alarm-screen and notification answers first: a backup that
           // still lists a dose as pending would restore the wrong record.
+          // A later alarm step failing must not block this write: the answers
+          // are already in the database.
           try {
-            await widget.scheduler.sync();
+            await widget.scheduler.applyPendingAlarmActions();
           } catch (e, st) {
-            debugPrint('Sync before the first folder backup failed: $e\n$st');
+            debugPrint('Storing answers before the first folder backup failed: $e\n$st');
             _toast("Backups will be saved to $name, but today's file was left "
                 'unchanged: the latest answers could not be stored.');
             return;
@@ -240,11 +242,12 @@ class _BackupPageState extends State<BackupPage> {
 
   Future<void> _backUpNow() => _run(() async {
         // Same drain as Today: a Taken on the missed-dose notification is still
-        // only native until a sync stores it.
+        // only native until it is stored. Arming can fail afterwards; the file
+        // only needs the answers.
         try {
-          await widget.scheduler.sync();
+          await widget.scheduler.applyPendingAlarmActions();
         } catch (e, st) {
-          debugPrint('Sync before Back up now failed: $e\n$st');
+          debugPrint('Storing answers before Back up now failed: $e\n$st');
           _toast("Today's backup was left unchanged: the latest answers "
               'could not be stored.');
           return;

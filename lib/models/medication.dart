@@ -16,6 +16,9 @@ class Medication {
     this.minGapMinutes,
     this.maxDosesPer24h,
     this.activeChangedAt,
+    this.scheduleUnreadable = false,
+    this.limitsUnreadable = false,
+    this.flagsUnreadable = false,
   });
 
   final int? id;
@@ -51,6 +54,19 @@ class Medication {
   /// whole history with it, while the confirm dialog promised it was kept.
   final bool deleted;
 
+  /// Set only by [fromRow]: the stored times or days were not text, so the
+  /// empty schedule is a failed read, not a medicine with no doses. Existing
+  /// pending doses must keep their alarms until the row is repaired.
+  final bool scheduleUnreadable;
+
+  /// Set only by [fromRow]: a stored as-needed limit was not an integer.
+  /// Null then means "could not read", not "no limit".
+  final bool limitsUnreadable;
+
+  /// Set only by [fromRow]: active, deleted or as-needed was not a flag the
+  /// app wrote. A backup must not turn that guess into a restored setting.
+  final bool flagsUnreadable;
+
   static const everyDay = {1, 2, 3, 4, 5, 6, 7};
 
   bool occursOn(DateTime day) => daysOfWeek.contains(day.weekday);
@@ -71,11 +87,15 @@ class Medication {
       // An as-needed medication never covers a scheduled slot: it has no schedule,
       // so any still-pending dose row of it is an orphan and gets reconciled away.
       !asNeeded &&
+      // The stored schedule could not be read. Keep the doses already made:
+      // treating them as removed would cancel alarms for times that may still
+      // be on the real schedule.
+      (scheduleUnreadable ||
       [0, 1].any((back) {
         final day = DateTime(scheduledAt.year, scheduledAt.month, scheduledAt.day - back);
         return occursOn(day) &&
             timesOfDay.any((t) => DateTime(day.year, day.month, day.day, 0, t) == scheduledAt);
-      });
+      }));
 
   /// True for a slot that was already missed when this medication was last resumed. It came
   /// due during the pause (or before it), so resuming must not add it or warn about it.
@@ -139,6 +159,9 @@ class Medication {
             ? this.maxDosesPer24h
             : maxDosesPer24h as int?,
         activeChangedAt: activeChangedAt,
+        scheduleUnreadable: scheduleUnreadable,
+        limitsUnreadable: limitsUnreadable,
+        flagsUnreadable: flagsUnreadable,
       );
 
   Map<String, Object?> toRow() => {
@@ -181,6 +204,13 @@ class Medication {
         asNeeded: _flag(row['as_needed'], fallback: false),
         minGapMinutes: _optInt(row['min_gap_minutes']),
         maxDosesPer24h: _optInt(row['max_per_24h']),
+        scheduleUnreadable: _unreadableText(row['times_of_day']) ||
+            _unreadableText(row['days_of_week']),
+        limitsUnreadable: _unreadableInt(row['min_gap_minutes']) ||
+            _unreadableInt(row['max_per_24h']),
+        flagsUnreadable: _unreadableFlag(row['active']) ||
+            _unreadableFlag(row['deleted']) ||
+            _unreadableFlag(row['as_needed']),
         activeChangedAt: switch (row['active_changed_at']) {
           final int ms when ms >= -Dose._maxEpochMs && ms <= Dose._maxEpochMs =>
             DateTime.fromMillisecondsSinceEpoch(ms),
@@ -199,6 +229,14 @@ class Medication {
       };
 
   static int? _optInt(Object? value) => value is int ? value : null;
+
+  static bool _unreadableText(Object? value) =>
+      value != null && value is! String;
+
+  static bool _unreadableInt(Object? value) => value != null && value is! int;
+
+  static bool _unreadableFlag(Object? value) =>
+      value != null && value is! int && value is! bool;
 
   /// Times are minutes past midnight, days are ISO weekdays; both arrive as
   /// comma-separated text. Rows are written only by the editor and restores,

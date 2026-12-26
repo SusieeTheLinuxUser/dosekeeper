@@ -379,6 +379,19 @@ void main() {
         reason: 'Retry must not put the failed Skip over the newer Taken');
   });
 
+  testWidgets('a correction still saves after the phone clock moves backward', (tester) async {
+    late int id;
+    final ahead = DateTime.now().add(const Duration(minutes: 4));
+    await tester.runAsync(() async {
+      id = await addDose(await addMed('Alpha'), daysAgo(1, 9), DoseStatus.skipped, ahead);
+    });
+    await pumpHistory(tester, find.textContaining('Skipped'));
+
+    await choose(tester, 'Change to taken');
+    await turn(tester, () => find.textContaining('· Taken').evaluate().isNotEmpty);
+    expect((await prnRun(tester, () => prnDb.dose(id)))!.status, DoseStatus.taken);
+  });
+
   testWidgets('a saved change whose alarm could not be cancelled says so', (tester) async {
     late int id;
     await tester.runAsync(() async => id = await addDose(await addMed('Alpha'), daysAgo(1, 9)));

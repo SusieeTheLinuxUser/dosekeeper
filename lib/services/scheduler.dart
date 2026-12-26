@@ -689,14 +689,23 @@ class DoseScheduler {
   Future<bool> answerPending(int doseId, DoseStatus status) =>
       _db.setDoseStatus(doseId, status, onlyIfPending: true);
 
-  /// History corrections. [at] is the moment the user chose the answer, kept
-  /// across a Retry so a newer Taken or Skip that landed meanwhile is not
-  /// overwritten. False when the row is gone or a newer answer already won.
-  Future<bool> markTaken(int doseId, {DateTime? at}) =>
-      _db.setDoseStatus(doseId, DoseStatus.taken, at: at);
+  /// History corrections. [observed] is the answer on screen when the user
+  /// chose. The write lands only while that answer is still stored, so a Retry
+  /// cannot overwrite a Taken that arrived meanwhile, and a clock that moved
+  /// backward cannot block a fresh correction.
+  Future<bool> markTaken(int doseId, {DateTime? at, Dose? observed}) =>
+      _db.setDoseStatus(doseId, DoseStatus.taken,
+          at: at,
+          ifStatus: observed?.status,
+          ifActionedAt: observed?.actionedAt,
+          matchObserved: observed != null);
 
-  Future<bool> markSkipped(int doseId, {DateTime? at}) =>
-      _db.setDoseStatus(doseId, DoseStatus.skipped, at: at);
+  Future<bool> markSkipped(int doseId, {DateTime? at, Dose? observed}) =>
+      _db.setDoseStatus(doseId, DoseStatus.skipped,
+          at: at,
+          ifStatus: observed?.status,
+          ifActionedAt: observed?.actionedAt,
+          matchObserved: observed != null);
 
   /// Turns off the alarm of a dose that was just answered, which no sync does, then tells the
   /// widget. The caller's sync tells it too, but the app can be gone before that ends (swiped

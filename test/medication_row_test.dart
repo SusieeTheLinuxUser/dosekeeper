@@ -71,6 +71,11 @@ void main() {
     expect(med.asNeeded, isFalse);
     expect(med.minGapMinutes, isNull);
     expect(med.maxDosesPer24h, isNull);
+    expect(med.scheduleUnreadable, isTrue);
+    expect(med.limitsUnreadable, isTrue);
+    expect(med.flagsUnreadable, isTrue);
+    expect(med.coversSlot(DateTime(2026, 12, 21, 8, 30)), isTrue,
+        reason: 'an unreadable schedule must not orphan doses already made');
   });
 
   // --- edges that already behave, kept as coverage ---

@@ -111,13 +111,20 @@ class HistoryPageState extends State<HistoryPage> {
 
   Future<void> _change(Dose dose, DoseStatus to) {
     final answered = to == DoseStatus.taken || to == DoseStatus.skipped;
-    // Captured once: a Retry after a failed write must keep this moment, or a
-    // Taken that landed meanwhile would be overwritten with a newer timestamp.
-    final at = DateTime.now();
+    // Captured once: a Retry must still match the answer that was on screen,
+    // not the clock. A newer Taken that landed meanwhile then stays, and a
+    // phone clock that moved backward can still correct the dose.
+    final now = DateTime.now();
+    final previous = dose.actionedAt;
+    final at = previous != null && now.isBefore(previous)
+        ? previous.add(const Duration(milliseconds: 1))
+        : now;
     return _save(
       () => switch (to) {
-        DoseStatus.taken => widget.scheduler.markTaken(dose.id!, at: at),
-        DoseStatus.skipped => widget.scheduler.markSkipped(dose.id!, at: at),
+        DoseStatus.taken =>
+          widget.scheduler.markTaken(dose.id!, at: at, observed: dose),
+        DoseStatus.skipped =>
+          widget.scheduler.markSkipped(dose.id!, at: at, observed: dose),
         // Back to unanswered: missed again, or still due and then re-armed by the sync.
         _ => widget.scheduler.undoMark(dose.id!, dose.status),
       },
