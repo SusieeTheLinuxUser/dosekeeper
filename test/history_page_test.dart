@@ -390,6 +390,12 @@ void main() {
     await choose(tester, 'Change to taken');
     await turn(tester, () => find.textContaining('· Taken').evaluate().isNotEmpty);
     expect((await prnRun(tester, () => prnDb.dose(id)))!.status, DoseStatus.taken);
+    // A late native Skip with the old time must not win: the correction is stored later.
+    await prnRun(
+      tester,
+      () => prnDb.setDoseStatus(id, DoseStatus.skipped, at: ahead),
+    );
+    expect((await prnRun(tester, () => prnDb.dose(id)))!.status, DoseStatus.taken);
   });
 
   testWidgets('a saved change whose alarm could not be cancelled says so', (tester) async {

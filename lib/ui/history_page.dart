@@ -116,8 +116,12 @@ class HistoryPageState extends State<HistoryPage> {
     // phone clock that moved backward can still correct the dose.
     final now = DateTime.now();
     final previous = dose.actionedAt;
-    final at = previous != null && now.isBefore(previous)
-        ? previous.add(const Duration(milliseconds: 1))
+    // Stored times are whole milliseconds. A correction in the same millisecond,
+    // or after the clock moved back, must still be strictly later, or a late
+    // native answer with the old time can overwrite it (the write allows equals).
+    final at = previous != null &&
+            now.millisecondsSinceEpoch <= previous.millisecondsSinceEpoch
+        ? DateTime.fromMillisecondsSinceEpoch(previous.millisecondsSinceEpoch + 1)
         : now;
     return _save(
       () => switch (to) {
