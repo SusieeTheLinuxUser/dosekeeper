@@ -42,7 +42,7 @@ database before you call a late ring a bug in the app.
 
 ## Emulators
 
-- Leave `dosekeeper-test` alone. It is signed in to a personal account. Use disposable
+- `dosekeeper-test` is for manual testing. Don't use it for automated runs. Use disposable
   GitHub Actions emulators for Android 16. `dosekeeper-a12` is for the Android 12 backup notification.
 - Android 12 has no `POST_NOTIFICATIONS` permission, so there is nothing to grant there.
 
