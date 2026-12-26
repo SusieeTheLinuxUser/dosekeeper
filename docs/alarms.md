@@ -98,12 +98,15 @@ that are listed.
     - an older dose, taken or rung, now stands at exactly its time (every 6 hours, and a flight 6 hours east)
     - doses spread evenly over day and night, one of them near midnight (00:00, 08:00 and 16:00), and a long flight
   - After a flight, a dose already taken can be listed as missed at the new zone's clock time.
-  - Taken or Skip, tapped in the very second in which the first sync after a flight replaces that dose: the new one
-    still rings.
+  - If a sync has already replaced a dose when Today tries to save Taken or Skip, the tap fails visibly.
+    It never transfers to the replacement. If the tap wins the race, the old row keeps the answer, but
+    a replacement already made by that sync can still ring.
   - Android closes the app in the middle of that sync, with the new doses saved and the old alarms not yet cancelled:
     if an old one rings before the next sync, that dose rings twice.
-  - The storage is full when the clock changes: a medicine with nothing answered in the last 12 hours has no alarms
-    until a sync works again.
+  - If storage fills up during a time-zone change, a medicine without a recently moved answer can lose
+    all its alarms until a sync succeeds. Only medicines in `moved` enter `unsaved` before the first
+    insert. When an ordinary insert fails, cleanup still cancels the old times and there may be no
+    new rows to arm. Keeping every old time would also keep times the user removed in an edit.
 
 ## Did it ring? `fired_at`
 
@@ -242,6 +245,12 @@ the flag wins some seconds after a restart, and can make any dose on any day sil
   - Vibration uses `USAGE_ALARM`. Battery Saver drops vibration without it.
   - The notification is `FOREGROUND_SERVICE_IMMEDIATE`. Without that, Android 12+ shows it, and
     the alarm screen with it, 10 seconds late.
+  - **Android 16 and up:** give the ringing notification its own group when posting it. Even on
+    different channels, the alarm and a missed-dose notice can land in the same automatic group.
+    Android 16 [marks the new member silent](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/android16-release/services/core/java/com/android/server/notification/NotificationManagerService.java#7466)
+    before [SystemUI decides whether to open the alarm screen](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/android16-release/packages/SystemUI/src/com/android/systemui/statusbar/notification/interruption/FullScreenIntentDecisionProvider.kt#159).
+    The service still plays its own sound. Explicit grouping keeps the initial post out of that
+    decision. Android can regroup it later. Never dismiss the missed-dose notice to make room.
   - **Every `ACTION_RING` must call `startForeground`, also when nothing is left to ring.** Android closes the
     app otherwise. That happened when a snooze was answered in the split second before it rang. Such a start
     now shows a notification without a sound or a screen, and it goes away with the service (`showQuietly`).
