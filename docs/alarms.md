@@ -366,6 +366,8 @@ the flag wins some seconds after a restart, and can make any dose on any day sil
     stay missed in the history. A dose missed later brings it back.
   - Taken/Skip buttons only when it is about exactly one dose. One tap for several is too easy to
     get wrong.
+  - Each dose is named with its time. A dose from another day also names that day, so yesterday's
+    09:00 is not taken for today's.
   - It leaves out deleted, paused and as-needed medicines, and what was already missed at a resume.
   - Known gap: nothing runs at the exact moment the 2 hours are over. It appears at the next sync
     (an alarm, the daily safety net, or opening the app).

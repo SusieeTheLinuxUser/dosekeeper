@@ -341,11 +341,13 @@ class DoseScheduler {
 
     // One line per dose, with its time: two missed doses of the same medicine
     // used to collapse to one name, and Taken on a single-dose notification
-    // did not say which time it marked.
+    // did not say which time it marked. A dose from another day also names
+    // that day: yesterday's 09:00 otherwise looks like today's, and Taken
+    // would mark the older dose while today's stays unanswered.
     final names = [
       for (final d in overdue)
         if (meds[d.medicationId] case final med?)
-          '${_hhmm(d.scheduledAt)} ${med.name}',
+          '${_doseLabel(d.scheduledAt, now)} ${med.name}',
     ].join(', ');
     await AlarmBridge.updateOutstandingNotification(
       title: overdue.length == 1 ? '1 dose missed' : '${overdue.length} doses missed',
@@ -832,4 +834,21 @@ class DoseScheduler {
 
   static String _hhmm(DateTime t) =>
       '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
+
+  /// Clock time, and the calendar day when [t] is not on the same day as [now].
+  /// English abbreviations stay fixed so the notification text does not depend
+  /// on the phone's locale.
+  static String _doseLabel(DateTime t, DateTime now) {
+    final time = _hhmm(t);
+    if (t.year == now.year && t.month == now.month && t.day == now.day) {
+      return time;
+    }
+    const weekdays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+    const months = [
+      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+    ];
+    final day = '${weekdays[t.weekday - 1]} ${t.day} ${months[t.month - 1]}';
+    return t.year == now.year ? '$day $time' : '$day ${t.year} $time';
+  }
 }
