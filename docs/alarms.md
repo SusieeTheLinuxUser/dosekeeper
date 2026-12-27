@@ -80,9 +80,15 @@ that are listed.
       2 hours of it on the new clock was taken.
     - Don't make this less strict: a dose already taken would ring again.
     - Doses of the new clock hide the jump. So a medicine with such an answered dose gets all its new ones in one
-      statement, or a sync cut off halfway loses one. If that fails (storage full), its old ones stay: they still
-      ring at their old time, and the next sync sees the jump again. The other medicines are saved first, because
-      a single dose needs less space.
+      statement, or a sync cut off halfway loses one.
+  - **Keep old alarms until their replacements are saved** (`unsaved`). Even without a recent answer, a flight
+    east or west can leave every old time off schedule. If a replacement is missing, insert the new times for
+    that medicine in one statement. If the move or insert fails, keep the old alarms, including second alarms
+    and those restored at restart. Still try the other medicines. Ordinary single inserts go first because
+    they need less space.
+    - If every remaining slot is already there, a removed time can still be cancelled. A time removed *and*
+      another added can look like a flight. If saving fails, the removed time can ring until a sync succeeds.
+    - This only preserves alarms already set. It can't extend them past the saved schedule on a full phone.
   - **A dose that came due before a flight east and is still open is moved to its new time** (`moveOpenDoses`), with
     the same id. It used to stay under its old time, and a second one was made beside it. So a snoozed dose rang again
     10 seconds after the jump, and once more after Taken, when its snooze ended. One that was ringing rang on after
@@ -117,10 +123,6 @@ that are listed.
     a replacement already made by that sync can still ring.
   - Android closes the app in the middle of that sync, with the new doses saved and the old alarms not yet cancelled:
     if an old one rings before the next sync, that dose rings twice.
-  - If storage fills up during a time-zone change, a medicine without a recently moved answer can lose
-    all its alarms until a sync succeeds. Only medicines in `moved` enter `unsaved` before the first
-    insert. When an ordinary insert fails, cleanup still cancels the old times and there may be no
-    new rows to arm. Keeping every old time would also keep times the user removed in an edit.
 
 ## Did it ring? `fired_at`
 
