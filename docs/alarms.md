@@ -83,16 +83,19 @@ that are listed.
       statement, or a sync cut off halfway loses one.
   - **Keep old alarms until their replacements are saved** (`unsaved`). Even without a recent answer, a flight
     east or west can leave every old time off schedule. If a replacement is missing, insert the new times for
-    that medicine in one statement. If the move or insert fails, keep the old alarms, including second alarms
-    and those restored at restart. Still try the other medicines. Ordinary single inserts go first because
+    that medicine in one statement. Still try the other medicines. Ordinary single inserts go first because
     they need less space.
+    - If the move fails, the old alarms stay, including second alarms and those restored at restart.
+    - If the move succeeds but the insert fails, unmoved doses keep their old alarms. A moved dose keeps its
+      id and uses its new time. If it hasn't rung and is still within its 2 hours, sync sets it for 10 seconds
+      from now. A snooze keeps its own deadline.
     - If every remaining slot is already there, a removed time can still be cancelled. A time removed *and*
       another added can look like a flight. If saving fails, the removed time can ring until a sync succeeds.
     - This only preserves alarms already set. It can't extend them past the saved schedule on a full phone.
   - **A dose that came due before a flight east and is still open is moved to its new time** (`moveOpenDoses`), with
     the same id. It used to stay under its old time, and a second one was made beside it. So a snoozed dose rang again
     10 seconds after the jump, and once more after Taken, when its snooze ended. One that was ringing rang on after
-    Taken. It keeps its alarms: the restart's one can be the only ring it gets.
+    Taken. Cleanup leaves its alarms alone because the one set at restart can be its only ring.
   - `scheduleDose` answers "armed" without arming when the dose has a fired record that isn't
     stored yet and its time (`ringStart`) has passed, or a dose ringing during a sync would ring twice.
 - **`ringAgain`** is the way past that guard. It is for a dose that must ring again: after Undo,
