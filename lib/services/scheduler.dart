@@ -470,8 +470,10 @@ class DoseScheduler {
     unsaved.addAll(moved.keys);
     for (final MapEntry(key: med, value: slots) in slotsOf.entries) {
       final old = rows[med.id];
-      if (old == null || !old.any((d) =>
-          d.status == DoseStatus.pending && !med.coversSlot(d.scheduledAt))) continue;
+      if (old == null ||
+          !old.any((d) => d.status == DoseStatus.pending && !med.coversSlot(d.scheduledAt))) {
+        continue;
+      }
       final existing = {for (final d in old) d.scheduledAt};
       if (slots.any((at) => !existing.contains(at) && !med.overAtResume(at, now))) {
         unsaved.add(med.id!);
