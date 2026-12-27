@@ -475,7 +475,12 @@ class DoseScheduler {
         continue;
       }
       final existing = {for (final d in old) d.scheduledAt};
-      if (slots.any((at) => !existing.contains(at) && !med.overAtResume(at, now))) {
+      // Another day at the end of the window isn't a replacement. But if *all* slots
+      // lie beyond the last stored day, a flight west may have shifted the only alarm
+      // across midnight (Monday 00:30 now reads Sunday 23:30). Keep it in doubt.
+      final end = _day(old.last.scheduledAt, 1);
+      if (!slots.first.isBefore(end) ||
+          slots.any((at) => at.isBefore(end) && !existing.contains(at) && !med.overAtResume(at, now))) {
         unsaved.add(med.id!);
       }
     }
@@ -489,9 +494,12 @@ class DoseScheduler {
       final open = toMove(med);
       if (!moved.containsKey(med.id)) {
         await step('replacing doses', () async {
+          // Moving even one dose before a failed insert hides the jump from the next
+          // sync. Leave its slot free so the move keeps its id and any snooze.
+          final reserved = {for (final d in open) d.scheduledAt.subtract(jump!)};
+          await _db.ensureDoses(med.id!,
+              all.where((at) => !reserved.contains(at) && !med.overAtResume(at, now)));
           if (open.isNotEmpty) await _db.moveOpenDoses(open, jump!);
-          // All or none, or a full disk halfway through leaves both sets of alarms ringing.
-          await _db.ensureDoses(med.id!, all.where((at) => !med.overAtResume(at, now)));
           unsaved.remove(med.id);
         });
         continue;

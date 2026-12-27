@@ -85,12 +85,15 @@ that are listed.
     east or west can leave every old time off schedule. If a replacement is missing, insert the new times for
     that medicine in one statement. Still try the other medicines. Ordinary single inserts go first because
     they need less space.
-    - If the move fails, the old alarms stay, including second alarms and those restored at restart.
-    - If the move succeeds but the insert fails, unmoved doses keep their old alarms. A moved dose keeps its
-      id and uses its new time. If it hasn't rung and is still within its 2 hours, sync sets it for 10 seconds
-      from now. A snooze keeps its own deadline.
-    - If every remaining slot is already there, a removed time can still be cancelled. A time removed *and*
-      another added can look like a flight. If saving fails, the removed time can ring until a sync succeeds.
+    - Insert first, leaving the slots for open doses free, then move them. Moving even one before a failed
+      insert hides the jump. A later snoozed dose would then get a second dose beside it on retry.
+    - If either step fails, cleanup leaves the old alarms alone, including second alarms and those restored
+      at restart.
+    - A new day beyond the last stored day doesn't keep a removed time ringing if the remaining slots are
+      already there. If all slots fall beyond that day, keep the old alarm until the save works. A flight
+      west can move the only weekly alarm back across midnight.
+    - A time removed *and* another added can look like a flight. If saving fails, the removed time can ring
+      until a sync succeeds.
     - This only preserves alarms already set. It can't extend them past the saved schedule on a full phone.
   - **A dose that came due before a flight east and is still open is moved to its new time** (`moveOpenDoses`), with
     the same id. It used to stay under its old time, and a second one was made beside it. So a snoozed dose rang again
@@ -107,6 +110,9 @@ that are listed.
   - After a flight, a dose already taken can come back at the new zone's same clock time. Doses follow the
     clock on the wall, and that is on purpose. A phone near a border, going back and forth between two zones, can
     ring one twice.
+  - This can also happen **after landing** on a full phone. An hour west, the old 10:00 alarm rings at
+    09:00. If you mark it Taken and free space at 09:30, Retry can still set the new 10:00 alarm. The
+    answer only holds back past slots. Silencing an upcoming one could suppress a different dose.
   - The doses don't always show one clear flight east. Then only the double-dose guard decides, and a dose that was
     jumped over can stay silent:
     - a stopover (a second time zone within a day)

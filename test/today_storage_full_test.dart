@@ -16,6 +16,7 @@ void main() {
 
     final warning = find.textContaining('Storage is full');
     await pumpTodayUntil(tester, warning);
+    expect(find.textContaining('Check what you already took'), findsOneWidget);
     expect(find.text('Retry'), findsOneWidget);
     expect(platformCalls, isNot(contains('writeBackup')));
 

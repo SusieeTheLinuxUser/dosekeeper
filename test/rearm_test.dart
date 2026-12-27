@@ -340,6 +340,21 @@ void main() {
     ]));
   });
 
+  test('a missing new day on full storage does not keep a removed alarm ringing', () async {
+    final id = await addMed(timesOfDay: [540, 600]);
+    await scheduler.sync(now: DateTime(2026, 11, 9, 7));
+    final now = DateTime(2026, 11, 10, 7);
+    armed.removeWhere((_, at) => at < ms(now));
+    await db.upsertMedication((await db.medication(id))!.copyWith(timesOfDay: [600]));
+    await fillDatabase(await db.database);
+
+    await expectLater(scheduler.sync(now: now), throwsA(isA<DatabaseException>()));
+    // The 10:00 rows exist through the 17th. Only the 18th needs new space.
+    expect(armed.values, unorderedEquals([
+      for (var day = 10; day <= 17; day++) ms(DateTime(2026, 11, day, 10)),
+    ]));
+  });
+
   group('a flight', () {
     /// The wall clock goes [by] ahead: every dose made before now reads that much later.
     Future<void> fly(Duration by) async {
@@ -366,6 +381,44 @@ void main() {
           "BEGIN SELECT RAISE(ABORT, 'no dose'); END");
       addTearDown(() => conn.execute('DROP TRIGGER IF EXISTS no_dose'));
     }
+
+    test('a weekly alarm shifted back across midnight is the only one until a save works',
+        () async {
+      await addMed(timesOfDay: [30], daysOfWeek: {DateTime.monday});
+      await scheduler.sync(now: DateTime(2026, 11, 11, 10)); // Wednesday
+      final id = armed.keys.single;
+      await fly(const Duration(hours: -1));
+      final old = DateTime(2026, 11, 15, 23, 30); // Sunday, formerly Monday 00:30
+      armed[id] = ms(old);
+      await fillDatabase(await db.database);
+      await expectLater(scheduler.sync(now: DateTime(2026, 11, 11, 9)),
+          throwsA(isA<DatabaseException>()));
+      expect(armed[id], ms(old));
+    });
+
+    test('a failed insert leaves the flight visible when a later dose is snoozed', () async {
+      await addMed(timesOfDay: [480, 840, 1200]); // 08:00, 14:00, 20:00
+      await scheduler.sync(now: DateTime(2026, 11, 10, 7));
+      await fly(const Duration(hours: 1));
+      final old = DateTime(2026, 11, 10, 15);
+      final id = (await dosesAt(old)).single.id!;
+      armed[id] = ms(old);
+
+      // Updates would work. Moving 09:00 to 08:00 now would hide the jump from the retry.
+      await failSaving('1');
+      await expectLater(scheduler.sync(now: DateTime(2026, 11, 10, 9, 15)),
+          throwsA(isA<DatabaseException>()));
+      expect(armed[id], ms(old));
+
+      final snooze = ms(DateTime(2026, 11, 10, 15, 20));
+      armed[id] = snooze;
+      firedEvents = [{'doseId': id, 'firedAt': ms(old)}];
+      await (await db.database).execute('DROP TRIGGER no_dose');
+      await scheduler.sync(now: DateTime(2026, 11, 10, 15, 10));
+      expect((await dosesAt(DateTime(2026, 11, 10, 14))).single.id, id);
+      expect(await dosesAt(old), isEmpty);
+      expect(armed.values.where((at) => at < ms(DateTime(2026, 11, 10, 20))), [snooze]);
+    });
 
     for (final hours in [1, -1, 0]) {
       test('full storage keeps the alarms after a clock change of ${hours}h', () async {

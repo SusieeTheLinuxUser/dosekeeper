@@ -8,6 +8,7 @@ missing dose on the screen leads to a wrong dose taken.
 - **A failed load or sync must not look like "no doses".** The list shows what is stored, with the
   problem above it and a Retry. Never show an endless spinner, and never claim that alarms are set.
   On SQLite error 13 (storage full), warn that answers may be missing and alarms may use old times.
+  Remind the user to check what they already took because an old alarm and a new one can both ring.
 - Taken and Skip both have Undo. Skip is right next to Taken, and both turn the alarm off, so a
   slip would silence a coming dose for good. A failed Undo offers Retry.
 - Today answers only the pending row with the id shown. If a sync replaced it or another answer

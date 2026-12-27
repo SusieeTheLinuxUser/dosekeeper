@@ -121,7 +121,7 @@ class TodayPageState extends State<TodayPage> {
   String? _storageWarning(Object error) =>
       error is DatabaseException && error.getResultCode() == 13 // SQLITE_FULL
           ? 'Storage is full. Answers may be missing and alarms may still use the old times. '
-              'Free up space and tap Retry.'
+              'Check what you already took. Free up space and tap Retry.'
           : null;
 
   Future<void> _load() async {
