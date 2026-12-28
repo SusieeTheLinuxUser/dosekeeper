@@ -420,6 +420,25 @@ void main() {
       expect(armed.values.where((at) => at < ms(DateTime(2026, 11, 10, 20))), [snooze]);
     });
 
+    test('a second sync that read the same old time cannot move the dose twice', () async {
+      final med = await addMed(timesOfDay: [480, 840]);
+      await scheduler.sync(now: DateTime(2026, 11, 10, 5));
+      const jump = Duration(hours: 1);
+      await fly(jump);
+      final old = await dosesAt(DateTime(2026, 11, 10, 9));
+      final id = old.single.id!;
+      final now = DateTime(2026, 11, 10, 9, 5);
+
+      // Both Today and the background sync read 09:00. Let the second write arrive
+      // while the first arms 08:00. Another shift to 07:00 would cancel that alarm.
+      whileArming = () => db.saveDoseChanges(med, [DateTime(2026, 11, 10, 14)], old, jump);
+      await scheduler.sync(now: now);
+      expect(whileArming, isNull);
+      final open = (await db.pendingDosesBefore(now)).single;
+      expect((open.id, open.scheduledAt), (id, DateTime(2026, 11, 10, 8)));
+      expect(armed[id], ms(now.add(const Duration(seconds: 10))));
+    });
+
     for (final answered in [false, true]) {
       for (final snoozed in [false, true]) {
         test('a failed move rolls back the insert (earlier Taken: $answered, snoozed: $snoozed)',

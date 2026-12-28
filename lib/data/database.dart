@@ -207,12 +207,17 @@ class DoseDatabase {
       batch.rawInsert(
           'INSERT OR IGNORE INTO doses (medication_id, scheduled_at, status) VALUES ${rows.join(', ')}');
     }
-    if (open.isNotEmpty) {
-      // Keep the original id and fired time. Leave answered rows and occupied slots alone.
+    for (final dose in open) {
+      // Today and the background sync can read the same old time. Move it only once,
+      // keeping the id and fired time, and leave answered rows and occupied slots alone.
       batch.rawUpdate(
-          'UPDATE OR IGNORE doses SET scheduled_at = scheduled_at - ? '
-          "WHERE status = 'pending' AND id IN (${[for (final d in open) d.id].join(', ')})",
-          [jump!.inMilliseconds]);
+          'UPDATE OR IGNORE doses SET scheduled_at = ? '
+          "WHERE id = ? AND status = 'pending' AND scheduled_at = ?",
+          [
+            dose.scheduledAt.subtract(jump!).millisecondsSinceEpoch,
+            dose.id,
+            dose.scheduledAt.millisecondsSinceEpoch,
+          ]);
     }
     batch.execute('COMMIT');
     // As in replaceAll, queue the rollback before any other write can get in.
