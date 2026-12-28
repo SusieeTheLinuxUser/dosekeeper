@@ -18,9 +18,9 @@ class DoseDatabase {
     final path = p.join(await getDatabasesPath(), 'dosekeeper.db');
     final options = OpenDatabaseOptions(
       // The app and the background sync share one connection, and it outlives them both. A
-      // transaction still open on it can only be a failed restore, whose app closed before it
-      // could undo it (see [replaceAll]). Undo it now, or all that is saved from here on would
-      // be lost with it. A restore that is still running is safe: Android finishes it first.
+      // transaction still open on it can be a failed restore or dose replacement whose app
+      // closed before it could undo it. Undo it now, or all that is saved from here on would
+      // be lost with it. Android finishes any batch still running first.
       rollbackActiveTransactionOnOpen: true,
       onConfigure: (db) => db.execute('PRAGMA foreign_keys = ON'),
       // Not sqflite's version, onCreate and onUpgrade: those are one transaction of many calls
@@ -195,24 +195,35 @@ class DoseDatabase {
     );
   }
 
-  /// The same for several, all or none: Android can close the app before or after a statement,
-  /// but not halfway.
-  Future<void> ensureDoses(int medicationId, Iterable<DateTime> times) async {
-    if (times.isEmpty) return;
-    final db = await database;
+  /// New slots and moves must land together. Either half alone hides the clock change
+  /// from the next sync, which can then create a second dose beside a snoozed one.
+  Future<void> saveDoseChanges(int medicationId, Iterable<DateTime> times,
+      List<Dose> open, Duration? jump) async {
     final rows = [for (final at in times) "($medicationId, ${at.millisecondsSinceEpoch}, 'pending')"];
-    await db.rawInsert(
-        'INSERT OR IGNORE INTO doses (medication_id, scheduled_at, status) VALUES ${rows.join(', ')}');
-  }
-
-  /// Moves those of [doses] that are still open back by [jump], all or none. One whose new
-  /// time already has a dose stays.
-  Future<void> moveOpenDoses(List<Dose> doses, Duration jump) async {
+    if (rows.isEmpty && open.isEmpty) return;
     final db = await database;
-    await db.rawUpdate(
-        'UPDATE OR IGNORE doses SET scheduled_at = scheduled_at - ? '
-        "WHERE status = 'pending' AND id IN (${[for (final d in doses) d.id].join(', ')})",
-        [jump.inMilliseconds]);
+    final batch = db.batch()..execute('BEGIN IMMEDIATE');
+    if (rows.isNotEmpty) {
+      batch.rawInsert(
+          'INSERT OR IGNORE INTO doses (medication_id, scheduled_at, status) VALUES ${rows.join(', ')}');
+    }
+    if (open.isNotEmpty) {
+      // Keep the original id and fired time. Leave answered rows and occupied slots alone.
+      batch.rawUpdate(
+          'UPDATE OR IGNORE doses SET scheduled_at = scheduled_at - ? '
+          "WHERE status = 'pending' AND id IN (${[for (final d in open) d.id].join(', ')})",
+          [jump!.inMilliseconds]);
+    }
+    batch.execute('COMMIT');
+    // As in replaceAll, queue the rollback before any other write can get in.
+    // A successful commit or SQLite itself on a full disk may have ended it already.
+    final saved = batch.apply(noResult: true);
+    final undone = db.execute('ROLLBACK').catchError((_) {});
+    try {
+      await saved;
+    } finally {
+      await undone;
+    }
   }
 
   Future<List<Dose>> dosesBetween(DateTime from, DateTime to) async {

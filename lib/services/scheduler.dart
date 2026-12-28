@@ -499,12 +499,10 @@ class DoseScheduler {
       final open = toMove(med);
       if (!moved.containsKey(med.id)) {
         await step('replacing doses', () async {
-          // Moving even one dose before a failed insert hides the jump from the next
-          // sync. Leave its slot free so the move keeps its id and any snooze.
+          // Leave each slot free so the move keeps the dose's id and any snooze.
           final reserved = {for (final d in open) d.scheduledAt.subtract(jump!)};
-          await _db.ensureDoses(med.id!,
-              all.where((at) => !reserved.contains(at) && !med.overAtResume(at, now)));
-          if (open.isNotEmpty) await _db.moveOpenDoses(open, jump!);
+          final times = all.where((at) => !reserved.contains(at) && !med.overAtResume(at, now));
+          await _db.saveDoseChanges(med.id!, times, open, jump);
           unsaved.remove(med.id);
         });
         continue;
@@ -531,9 +529,8 @@ class DoseScheduler {
       // In one go: once a new one is among the [rows], they no longer show how far the clock
       // jumped. Android can close the app halfway, and the next sync has to see it too.
       await step('replacing doses after an answer', () async {
-        await _db.ensureDoses(
-            med.id!, {...slots, ...jumped, ...coming}.where((at) => !med.overAtResume(at, now)));
-        if (open.isNotEmpty) await _db.moveOpenDoses(open, jump!);
+        final times = {...slots, ...jumped, ...coming}.where((at) => !med.overAtResume(at, now));
+        await _db.saveDoseChanges(med.id!, times, open, jump);
         unsaved.remove(med.id);
       });
     }

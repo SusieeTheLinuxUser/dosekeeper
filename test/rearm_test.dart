@@ -420,6 +420,48 @@ void main() {
       expect(armed.values.where((at) => at < ms(DateTime(2026, 11, 10, 20))), [snooze]);
     });
 
+    for (final answered in [false, true]) {
+      for (final snoozed in [false, true]) {
+        test('a failed move rolls back the insert (earlier Taken: $answered, snoozed: $snoozed)',
+            () async {
+          await addMed(timesOfDay: [if (answered) 360, 480, 840]);
+          await scheduler.sync(now: DateTime(2026, 11, 10, 5));
+          if (answered) await answer(await dosesAt(DateTime(2026, 11, 10, 6)));
+          await fly(const Duration(hours: 1));
+          final old = DateTime(2026, 11, 10, 9);
+          final id = (await dosesAt(old)).single.id!;
+          final snooze = ms(DateTime(2026, 11, 10, 9, 10));
+          if (snoozed) {
+            await db.setDoseFiredAt(id, old);
+            armed[id] = snooze;
+          }
+          final before = await db.allDoses();
+          final conn = await db.database;
+          // The insert succeeds. Only the move fails, with SQLite either leaving
+          // the transaction open or undoing it itself.
+          final how = snoozed ? 'ROLLBACK' : 'ABORT';
+          await conn.execute('CREATE TRIGGER no_move BEFORE UPDATE OF scheduled_at ON doses '
+              "BEGIN SELECT RAISE($how, 'move failed'); END");
+          addTearDown(() => conn.execute('DROP TRIGGER IF EXISTS no_move'));
+          final now = DateTime(2026, 11, 10, 9, 5);
+          await expectLater(
+              scheduler.sync(now: now), throwsA(predicate((e) => '$e'.contains('move failed'))));
+          expect((await db.allDoses()).map((d) => d.toRow()), before.map((d) => d.toRow()));
+          if (snoozed) expect(armed[id], snooze);
+
+          await conn.execute('DROP TRIGGER no_move');
+          await DoseScheduler().sync(now: now);
+          final open = (await db.pendingDosesBefore(now)).single;
+          expect((open.id, open.scheduledAt), (id, DateTime(2026, 11, 10, 8)));
+          expect(open.firedAt, snoozed ? old : isNull);
+          expect(armed[id], snoozed ? snooze : ms(now.add(const Duration(seconds: 10))));
+          if (answered) {
+            expect((await dosesAt(DateTime(2026, 11, 10, 7))).single.status, DoseStatus.taken);
+          }
+        });
+      }
+    }
+
     for (final hours in [1, -1, 0]) {
       test('full storage keeps the alarms after a clock change of ${hours}h', () async {
         await addMed(timesOfDay: [600]); // 10:00

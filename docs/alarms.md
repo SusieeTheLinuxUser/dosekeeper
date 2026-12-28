@@ -85,8 +85,8 @@ that are listed.
     east or west can leave every old time off schedule. If a replacement is missing, insert the new times for
     that medicine in one statement. Still try the other medicines. Ordinary single inserts go first because
     they need less space.
-    - Insert first, leaving the slots for open doses free, then move them. Moving even one before a failed
-      insert hides the jump. A later snoozed dose would then get a second dose beside it on retry.
+    - Insert and move in one transaction, leaving the slots for open doses free. Saving either half
+      alone hides the jump. A snoozed dose would then get a second dose beside it on retry.
     - If either step fails, cleanup leaves the old alarms alone, including second alarms and those restored
       at restart.
     - A new day beyond the last stored day doesn't keep a removed time ringing if the remaining slots are
@@ -95,7 +95,7 @@ that are listed.
     - A time removed *and* another added can look like a flight. If saving fails, the removed time can ring
       until a sync succeeds.
     - This only preserves alarms already set. It can't extend them past the saved schedule on a full phone.
-  - **A dose that came due before a flight east and is still open is moved to its new time** (`moveOpenDoses`), with
+  - **A dose that came due before a flight east and is still open is moved to its new time** (`saveDoseChanges`), with
     the same id. It used to stay under its old time, and a second one was made beside it. So a snoozed dose rang again
     10 seconds after the jump, and once more after Taken, when its snooze ended. One that was ringing rang on after
     Taken. Cleanup leaves its alarms alone because the one set at restart can be its only ring.
