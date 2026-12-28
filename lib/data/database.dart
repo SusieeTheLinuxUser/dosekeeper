@@ -287,7 +287,11 @@ class DoseDatabase {
   /// False if the row disappeared or no longer accepts this answer. Check and
   /// write together: a sync can replace the dose between a read and an update.
   Future<bool> setDoseStatus(int doseId, DoseStatus status,
-      {DateTime? at, bool onlyIfPending = false}) async {
+      {DateTime? at,
+      bool onlyIfPending = false,
+      DoseStatus? ifStatus,
+      DateTime? ifActionedAt,
+      bool matchObserved = false}) async {
     final db = await database;
     final changed = await db.update(
       'doses',
@@ -296,15 +300,22 @@ class DoseDatabase {
         'actioned_at': (at ?? DateTime.now()).millisecondsSinceEpoch,
       },
       // A replayed native action must not overwrite a later Today correction.
+      // A History correction instead matches the answer the user saw: the phone
+      // clock can move backward, and that must not look like a newer answer.
       where: [
         'id = ?',
         if (onlyIfPending) 'status = ?',
-        if (at != null) '(actioned_at IS NULL OR actioned_at <= ?)',
+        if (ifStatus != null) 'status = ?',
+        if (matchObserved && ifActionedAt == null) 'actioned_at IS NULL',
+        if (matchObserved && ifActionedAt != null) 'actioned_at = ?',
+        if (!matchObserved && at != null) '(actioned_at IS NULL OR actioned_at <= ?)',
       ].join(' AND '),
       whereArgs: [
         doseId,
         if (onlyIfPending) DoseStatus.pending.name,
-        if (at != null) at.millisecondsSinceEpoch,
+        if (ifStatus != null) ifStatus.name,
+        if (matchObserved && ifActionedAt != null) ifActionedAt.millisecondsSinceEpoch,
+        if (!matchObserved && at != null) at.millisecondsSinceEpoch,
       ],
     );
     return changed == 1;

@@ -51,11 +51,18 @@ class MedicationsPageState extends State<MedicationsPage> {
   }
 
   Future<void> _openEditor([Medication? existing]) async {
+    if (_changing) return;
     final saved = await Navigator.of(context).push<bool>(
       MaterialPageRoute(builder: (_) => MedicationEditPage(existing: existing)),
     );
     if (saved == true) {
-      await _refreshAfterChange();
+      if (!mounted) return;
+      setState(() => _changing = true);
+      try {
+        await _refreshAfterChange();
+      } finally {
+        if (mounted) setState(() => _changing = false);
+      }
     }
   }
 
@@ -117,6 +124,7 @@ class MedicationsPageState extends State<MedicationsPage> {
   }
 
   Future<void> _delete(Medication med) async {
+    if (_changing) return;
     final confirmed = await confirm(
       context,
       'Delete ${med.name}?',
@@ -124,7 +132,16 @@ class MedicationsPageState extends State<MedicationsPage> {
       'Delete',
     );
     if (!confirmed || med.id == null) return;
+    if (!mounted) return;
+    setState(() => _changing = true);
+    try {
+      await _deleteNow(med);
+    } finally {
+      if (mounted) setState(() => _changing = false);
+    }
+  }
 
+  Future<void> _deleteNow(Medication med) async {
     // The delete is written before any alarm is cancelled. The cancel also
     // turns off snoozes of doses already past their time, which sync never
     // re-arms, so cancelling first and then failing the write would silently
@@ -154,6 +171,8 @@ class MedicationsPageState extends State<MedicationsPage> {
       ScaffoldMessenger.of(context)
         ..hideCurrentSnackBar()
         ..showSnackBar(SnackBar(
+            persist: false,
+            duration: const Duration(seconds: 6),
             content: Text(alarmsUpdated
                 ? 'Deleted, but some of its alarms may still ring.'
                 : "Deleted, but alarms couldn't all be updated."),
@@ -174,6 +193,8 @@ class MedicationsPageState extends State<MedicationsPage> {
       ..showSnackBar(alarmsUpdated
           ? const SnackBar(content: Text("Couldn't delete. Nothing was changed. Try again."))
           : SnackBar(
+              persist: false,
+              duration: const Duration(seconds: 6),
               content: const Text("Couldn't delete, and its alarms may be off."),
               action: SnackBarAction(label: 'Retry', onPressed: _reconcileAfterFailedDelete),
             ));
@@ -191,6 +212,8 @@ class MedicationsPageState extends State<MedicationsPage> {
     widget.onChanged?.call();
     if (!mounted || alarmsUpdated || quiet) return alarmsUpdated;
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      persist: false,
+      duration: const Duration(seconds: 6),
       content: const Text("Change saved, but alarms couldn't be updated."),
       action: SnackBarAction(label: 'Retry', onPressed: _refreshAfterChange),
     ));
@@ -226,7 +249,7 @@ class MedicationsPageState extends State<MedicationsPage> {
                         : '${med.name}  ·  ${med.dosage}'),
                     subtitle:
                         Text([if (!med.active) med.pausedLabel, _describe(med)].join('\n')),
-                    onTap: () => _openEditor(med),
+                    onTap: _changing ? null : () => _openEditor(med),
                     trailing: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
@@ -240,7 +263,7 @@ class MedicationsPageState extends State<MedicationsPage> {
                         IconButton(
                           tooltip: 'Delete medication',
                           icon: const Icon(Icons.delete_outline),
-                          onPressed: () => _delete(med),
+                          onPressed: _changing ? null : () => _delete(med),
                         ),
                       ],
                     ),
@@ -249,7 +272,7 @@ class MedicationsPageState extends State<MedicationsPage> {
               },
             ),
       floatingActionButton: FloatingActionButton.extended(
-        onPressed: () => _openEditor(),
+        onPressed: _changing ? null : () => _openEditor(),
         icon: const Icon(Icons.add),
         label: const Text('Add'),
       ),
