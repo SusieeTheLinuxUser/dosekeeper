@@ -835,14 +835,11 @@ class DoseScheduler {
   static String _hhmm(DateTime t) =>
       '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
 
-  /// Clock time, and the calendar day when [t] is not on the same day as [now].
+  /// Always include the day because the notification can stay up past midnight.
   /// English abbreviations stay fixed so the notification text does not depend
   /// on the phone's locale.
   static String _doseLabel(DateTime t, DateTime now) {
     final time = _hhmm(t);
-    if (t.year == now.year && t.month == now.month && t.day == now.day) {
-      return time;
-    }
     const weekdays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
     const months = [
       'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
