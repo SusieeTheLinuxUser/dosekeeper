@@ -88,7 +88,7 @@ class DoseScheduler {
     // Medications whose new doses couldn't be saved after a flight, say. Their old ones stay and
     // still ring, and the next sync needs them to see how far the clock jumped.
     final unsaved = <int>{};
-    await step('materialising doses', () => _materialiseDoses(meds, start, unsaved));
+    await step('materialising doses', () => _materialiseDoses(meds, start, unsaved, step));
     await step('reconciling orphans',
         () => _reconcileOrphanedDoses(start, recordFailure,
             unsaved: unsaved, injectedNow: now, classifyAt: classifyAt));
@@ -392,7 +392,8 @@ class DoseScheduler {
     }
   }
 
-  Future<void> _materialiseDoses(List<Medication> meds, DateTime now, Set<int> unsaved) async {
+  Future<void> _materialiseDoses(List<Medication> meds, DateTime now, Set<int> unsaved,
+      Future<void> Function(String, Future<void> Function()) step) async {
     // From yesterday, for slots still inside the 2 h missed grace: a time-zone jump
     // east across midnight (22:30 -> 00:30) turns last night's 23:30 alarm into an
     // orphan, and its replacement is yesterday's 23:30 on the new clock, an hour ago.
@@ -436,8 +437,6 @@ class DoseScheduler {
       if (!med.overAtResume(at, now)) await _db.ensureDose(med.id!, at);
     }
 
-    // Before the first save, because any of them can fail.
-    unsaved.addAll(moved.keys);
     final slotsOf = <Medication, List<DateTime>>{};
     final inOrder = <(Medication, DateTime)>[];
     for (var dayOffset = -1; dayOffset <= horizon.inDays; dayOffset++) {
@@ -470,21 +469,46 @@ class DoseScheduler {
                   !med.overAtResume(d.scheduledAt.subtract(jump), now))
                 d,
         ];
-    for (final med in slotsOf.keys) {
-      if (moved.containsKey(med.id)) continue;
-      final open = toMove(med);
-      if (open.isNotEmpty) await _db.moveOpenDoses(open, jumps[med.id]!);
+    // Even without a recent answer, a flight in either direction can leave every alarm off
+    // schedule. Keep them until their replacements are saved. A simple removal with all the
+    // remaining slots already present needs no replacement, so still cancel the removed time.
+    unsaved.addAll(moved.keys);
+    for (final MapEntry(key: med, value: slots) in slotsOf.entries) {
+      final old = rows[med.id];
+      if (old == null ||
+          !old.any((d) => d.status == DoseStatus.pending && !med.coversSlot(d.scheduledAt))) {
+        continue;
+      }
+      final existing = {for (final d in old) d.scheduledAt};
+      // Another day at the end of the window isn't a replacement. But if *all* slots
+      // lie beyond the last stored day, a flight west may have shifted the only alarm
+      // across midnight (Monday 00:30 now reads Sunday 23:30). Keep it in doubt.
+      final end = _day(old.last.scheduledAt, 1);
+      if (!slots.first.isBefore(end) ||
+          slots.any((at) => at.isBefore(end) && !existing.contains(at) && !med.overAtResume(at, now))) {
+        unsaved.add(med.id!);
+      }
     }
     for (final (med, at) in inOrder) {
-      if (!moved.containsKey(med.id)) await create(med, at);
+      if (!unsaved.contains(med.id)) await step('saving a dose', () => create(med, at));
     }
     // After the others: a single dose can still fit when one of these statements doesn't.
     for (final MapEntry(key: med, value: all) in slotsOf.entries) {
-      if (!moved.containsKey(med.id)) continue;
+      if (!unsaved.contains(med.id)) continue;
       final jump = jumps[med.id];
+      final open = toMove(med);
+      if (!moved.containsKey(med.id)) {
+        await step('replacing doses', () async {
+          // Leave each slot free so the move keeps the dose's id and any snooze.
+          final reserved = {for (final d in open) d.scheduledAt.subtract(jump!)};
+          final times = all.where((at) => !reserved.contains(at) && !med.overAtResume(at, now));
+          await _db.saveDoseChanges(med.id!, times, open, jump);
+          unsaved.remove(med.id);
+        });
+        continue;
+      }
       final slots = all.where((at) => at.isBefore(now)).toList();
       final jumped = jumpedOver(med, slots, rows[med.id]!, now);
-      final open = toMove(med);
       final made = {
         for (final d in rows[med.id]!) d.scheduledAt,
         for (final d in open) d.scheduledAt.subtract(jump!),
@@ -504,10 +528,11 @@ class DoseScheduler {
       final coming = all.where((at) => !at.isBefore(now));
       // In one go: once a new one is among the [rows], they no longer show how far the clock
       // jumped. Android can close the app halfway, and the next sync has to see it too.
-      await _db.ensureDoses(
-          med.id!, {...slots, ...jumped, ...coming}.where((at) => !med.overAtResume(at, now)));
-      if (open.isNotEmpty) await _db.moveOpenDoses(open, jump!);
-      unsaved.remove(med.id);
+      await step('replacing doses after an answer', () async {
+        final times = {...slots, ...jumped, ...coming}.where((at) => !med.overAtResume(at, now));
+        await _db.saveDoseChanges(med.id!, times, open, jump);
+        unsaved.remove(med.id);
+      });
     }
   }
 

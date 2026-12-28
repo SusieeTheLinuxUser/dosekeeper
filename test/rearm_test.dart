@@ -8,6 +8,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+import 'full_database.dart';
+
 // What Android's background sync (BackgroundSync.kt -> DoseScheduler.sync) must
 // re-arm. Each test runs sync() against a real SQLite database (via sqflite FFI)
 // with the native alarm channel faked out, recording what would be armed/cancelled.
@@ -326,7 +328,34 @@ void main() {
     expect(armed[added.single.id], ms(now.add(const Duration(seconds: 10))));
   });
 
-  group('a flight east', () {
+  test('full storage still cancels a removed time when every remaining slot exists', () async {
+    final id = await addMed(timesOfDay: [540, 600]);
+    final now = DateTime(2026, 11, 10, 7);
+    await scheduler.sync(now: now);
+    await db.upsertMedication((await db.medication(id))!.copyWith(timesOfDay: [600]));
+    await fillDatabase(await db.database);
+    await expectLater(scheduler.sync(now: now), throwsA(isA<DatabaseException>()));
+    expect(armed.values, unorderedEquals([
+      for (var i = 0; i < 8; i++) ms(DateTime(2026, 11, 10 + i, 10)),
+    ]));
+  });
+
+  test('a missing new day on full storage does not keep a removed alarm ringing', () async {
+    final id = await addMed(timesOfDay: [540, 600]);
+    await scheduler.sync(now: DateTime(2026, 11, 9, 7));
+    final now = DateTime(2026, 11, 10, 7);
+    armed.removeWhere((_, at) => at < ms(now));
+    await db.upsertMedication((await db.medication(id))!.copyWith(timesOfDay: [600]));
+    await fillDatabase(await db.database);
+
+    await expectLater(scheduler.sync(now: now), throwsA(isA<DatabaseException>()));
+    // The 10:00 rows exist through the 17th. Only the 18th needs new space.
+    expect(armed.values, unorderedEquals([
+      for (var day = 10; day <= 17; day++) ms(DateTime(2026, 11, day, 10)),
+    ]));
+  });
+
+  group('a flight', () {
     /// The wall clock goes [by] ahead: every dose made before now reads that much later.
     Future<void> fly(Duration by) async {
       final conn = await db.database;
@@ -352,6 +381,167 @@ void main() {
           "BEGIN SELECT RAISE(ABORT, 'no dose'); END");
       addTearDown(() => conn.execute('DROP TRIGGER IF EXISTS no_dose'));
     }
+
+    test('a weekly alarm shifted back across midnight is the only one until a save works',
+        () async {
+      await addMed(timesOfDay: [30], daysOfWeek: {DateTime.monday});
+      await scheduler.sync(now: DateTime(2026, 11, 11, 10)); // Wednesday
+      final id = armed.keys.single;
+      await fly(const Duration(hours: -1));
+      final old = DateTime(2026, 11, 15, 23, 30); // Sunday, formerly Monday 00:30
+      armed[id] = ms(old);
+      await fillDatabase(await db.database);
+      await expectLater(scheduler.sync(now: DateTime(2026, 11, 11, 9)),
+          throwsA(isA<DatabaseException>()));
+      expect(armed[id], ms(old));
+    });
+
+    test('a failed insert leaves the flight visible when a later dose is snoozed', () async {
+      await addMed(timesOfDay: [480, 840, 1200]); // 08:00, 14:00, 20:00
+      await scheduler.sync(now: DateTime(2026, 11, 10, 7));
+      await fly(const Duration(hours: 1));
+      final old = DateTime(2026, 11, 10, 15);
+      final id = (await dosesAt(old)).single.id!;
+      armed[id] = ms(old);
+
+      // Updates would work. Moving 09:00 to 08:00 now would hide the jump from the retry.
+      await failSaving('1');
+      await expectLater(scheduler.sync(now: DateTime(2026, 11, 10, 9, 15)),
+          throwsA(isA<DatabaseException>()));
+      expect(armed[id], ms(old));
+
+      final snooze = ms(DateTime(2026, 11, 10, 15, 20));
+      armed[id] = snooze;
+      firedEvents = [{'doseId': id, 'firedAt': ms(old)}];
+      await (await db.database).execute('DROP TRIGGER no_dose');
+      await scheduler.sync(now: DateTime(2026, 11, 10, 15, 10));
+      expect((await dosesAt(DateTime(2026, 11, 10, 14))).single.id, id);
+      expect(await dosesAt(old), isEmpty);
+      expect(armed.values.where((at) => at < ms(DateTime(2026, 11, 10, 20))), [snooze]);
+    });
+
+    test('a second sync that read the same old time cannot move the dose twice', () async {
+      final med = await addMed(timesOfDay: [480, 840]);
+      await scheduler.sync(now: DateTime(2026, 11, 10, 5));
+      const jump = Duration(hours: 1);
+      await fly(jump);
+      final old = await dosesAt(DateTime(2026, 11, 10, 9));
+      final id = old.single.id!;
+      final now = DateTime(2026, 11, 10, 9, 5);
+
+      // Both Today and the background sync read 09:00. Let the second write arrive
+      // while the first arms 08:00. Another shift to 07:00 would cancel that alarm.
+      whileArming = () => db.saveDoseChanges(med, [DateTime(2026, 11, 10, 14)], old, jump);
+      await scheduler.sync(now: now);
+      expect(whileArming, isNull);
+      final open = (await db.pendingDosesBefore(now)).single;
+      expect((open.id, open.scheduledAt), (id, DateTime(2026, 11, 10, 8)));
+      expect(armed[id], ms(now.add(const Duration(seconds: 10))));
+    });
+
+    for (final answered in [false, true]) {
+      for (final snoozed in [false, true]) {
+        test('a failed move rolls back the insert (earlier Taken: $answered, snoozed: $snoozed)',
+            () async {
+          await addMed(timesOfDay: [if (answered) 360, 480, 840]);
+          await scheduler.sync(now: DateTime(2026, 11, 10, 5));
+          if (answered) await answer(await dosesAt(DateTime(2026, 11, 10, 6)));
+          await fly(const Duration(hours: 1));
+          final old = DateTime(2026, 11, 10, 9);
+          final id = (await dosesAt(old)).single.id!;
+          final snooze = ms(DateTime(2026, 11, 10, 9, 10));
+          if (snoozed) {
+            await db.setDoseFiredAt(id, old);
+            armed[id] = snooze;
+          }
+          final before = await db.allDoses();
+          final conn = await db.database;
+          // The insert succeeds. Only the move fails, with SQLite either leaving
+          // the transaction open or undoing it itself.
+          final how = snoozed ? 'ROLLBACK' : 'ABORT';
+          await conn.execute('CREATE TRIGGER no_move BEFORE UPDATE OF scheduled_at ON doses '
+              "BEGIN SELECT RAISE($how, 'move failed'); END");
+          addTearDown(() => conn.execute('DROP TRIGGER IF EXISTS no_move'));
+          final now = DateTime(2026, 11, 10, 9, 5);
+          await expectLater(
+              scheduler.sync(now: now), throwsA(predicate((e) => '$e'.contains('move failed'))));
+          expect((await db.allDoses()).map((d) => d.toRow()), before.map((d) => d.toRow()));
+          if (snoozed) expect(armed[id], snooze);
+
+          await conn.execute('DROP TRIGGER no_move');
+          await DoseScheduler().sync(now: now);
+          final open = (await db.pendingDosesBefore(now)).single;
+          expect((open.id, open.scheduledAt), (id, DateTime(2026, 11, 10, 8)));
+          expect(open.firedAt, snoozed ? old : isNull);
+          expect(armed[id], snoozed ? snooze : ms(now.add(const Duration(seconds: 10))));
+          if (answered) {
+            expect((await dosesAt(DateTime(2026, 11, 10, 7))).single.status, DoseStatus.taken);
+          }
+        });
+      }
+    }
+
+    for (final hours in [1, -1, 0]) {
+      test('full storage keeps the alarms after a clock change of ${hours}h', () async {
+        await addMed(timesOfDay: [600]); // 10:00
+        final now = DateTime(2026, 11, 10, 7);
+        await scheduler.sync(now: now);
+        final shift = Duration(hours: hours);
+        final old = armed.map((id, at) => MapEntry(id, at + shift.inMilliseconds));
+        expect(old, hasLength(8));
+        await fly(shift);
+        if (hours != 0) armed.addAll(old);
+        final freeSpace = await fillDatabase(await db.database);
+        final full = throwsA(isA<DatabaseException>().having((e) => e.getResultCode(), 'code', 13));
+        await expectLater(scheduler.sync(now: now), full);
+        expect(armed, old);
+
+        // A fresh sync after Android restored the alarms from its restart registry.
+        armed = Map.of(old);
+        await expectLater(DoseScheduler().sync(now: now), full);
+        expect(armed, old);
+        await freeSpace();
+        await scheduler.sync(now: now);
+        expect(armed.values, unorderedEquals([
+          for (var i = 0; i < 8; i++) ms(DateTime(2026, 11, 10 + i, 10)),
+        ]));
+      });
+    }
+
+    test('full storage blocks moving an open dose, then its waiting Taken survives recovery',
+        () async {
+      await addMed(timesOfDay: [600]);
+      await scheduler.sync(now: DateTime(2026, 11, 10, 7));
+      await fly(const Duration(hours: 1));
+      final due = DateTime(2026, 11, 10, 11);
+      final id = (await dosesAt(due)).single.id!;
+      // The phone was off at the old time. Boot set the only remaining ring ten seconds out.
+      final now = DateTime(2026, 11, 10, 11, 5);
+      armed[id] = ms(now.add(const Duration(seconds: 10)));
+      final freeSpace = await fillDatabase(await db.database);
+      final full = throwsA(isA<DatabaseException>().having((e) => e.getResultCode(), 'code', 13));
+      await expectLater(scheduler.sync(now: now), full);
+      expect(armed[id], ms(now.add(const Duration(seconds: 10))));
+      expect(secondCancelled, isNot(contains(id)));
+      expect(cancelled, isEmpty, reason: 'tomorrow still needs its alarm too');
+
+      armed.remove(id);
+      pendingActions = [{'doseId': id, 'action': 'TAKEN', 'at': ms(now) + 15000}];
+      await expectLater(scheduler.sync(now: now.add(const Duration(minutes: 1))), full);
+      expect(pendingActions, hasLength(1));
+      expect(armed, isNot(contains(id)));
+      await freeSpace();
+      for (final hour in [11, 14]) {
+        final retry = DateTime(2026, 11, 10, hour, 10);
+        await DoseScheduler().sync(now: retry);
+        final today = await db.dosesBetween(DateTime(2026, 11, 10), DateTime(2026, 11, 11));
+        expect(today.single.id, id);
+        expect(today.single.effectiveStatus(retry), DoseStatus.taken);
+        expect(armed.values.every((at) => at >= ms(DateTime(2026, 11, 11))), isTrue);
+        expect(notification, isNull);
+      }
+      expect(pendingActions, isEmpty);
+    });
 
     // In October, both zones (London and Warsaw) leave summer time a few days later.
     for (final (month, day) in [(11, 9), (10, 20)]) {
@@ -586,7 +776,7 @@ void main() {
     });
 
     for (final own in [true, false]) {
-      test('a med keeps its alarms while ${own ? 'its' : 'another med\'s'} new doses can\'t be saved',
+      test('only the medicine whose save fails keeps old alarms (moved answer: $own)',
           () async {
         final taken = await addMed(timesOfDay: [480, 1260]); // 08:00 and 21:00
         final open = await addMed(timesOfDay: [480, 1260]);
@@ -595,18 +785,18 @@ void main() {
         await answer(evening.where((d) => d.medicationId == taken));
         await fly(const Duration(hours: 1));
 
-        await failSaving('NEW.medication_id = ${own ? taken : open}');
+        final failed = own ? taken : open;
+        final old = (await dosesAt(DateTime(2026, 11, 10, 9)))
+            .singleWhere((d) => d.medicationId == failed);
+        await failSaving('NEW.medication_id = $failed');
         await expectLater(scheduler.sync(now: DateTime(2026, 11, 10, 8, 30)), throwsA(anything));
-        if (own) {
-          final other = (await dosesAt(DateTime(2026, 11, 10, 8))).single;
-          expect(other.medicationId, open);
-          expect(armed[other.id], ms(DateTime(2026, 11, 10, 8, 30, 10)));
-        }
+        final other = (await dosesAt(DateTime(2026, 11, 10, 8))).single;
+        expect(other.medicationId, own ? open : taken);
+        expect(armed[other.id], ms(DateTime(2026, 11, 10, 8, 30, 10)));
 
         // The first alarm of its old dose got lost, so the second one must still ring.
         await expectLater(scheduler.sync(now: DateTime(2026, 11, 10, 9, 1)), throwsA(anything));
-        final old = (await dosesAt(DateTime(2026, 11, 10, 9))).single;
-        expect(old.medicationId, taken);
+        expect((await db.dose(old.id!))?.status, DoseStatus.pending);
         expect([...cancelled, ...secondCancelled], isNot(contains(old.id)));
       });
     }

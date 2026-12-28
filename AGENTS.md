@@ -62,6 +62,10 @@ Break one of these and a dose can stay silent, or ring after it was taken.
   wrong when the clocks change.
 - Doses are armed again if they came due in the last 2 hours and never rang (new medicine, flight east).
 - One failed step or refused alarm must never stop the others from being armed, and Today must say so.
+- Keep old alarms until their replacements are saved, even without a recent answer. After a time-zone
+  change on a full phone, they can be the only alarms left, including after a restart.
+- Save new slots and move open doses in one transaction, leaving their destinations free. Saving
+  either half alone hides the clock change from a retry.
 - Arming the same ring again never moves it later while its time is still ahead (`AlarmScheduler.schedule`).
   Restart messages and syncs ask for 10 seconds from then, and any app can send some of those messages. With
   one every few seconds no dose ever rang. In its last seconds the alarm isn't set again and gets a spare:

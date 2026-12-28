@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
+import 'package:sqflite/sqflite.dart' show DatabaseException;
 
 import '../data/database.dart';
 import '../models/medication.dart';
@@ -111,11 +112,17 @@ class TodayPageState extends State<TodayPage> {
       debugPrint('Today refresh failed: $e\n$st');
       if (!mounted) return;
       setState(() {
-        _loadError = "Couldn't load today's doses. Tap Retry to try again.";
+        _loadError = _storageWarning(e) ?? "Couldn't load today's doses. Tap Retry to try again.";
         _loading = false;
       });
     }
   }
+
+  String? _storageWarning(Object error) =>
+      error is DatabaseException && error.getResultCode() == 13 // SQLITE_FULL
+          ? 'Storage is full. Answers may be missing and alarms may still use the old times. '
+              'Check what you already took. Free up space and tap Retry.'
+          : null;
 
   Future<void> _load() async {
     // sync() arms the alarms first and only then rethrows a failed pre-step (e.g.
@@ -129,7 +136,7 @@ class TodayPageState extends State<TodayPage> {
       await widget.scheduler.sync(); // applies alarm-screen/notification answers first
     } catch (e, st) {
       debugPrint('Today sync failed: $e\n$st');
-      syncError =
+      syncError = _storageWarning(e) ??
           "Couldn't finish the alarm refresh. The list below is as stored. "
           'Tap Retry to try again.';
     }

@@ -24,6 +24,7 @@ var _calls = 0;
 int? _closeAt;
 Future<void>? Function(int call)? _meanwhile;
 int? _replacedAt; // the call that replaced the data
+bool _closeOnDoseInsert = false;
 
 Future<Object?> _android(Future<Object?> Function() carryOut, {bool database = false}) async {
   void checkOpen() {
@@ -229,7 +230,12 @@ void main() {
     debugPrint = (_, {wrapWidth}) {}; // each closed app logs its errors, and that is hundreds
     databaseFactory = buildDatabaseFactory(
         invokeMethod: (method, [arguments]) => _android(database: true, () async {
-              if ('$arguments'.contains('BEGIN')) _replacedAt = _calls;
+              if ('$arguments'.contains('INSERT OR IGNORE INTO restore_cancellations')) {
+                _replacedAt = _calls;
+              }
+              if (_closeOnDoseInsert && '$arguments'.contains('INSERT OR IGNORE INTO doses')) {
+                _closeAt = _calls;
+              }
               return _sqlite.invokeMethod<Object?>(method, arguments);
             }));
     await databaseFactory
@@ -238,6 +244,41 @@ void main() {
         .setMockMethodCallHandler(const MethodChannel('dev.susiee.dosekeeper/alarms'), _channel);
   });
   setUp(_setUpPhone);
+
+  for (final answered in [false, true]) {
+    test('closing after the flight insert leaves one snoozed dose (earlier Taken: $answered)',
+        () async {
+      // The clock moved an hour east. The 08:00 dose now reads 09:00.
+      final med = (await _db.medications()).single;
+      await (await _db.database).delete('doses');
+      await _db.upsertMedication(med.copyWith(timesOfDay: [if (answered) 360, 480, 840]));
+      if (answered) {
+        final taken = (await _db.ensureDose(med.id!, _at(7)))!;
+        await _db.setDoseStatus(taken, DoseStatus.taken, at: _at(7));
+      }
+      final id = (await _db.ensureDose(med.id!, _at(9)))!;
+      await _db.setDoseFiredAt(id, _at(9));
+      await _db.ensureDose(med.id!, _at(15));
+      _clock = _at(9, 5);
+      _alarms = {id: (dose: 'Old 8:0', at: _at(9, 10))};
+
+      // Android completes the call containing the insert. No later call can move the dose.
+      _closeOnDoseInsert = true;
+      try {
+        await expectLater(DoseScheduler().sync(now: _clock),
+            throwsA(predicate((e) => '$e'.contains('the app is closed'))));
+      } finally {
+        _closeOnDoseInsert = false;
+        _closeAt = null;
+      }
+      await DoseScheduler().sync(now: _clock);
+      final open = (await _db.pendingDosesBefore(_clock)).single;
+      expect((open.id, open.scheduledAt, open.firedAt), (id, _at(8), _at(9)));
+      expect(_alarms[id]?.at, _at(9, 10));
+      await _wait(_at(9, 15));
+      expect(_rings, {'Old 8:0': 1});
+    });
+  }
 
   test('a restore that nothing closes', () async {
     await _run(_restore);
