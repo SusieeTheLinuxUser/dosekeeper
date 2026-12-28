@@ -26,6 +26,8 @@ Future<void>? Function(int call)? _meanwhile;
 int? _replacedAt; // the call that replaced the data
 bool _closeOnDoseInsert = false;
 int? _takeOnFailure;
+int? _updatedOnFailure;
+Future<void> Function()? _afterMedicineRead;
 
 Future<Object?> _android(Future<Object?> Function() carryOut, {bool database = false}) async {
   void checkOpen() {
@@ -238,20 +240,25 @@ void main() {
                 _closeAt = _calls;
               }
               try {
-                return await _sqlite.invokeMethod<Object?>(method, arguments);
+                final result = await _sqlite.invokeMethod<Object?>(method, arguments);
+                if (method == 'query' && '$arguments'.contains('FROM medications WHERE deleted = 0')) {
+                  final replace = _afterMedicineRead;
+                  _afterMedicineRead = null;
+                  await replace?.call();
+                }
+                return result;
               } catch (_) {
                 // The other engine has its own queue. Its Taken reaches the shared connection
                 // right after the failed call, before this engine can send anything else.
                 final id = _takeOnFailure;
                 if (id != null) {
                   _takeOnFailure = null;
-                  final changed = await _sqlite.invokeMethod<int>('update', {
+                  _updatedOnFailure = await _sqlite.invokeMethod<int>('update', {
                     'id': (arguments as Map)['id'],
                     'sql': "UPDATE doses SET status = 'taken', actioned_at = ? "
                         "WHERE id = ? AND status = 'pending'",
                     'arguments': [_clock.millisecondsSinceEpoch, id],
                   });
-                  expect(changed, 1);
                 }
                 rethrow;
               }
@@ -262,6 +269,72 @@ void main() {
         .setMockMethodCallHandler(const MethodChannel('dev.susiee.dosekeeper/alarms'), _channel);
   });
   setUp(_setUpPhone);
+
+  for (final table in ['restore_cancellations', 'medications']) {
+    test('a restore out of space inserting into $table keeps Taken and the old alarms', () async {
+      final conn = await _db.database;
+      final before = await _db.allDoses();
+      final alarms = Map.of(_alarms);
+      final id = before.first.id!;
+      // Fail before or after deleting the old rows. Only this write needs more
+      // space. The other engine can still update a dose if it can see it.
+      await conn.execute('CREATE TABLE IF NOT EXISTS restore_cancellations (id INTEGER PRIMARY KEY)');
+      await conn.execute('CREATE TABLE padding (data BLOB)');
+      await conn.execute('CREATE TRIGGER full_restore BEFORE INSERT ON $table '
+          'BEGIN INSERT INTO padding VALUES (zeroblob(1048576)); END');
+      final limit = (await conn.rawQuery('PRAGMA max_page_count')).single.values.single;
+      final pages = (await conn.rawQuery('PRAGMA page_count')).single.values.single;
+      await conn.rawQuery('PRAGMA max_page_count = $pages');
+      _takeOnFailure = id;
+      try {
+        await expectLater(_restore(),
+            throwsA(isA<DatabaseException>().having((e) => e.getResultCode(), 'code', 13)));
+        expect(_takeOnFailure, isNull, reason: 'the concurrent update ran');
+      } finally {
+        _takeOnFailure = null;
+        await conn.rawQuery('PRAGMA max_page_count = $limit');
+        await conn.execute('DROP TRIGGER full_restore');
+        await conn.execute('DROP TABLE padding');
+      }
+
+      expect(_alarms, alarms, reason: 'including the original snooze deadline');
+      expect(_folder, 'old');
+      expect(_folders['old']!.values, [_oldFile]);
+      expect(await _db.restoredFolderWaits(), isFalse);
+      expect(await _db.restoredAlarmCancellations(), isEmpty);
+      expect((await _db.medications()).single.name, 'Old');
+      expect((await _db.allDoses()).map((d) => d.id), before.map((d) => d.id));
+      expect(_updatedOnFailure, 1, reason: 'the old dose must be visible to the other engine');
+      final answered = (await _db.dose(id))!;
+      expect(answered.status, DoseStatus.taken);
+      expect(answered.actionedAt, _clock);
+      expect(answered.firedAt, _at(8));
+    });
+  }
+
+  test('a refresh reading the old medicines cannot cancel newly restored alarms', () async {
+    // Give the other writer its own queue so it can finish before this read returns to Dart.
+    final other = await databaseFactoryFfiNoIsolate.openDatabase((await _db.database).path,
+        options: OpenDatabaseOptions(singleInstance: false));
+    late int restored;
+    _afterMedicineRead = () async {
+      // The restore committed and armed the new dose while the old refresh was suspended.
+      await other.delete('doses');
+      await other.delete('medications');
+      final med = await other.insert('medications', _backup.medications.single.toRow()..remove('id'));
+      restored = await other.insert('doses', Dose(medicationId: med, scheduledAt: _at(9)).toRow());
+      _alarms = {restored: (dose: 'New 9:0', at: _at(9))};
+    };
+    try {
+      await DoseScheduler().sync(now: _clock);
+      expect(_afterMedicineRead, isNull, reason: 'the replacement ran');
+    } finally {
+      _afterMedicineRead = null;
+      await other.close();
+    }
+    expect(_alarms[restored]?.at, _at(9));
+    expect((await _db.dose(restored))?.status, DoseStatus.pending);
+  });
 
   test('a failed save on a full disk cannot undo the other engine’s Taken', () async {
     final conn = await _db.database;
@@ -279,6 +352,7 @@ void main() {
       _takeOnFailure = null;
       await conn.rawQuery('PRAGMA max_page_count = $limit');
     }
+    expect(_updatedOnFailure, 1);
     expect((await _db.dose(doses.first.id!))!.status, DoseStatus.taken);
     expect((await _db.dose(doses.last.id!))!.scheduledAt, _at(9));
     expect(await _db.dosesBetween(_at(12), _at(36)), isEmpty);
