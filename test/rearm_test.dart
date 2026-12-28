@@ -1861,4 +1861,25 @@ void main() {
       expect(armed.values.first, ms(nov(10, 9)));
     });
   });
+
+  test('a missed dose shows its date before and after midnight', () async {
+    await addMed(); // 09:00 Test med
+    await scheduler.sync(now: DateTime(2026, 11, 8, 12));
+    expect(notification?['text'], 'Sun 8 Nov 09:00 Test med',
+        reason: 'the original notification can still be visible tomorrow');
+
+    // Nov 9 10:00: yesterday is missed, today's 09:00 is still inside the 2 h.
+    await scheduler.sync(now: DateTime(2026, 11, 9, 10));
+    final yesterday = (await db.allDoses())
+        .singleWhere((d) => d.scheduledAt == DateTime(2026, 11, 8, 9));
+    expect(notification?['text'], 'Sun 8 Nov 09:00 Test med');
+    expect(notification?['doseId'], yesterday.id,
+        reason: 'Taken on this notification marks yesterday, so the text must say so');
+    expect(
+      (await db.allDoses())
+          .singleWhere((d) => d.scheduledAt == DateTime(2026, 11, 9, 9))
+          .status,
+      DoseStatus.pending,
+    );
+  });
 }

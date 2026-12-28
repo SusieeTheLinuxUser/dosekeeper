@@ -365,6 +365,7 @@ class TodayPageState extends State<TodayPage> {
         final logAnyway = await showDialog<bool>(
           context: context,
           builder: (ctx) => AlertDialog(
+            scrollable: true,
             title: const Text('Safety limit'),
             content: Text('$warning Log anyway?'),
             actions: [
@@ -437,6 +438,8 @@ class TodayPageState extends State<TodayPage> {
       debugPrint('Undoing the as-needed log failed: $e\n$st');
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          persist: false,
+          duration: const Duration(seconds: 6),
           content: const Text("Couldn't undo. Try again."),
           action: SnackBarAction(
             label: 'Retry',

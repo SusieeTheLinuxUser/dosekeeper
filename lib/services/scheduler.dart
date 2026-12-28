@@ -339,11 +339,16 @@ class DoseScheduler {
       return;
     }
 
-    final names = overdue
-        .map((d) => meds[d.medicationId]?.name)
-        .whereType<String>()
-        .toSet()
-        .join(', ');
+    // One line per dose, with its time: two missed doses of the same medicine
+    // used to collapse to one name, and Taken on a single-dose notification
+    // did not say which time it marked. A dose from another day also names
+    // that day: yesterday's 09:00 otherwise looks like today's, and Taken
+    // would mark the older dose while today's stays unanswered.
+    final names = [
+      for (final d in overdue)
+        if (meds[d.medicationId] case final med?)
+          '${_doseLabel(d.scheduledAt, now)} ${med.name}',
+    ].join(', ');
     await AlarmBridge.updateOutstandingNotification(
       title: overdue.length == 1 ? '1 dose missed' : '${overdue.length} doses missed',
       text: names,
@@ -652,7 +657,12 @@ class DoseScheduler {
 
   /// Applies outcomes the native alarm screen (or a missed-notification Taken/Skip
   /// button) recorded while Dart wasn't running.
-  Future<void> applyPendingAlarmActions() async {
+  ///
+  /// [requireAcknowledgement] stays true for sync, restore and History: a failed
+  /// ack must still fail that caller. Back up now passes false: once every answer
+  /// is in the database the file can be written, and a failed ack leaves the
+  /// native record for the next drain.
+  Future<void> applyPendingAlarmActions({bool requireAcknowledgement = true}) async {
     final pending = await AlarmBridge.readPendingActions();
     PlatformException? firstFailure;
     StackTrace? firstStack;
@@ -676,6 +686,10 @@ class DoseScheduler {
       } on PlatformException catch (e, stack) {
         // Android retains the failed answer for retry. Save the others before
         // arming runs, but still warn Today and stop restore before replacement.
+        if (!requireAcknowledgement) {
+          debugPrint('Acknowledging a stored alarm answer failed: $e\n$stack');
+          continue;
+        }
         firstFailure ??= e;
         firstStack ??= stack;
       }
@@ -760,11 +774,23 @@ class DoseScheduler {
   Future<bool> answerPending(int doseId, DoseStatus status) =>
       _db.setDoseStatus(doseId, status, onlyIfPending: true);
 
-  Future<void> markTaken(int doseId) =>
-      _db.setDoseStatus(doseId, DoseStatus.taken);
+  /// History corrections. [observed] is the answer on screen when the user
+  /// chose. The write lands only while that answer is still stored, so a Retry
+  /// cannot overwrite a Taken that arrived meanwhile, and a clock that moved
+  /// backward cannot block a fresh correction.
+  Future<bool> markTaken(int doseId, {DateTime? at, Dose? observed}) =>
+      _db.setDoseStatus(doseId, DoseStatus.taken,
+          at: at,
+          ifStatus: observed?.status,
+          ifActionedAt: observed?.actionedAt,
+          matchObserved: observed != null);
 
-  Future<void> markSkipped(int doseId) =>
-      _db.setDoseStatus(doseId, DoseStatus.skipped);
+  Future<bool> markSkipped(int doseId, {DateTime? at, Dose? observed}) =>
+      _db.setDoseStatus(doseId, DoseStatus.skipped,
+          at: at,
+          ifStatus: observed?.status,
+          ifActionedAt: observed?.actionedAt,
+          matchObserved: observed != null);
 
   /// Turns off the alarm of a dose that was just answered, which no sync does, then tells the
   /// widget. The caller's sync tells it too, but the app can be gone before that ends (swiped
@@ -832,5 +858,22 @@ class DoseScheduler {
       }
     }
     if (failure != null) throw failure;
+  }
+
+  static String _hhmm(DateTime t) =>
+      '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
+
+  /// Always include the day because the notification can stay up past midnight.
+  /// English abbreviations stay fixed so the notification text does not depend
+  /// on the phone's locale.
+  static String _doseLabel(DateTime t, DateTime now) {
+    final time = _hhmm(t);
+    const weekdays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+    const months = [
+      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+    ];
+    final day = '${weekdays[t.weekday - 1]} ${t.day} ${months[t.month - 1]}';
+    return t.year == now.year ? '$day $time' : '$day ${t.year} $time';
   }
 }

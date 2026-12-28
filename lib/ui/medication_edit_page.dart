@@ -159,7 +159,12 @@ class _MedicationEditPageState extends State<MedicationEditPage> {
     // One letter reads ambiguously ("T", "T", "S", "S") to a screen reader; it
     // gets the full names the medication list uses instead.
     const dayNames = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
-    return Scaffold(
+    // Back during a save would pop this route while the write is still running.
+    // The save then either pops the home route (the editor is no longer present)
+    // or finishes after dispose, and the list never refreshes or re-arms.
+    return PopScope(
+      canPop: !_saving,
+      child: Scaffold(
       appBar: AppBar(
         title: Text(widget.existing == null ? 'Add medication' : 'Edit medication'),
         actions: [
@@ -297,6 +302,7 @@ class _MedicationEditPageState extends State<MedicationEditPage> {
           ],
         ),
       )),
+      ),
     );
   }
 }
