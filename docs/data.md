@@ -20,9 +20,12 @@ background sync are two Dart programs that share **one** connection.
   locked until the process ends, and the app shows only its loading circle. That is why creating,
   upgrading, restoring, and reads that must fit together are one batch each, run with `apply()`.
   `commit()` on a batch opens a transaction itself.
-  - All or nothing? Put `BEGIN` and `COMMIT` in the batch, and queue a `ROLLBACK` right behind it,
-    without waiting for the batch first, like `replaceAll`. Creating and upgrading don't need that: each step is saved on its own and can run
-    again, and the version comes last.
+  - For all-or-nothing dose changes, keep `saveDoseChanges` in one SQL statement. A failed batch
+    can leave a transaction open. The other program can save Taken before the queued `ROLLBACK`
+    arrives and undoes it. The two programs have separate queues.
+  - Restore still needs several statements. Keep `BEGIN` and `COMMIT` in the batch and queue
+    `ROLLBACK` immediately, without waiting for the batch first. Creating and upgrading save each
+    step on its own and can run again, with the version last.
   - `database_app_closed_test.dart` closes the app at every call. New work of this kind belongs there.
 - **Every upgrade step must work on a file that already has its change** (`addColumn` checks,
   `IF NOT EXISTS`). An older build that opens the file lowers its version but keeps the columns.
