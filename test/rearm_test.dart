@@ -1733,11 +1733,11 @@ void main() {
     });
   });
 
-  test('a missed dose from yesterday names its date on the notification', () async {
+  test('a missed dose shows its date before and after midnight', () async {
     await addMed(); // 09:00 Test med
     await scheduler.sync(now: DateTime(2026, 11, 8, 12));
-    expect(notification?['text'], '09:00 Test med',
-        reason: 'same-day missed doses keep the clock time only');
+    expect(notification?['text'], 'Sun 8 Nov 09:00 Test med',
+        reason: 'the original notification can still be visible tomorrow');
 
     // Nov 9 10:00: yesterday is missed, today's 09:00 is still inside the 2 h.
     await scheduler.sync(now: DateTime(2026, 11, 9, 10));
