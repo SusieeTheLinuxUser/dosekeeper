@@ -76,7 +76,9 @@ One bad row must not stop the list, the sync or the backup. But it must not vani
   and `confirmBackupFolder` makes it `tree_uri`. Any other way out drops it. Automatic backups
   only use `tree_uri`. Before this, closing the dialog could let the next automatic backup write
   into a folder with older backups.
-- A folder that already has backups offers to restore first.
+- A folder that already has backups offers to restore first. A missing listing, a provider
+  error or a list that is still loading stops the pick. Treating it as empty could overwrite
+  today's file before the user gets that choice.
 
 ### The file
 

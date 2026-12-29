@@ -161,11 +161,20 @@ object BackupStore {
             DocumentsContract.getTreeDocumentId(tree),
         )
         val out = mutableListOf<Pair<String, String>>()
-        context.contentResolver.query(
+        // An empty list lets the picker start writing without asking about a restore.
+        // A provider can return no cursor or only part of the folder while loading.
+        val cursor = context.contentResolver.query(
             childrenUri,
             arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME),
             null, null, null,
-        )?.use { c ->
+        ) ?: throw IOException("Couldn't read the backup folder. Try again.")
+        cursor.use { c ->
+            if (c.extras.getBoolean(DocumentsContract.EXTRA_LOADING)) {
+                throw IOException("The backup folder is still loading. Try again shortly.")
+            }
+            if (c.extras.getString(DocumentsContract.EXTRA_ERROR) != null) {
+                throw IOException("Couldn't read the backup folder. Try again.")
+            }
             while (c.moveToNext()) {
                 val id = c.getString(0)
                 val name = c.getString(1)

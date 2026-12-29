@@ -59,6 +59,13 @@ class BackupListingTest {
         assertThrows(IOException::class.java) { BackupStore.list(context, pending = true) }
     }
 
+    @Test fun aProviderErrorCannotHideTodaysBackup() {
+        storage.listing = MatrixCursor(columns).apply {
+            extras = Bundle().apply { putString(DocumentsContract.EXTRA_ERROR, "Offline") }
+        }
+        assertThrows(IOException::class.java) { BackupStore.list(context, pending = true) }
+    }
+
     @Test fun aCompleteReplyCanBeEmptyOrContainBackups() {
         storage.listing = MatrixCursor(columns)
         assertEquals(emptyList<String>(), BackupStore.list(context, pending = true))
