@@ -637,6 +637,9 @@ class DoseScheduler {
       final cancelledAt = cancelledSlots[dose.id];
       if (cancelledAt != null && cancelledAt != dose.scheduledAt) _ringAgain.add(dose.id!);
       final retry = retries.contains(dose.id);
+      // Another Undo can put an already queued dose back in memory. Keep just
+      // the disk copy so a background retry clears it for both schedulers.
+      if (retry) _ringAgain.remove(dose.id);
       final ringAgain = retry || _ringAgain.contains(dose.id);
       if (dose.scheduledAt.isBefore(now) && dose.firedAt != null && !ringAgain) continue;
       // One channel-level failure must not abort the loop: every later dose would
