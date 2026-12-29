@@ -48,8 +48,14 @@ that are listed.
     and must not be armed again.
   - The answers are read once more after the cancels, and `deleteDoseIfPending` deletes only
     what is still pending. An answer given in that moment survives.
-  - Read the pending rows once (`pendingDoseRowsBetween`) and use that one result. With two
-    reads, a restore in between gets its new alarms cancelled.
+  - Read upcoming pending rows once (`pendingDoseRowsBetween`), then overdue rows, then medicines.
+    A restore between reads can leave old doses to cancel, but never new doses compared with
+    old medicines. That would cancel the new alarms too.
+  - A move keeps the dose id. Check the original time before cancelling and in the delete itself.
+    If a time was edited away while this sync ran, save a retry before cancelling. A second
+    sync can move the same dose during cancellation, and Android may close the first sync
+    right there. The retry follows the id if it moved and is ignored if it was deleted or
+    answered. If saving the retry fails, keep the old alarm and show the warning.
   - Answered doses, and doses already missed, are never deleted. They are history. The one exception:
     unanswered doses that came due during the current pause (see [screens.md](screens.md)).
 - **After arming, sync looks once more** and cancels the alarm of a dose that was answered,
@@ -101,8 +107,13 @@ that are listed.
     Taken. Cleanup leaves its alarms alone because the one set at restart can be its only ring.
   - `scheduleDose` answers "armed" without arming when the dose has a fired record that isn't
     stored yet and its time (`ringStart`) has passed, or a dose ringing during a sync would ring twice.
-- **`ringAgain`** is the way past that guard. It is for a dose that must ring again: after Undo,
-  "Not taken yet" or a resume. The id stays in `_ringAgain` until an arm worked.
+- **`ringAgain`** is the way past that guard. A dose may need to ring again after Undo,
+  "Not taken yet", a resume or a move during cancellation. If Android refuses, transfer its id
+  from `_ringAgain` to `alarm_retries` in SQLite so the next background run can try again.
+  Only retry pending doses still on the schedule and within the arming window. Clear the retry
+  after a successful arm. If saving fails, keep the in-memory retry and report the failure.
+  Android checks for a live snooze before replacing an alarm. Another sync may have already
+  retried the dose and the user may have snoozed it since the first sync read the queue.
   Don't solve this by storing the ring times before arming: that drops the guard for a dose that
   rings during that very sync. A restore doesn't use it: `_ringAgain` is lost if the app closes, so
   its late doses come back as "has not rung yet" (see [data.md](data.md)).
@@ -212,6 +223,7 @@ it for the dose:
   zone its time is long over. Tried on Android 9, 12 and 16: with both cancelled this dose stayed silent, 5 of 5.
   With only the second one cancelled it rang, 5 of 5. A dose that rang keeps both, for its snooze. The sync can
   hear of that ring too late, so the native side checks it again (`cancelSecondAlarm` in `AlarmChannel`).
+  It also checks for a snooze because another sync may already have saved and cleared the ring event.
 - **A dose that rings on the backup notification** (`notifyInstead`) rings in the service from the second alarm on.
   Then it comes off the notification (`refreshRinging`). Without that step, two sounds played at once on Android 13.
 - **Not at the same moment.** If the app is still too slow, both are gone.

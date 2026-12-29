@@ -220,7 +220,7 @@ object AlarmScheduler {
         return true
     }
 
-    /** The end of a dose's snooze, also while it rings after it; 0 without one. Only for showing it. */
+    /** The end of a dose's snooze, also while it rings after it. Zero without one. */
     internal fun snoozedUntil(context: Context, doseId: Long): Long =
         registry(context).getString(doseId.toString(), null)
             ?.let { JSONObject(it).optLong("snoozedUntil", 0L) }

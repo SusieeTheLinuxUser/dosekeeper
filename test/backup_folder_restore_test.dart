@@ -12,6 +12,8 @@ import 'package:dosekeeper/services/backup_service.dart';
 import 'package:dosekeeper/services/scheduler.dart';
 import 'package:dosekeeper/ui/backup_page.dart';
 
+import 'full_database.dart';
+
 /// Restoring from a folder that was just picked makes it the backup folder. What happens when
 /// Android closes the app in between is in restore_app_closed_test.dart; this is the page.
 ///
@@ -95,15 +97,21 @@ void main() {
     bool idle() => tester
         .widget<ButtonStyleButton>(find.ancestor(of: pick, matching: find.byType(FilledButton)))
         .enabled;
-    Future<void> restoreFrom(String folder) async {
+    Future<void> restoreFrom(String folder, {bool full = false}) async {
       nextPick = folder;
       await tester.tap(pick);
       await pumpUntil(() => shows('This folder has backups'));
       await tester.tap(find.widgetWithText(FilledButton, 'Restore'));
       await pumpUntil(() => shows('Replace everything') && !shows('This folder has backups'));
       await tester.tap(find.widgetWithText(FilledButton, 'Restore'));
-      await pumpUntil(() => shows('Alarms re-armed'));
       await pumpUntil(idle);
+      if (full) {
+        expect(shows('Storage is full'), isTrue);
+        expect(shows('Free up space'), isTrue);
+        expect(shows('Alarms re-armed'), isFalse);
+      } else {
+        await pumpUntil(() => shows('Alarms re-armed'));
+      }
     }
 
     List<String> medicinesIn(String folder) => [
@@ -120,6 +128,20 @@ void main() {
     await pumpUntil(idle);
     expect(medicinesIn('A'), ['Phone']);
 
+    ScaffoldMessenger.of(tester.element(pick)).clearSnackBars();
+    await tester.pumpAndSettle();
+    final freeSpace = await tester.runAsync(() async {
+      final db = DoseDatabase.instance;
+      await db.ensureDose((await db.medications()).single.id!, DateTime(2026, 12, 19, 9));
+      return fillDatabase(await db.database);
+    });
+    await restoreFrom('B', full: true);
+    expect((active, picked), ('A', null));
+    expect(medicinesIn('B'), ['From B']);
+    expect(medicinesIn('A'), ['Phone']);
+    await tester.runAsync(freeSpace!);
+    ScaffoldMessenger.of(tester.element(pick)).clearSnackBars();
+    await tester.pumpAndSettle();
     await restoreFrom('B');
     expect(active, 'B');
     expect(medicinesIn('B'), ['From B', 'From B'], reason: 'the first backup goes there at once');

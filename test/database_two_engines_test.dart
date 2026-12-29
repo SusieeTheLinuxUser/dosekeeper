@@ -16,7 +16,10 @@ void main() {
         const MethodChannel('com.tekartik.sqflite'), (call) async {
       final arguments = call.arguments;
       calls.add(arguments is Map && arguments['sql'] == 'ROLLBACK' ? 'ROLLBACK' : call.method);
-      if (call.method == 'batch' && '$arguments'.contains('BEGIN')) {
+      if (call.method == 'batch' && '$arguments'.contains('INSERT INTO temp.restore_request')) {
+        final operations = (arguments as Map)['operations'] as List;
+        expect(operations.map((op) => op['sql'].toString().trimLeft()),
+            isNot(contains(startsWith('BEGIN'))));
         // While the restore runs, the app itself has something to save. Then the restore fails.
         // Only the app's own calls are ordered here: the two programs don't share a lock.
         await Future<void>.delayed(Duration.zero);
@@ -55,7 +58,8 @@ void main() {
     calls.clear();
     await expectLater(DoseDatabase.instance.replaceAll([], [], []), throwsA(anything));
     await save;
-    expect(calls, ['query', 'batch', 'ROLLBACK', 'batch'],
-        reason: 'what is saved before the ROLLBACK would be undone with the restore');
+    expect(save, isNotNull);
+    expect(calls, ['batch', 'batch', 'batch'],
+        reason: 'restore, concurrent save and temporary cleanup need no separate rollback');
   });
 }

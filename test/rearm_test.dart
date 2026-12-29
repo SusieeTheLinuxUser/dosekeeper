@@ -877,6 +877,67 @@ void main() {
     expect(armed[id], ms(now.add(const Duration(seconds: 10))));
   });
 
+  for (final attempts in [1, 2]) {
+    test('a background sync rings only once after $attempts refused Undo attempts', () async {
+      final at = DateTime(2026, 11, 9, 9);
+      final id = (await db.ensureDose(await addMed(), at))!;
+      await db.setDoseFiredAt(id, at);
+      refuseSchedule = true;
+      for (var minute = 1; minute <= attempts; minute++) {
+        await scheduler.markSkipped(id);
+        expect(await scheduler.undoMark(id, DoseStatus.skipped), isTrue);
+        await scheduler.sync(now: at.add(Duration(minutes: minute)));
+        expect(armed[id], isNull);
+      }
+      refuseSchedule = false;
+
+      final retry = at.add(const Duration(minutes: 4));
+      await DoseScheduler().sync(now: retry);
+      expect(armed[id], ms(retry.add(const Duration(seconds: 10))));
+      expect((await db.dose(id))?.firedAt, at);
+      armed.remove(id); // Android delivered the retry
+      await scheduler.sync(now: retry.add(const Duration(minutes: 1)));
+      expect(armed[id], isNull, reason: 'the original scheduler must not re-ring it too');
+    });
+  }
+
+  test('a dose answered after a refused re-ring stays silent on retry', () async {
+    final at = DateTime(2026, 11, 9, 9);
+    final id = (await db.ensureDose(await addMed(), at))!;
+    await db.setDoseFiredAt(id, at);
+    await scheduler.markSkipped(id);
+    await scheduler.undoMark(id, DoseStatus.skipped);
+    failSchedule = true;
+    await scheduler.sync(now: at.add(const Duration(minutes: 3)));
+    failSchedule = false;
+    expect(await db.alarmRetries(), contains(id));
+    await scheduler.markTaken(id);
+    await DoseScheduler().sync(now: at.add(const Duration(minutes: 4)));
+    expect(armed[id], isNull);
+    expect((await db.dose(id))?.status, DoseStatus.taken);
+  });
+
+  test('if saving a refused re-ring fails, Today can still retry it', () async {
+    final at = DateTime(2026, 11, 9, 9);
+    final id = (await db.ensureDose(await addMed(), at))!;
+    await db.setDoseFiredAt(id, at);
+    await scheduler.markSkipped(id);
+    await scheduler.undoMark(id, DoseStatus.skipped);
+    final conn = await db.database;
+    await conn.execute('CREATE TABLE IF NOT EXISTS alarm_retries (id INTEGER PRIMARY KEY)');
+    await conn.execute('CREATE TRIGGER no_retry BEFORE INSERT ON alarm_retries '
+        "BEGIN SELECT RAISE(ABORT, 'disk full'); END");
+    addTearDown(() => conn.execute('DROP TRIGGER no_retry'));
+    refuseSchedule = true;
+    await expectLater(scheduler.sync(now: at.add(const Duration(minutes: 3))),
+        throwsA(isA<DatabaseException>()));
+    expect(scheduleCalls, greaterThan(1), reason: 'still try the other alarms');
+    refuseSchedule = false;
+    final retry = at.add(const Duration(minutes: 4));
+    await scheduler.sync(now: retry);
+    expect(armed[id], ms(retry.add(const Duration(seconds: 10))));
+  });
+
   test('an undone dose rings again even if its first ring could not be stored', () async {
     // So Android still holds the record of that ring.
     final id = (await db.ensureDose(await addMed(), DateTime(2026, 11, 9, 9, 0)))!;
