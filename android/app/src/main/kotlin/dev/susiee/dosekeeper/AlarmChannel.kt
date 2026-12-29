@@ -57,7 +57,13 @@ object AlarmChannel {
              */
             "cancelSecondAlarm" -> {
                 val doseId = call.argument<Number>("doseId")!!.toLong()
-                if (!FiredAlarmEvents.hasFired(context, doseId)) AlarmScheduler.cancelSecond(context, doseId)
+                // Another sync can already have saved and cleared the fired event.
+                // Keep the spare if the alarm is snoozed or its record is unreadable.
+                if (!FiredAlarmEvents.hasFired(context, doseId) &&
+                    runCatching { AlarmScheduler.snoozedUntil(context, doseId) }.getOrNull() == 0L
+                ) {
+                    AlarmScheduler.cancelSecond(context, doseId)
+                }
                 result.success(true)
             }
 

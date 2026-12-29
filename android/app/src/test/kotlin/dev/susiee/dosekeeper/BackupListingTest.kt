@@ -36,16 +36,30 @@ class BackupListingTest {
         override fun query(u: Uri, p: Array<String>?, s: String?, a: Array<String>?, o: String?) =
             if (u.lastPathSegment == "children") refreshing?.invoke() ?: listing else null
 
-        override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor =
-            if (mode == "r") ParcelFileDescriptor.open(today, ParcelFileDescriptor.MODE_READ_ONLY)
+        private fun expectDocument(uri: Uri, id: String) {
+            assertEquals("storage", uri.authority)
+            assertEquals(id, DocumentsContract.getDocumentId(uri))
+        }
+
+        override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
+            expectDocument(uri, if (mode == "r") "1" else "tmp")
+            return if (mode == "r") ParcelFileDescriptor.open(today, ParcelFileDescriptor.MODE_READ_ONLY)
             else ParcelFileDescriptor.open(temp, ParcelFileDescriptor.MODE_WRITE_ONLY)
+        }
 
         override fun call(method: String, arg: String?, extras: Bundle?): Bundle? {
             val reply = Bundle()
             when (method) {
-                "android:createDocument" -> reply.putParcelable("uri", Uri.parse("content://storage/document/tmp"))
-                "android:deleteDocument" -> deleted = today.delete()
+                "android:createDocument" -> {
+                    expectDocument(extras?.getParcelable("uri", Uri::class.java)!!, "Backups")
+                    reply.putParcelable("uri", Uri.parse("content://storage/document/tmp"))
+                }
+                "android:deleteDocument" -> {
+                    expectDocument(extras?.getParcelable("uri", Uri::class.java)!!, "1")
+                    deleted = today.delete()
+                }
                 "android:renameDocument" -> {
+                    expectDocument(extras?.getParcelable("uri", Uri::class.java)!!, "tmp")
                     check(temp.renameTo(today))
                     reply.putParcelable("uri", Uri.parse("content://storage/document/1"))
                 }
@@ -112,14 +126,22 @@ class BackupListingTest {
         assertEquals("old", BackupStore.read(context, name, pending = true))
     }
 
+    @Test fun aRefreshThatOmitsTodaysFileCannotReplaceIt() {
+        BackupStore.confirmPendingFolder(context)
+        refreshingFolder(includeToday = false)
+        assertThrows(IOException::class.java) { BackupStore.write(context, name, "new") }
+        assertEquals("old", storage.today.readText())
+        assertEquals(0L, storage.temp.length())
+    }
+
     private val name = "dosekeeper-backup-2026-12-19.json"
 
-    private fun refreshingFolder() {
+    private fun refreshingFolder(includeToday: Boolean = true) {
         storage.today = File.createTempFile("today", ".json", context.cacheDir).apply { writeText("old") }
         storage.temp = File.createTempFile("staged", ".json", context.cacheDir)
         storage.refreshing = {
             MatrixCursor(columns).apply {
-                addRow(arrayOf("1", name))
+                if (includeToday) addRow(arrayOf("1", name))
                 extras = Bundle().apply { putBoolean(DocumentsContract.EXTRA_LOADING, true) }
             }
         }

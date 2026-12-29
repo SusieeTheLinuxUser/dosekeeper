@@ -216,6 +216,7 @@ it for the dose:
   zone its time is long over. Tried on Android 9, 12 and 16: with both cancelled this dose stayed silent, 5 of 5.
   With only the second one cancelled it rang, 5 of 5. A dose that rang keeps both, for its snooze. The sync can
   hear of that ring too late, so the native side checks it again (`cancelSecondAlarm` in `AlarmChannel`).
+  It also checks for a snooze because another sync may already have saved and cleared the ring event.
 - **A dose that rings on the backup notification** (`notifyInstead`) rings in the service from the second alarm on.
   Then it comes off the notification (`refreshRinging`). Without that step, two sounds played at once on Android 13.
 - **Not at the same moment.** If the app is still too slow, both are gone.

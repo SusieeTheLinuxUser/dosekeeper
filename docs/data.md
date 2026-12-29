@@ -78,7 +78,10 @@ One bad row must not stop the list, the sync or the backup. But it must not vani
   into a folder with older backups.
 - A folder that already has backups offers to restore first. A missing listing, a provider
   error or a list that is still loading stops the pick. Treating it as empty could overwrite
-  today's file before the user gets that choice.
+  today's file before the user gets that choice. During a refresh, files the provider already
+  lists can still be read or replaced in an approved folder, and the picker can still read
+  a backup it already offered. If a partial list omits today's file, writing waits for a retry.
+  A missing listing or provider error stops all these operations.
 
 ### The file
 

@@ -154,8 +154,12 @@ object BackupStore {
             if (pending) "No picked folder waiting to be confirmed" else "No backup folder chosen",
         )
 
-    /** (documentId, displayName) of every file directly inside the folder. */
-    private fun children(context: Context, tree: Uri): List<Pair<String, String>> {
+    /** A refresh can confirm a known file, but cannot tell us a file is absent. */
+    private fun children(
+        context: Context,
+        tree: Uri,
+        knownFile: String? = null,
+    ): List<Pair<String, String>> {
         val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(
             tree,
             DocumentsContract.getTreeDocumentId(tree),
@@ -169,9 +173,6 @@ object BackupStore {
             null, null, null,
         ) ?: throw IOException("Couldn't read the backup folder. Try again.")
         cursor.use { c ->
-            if (c.extras.getBoolean(DocumentsContract.EXTRA_LOADING)) {
-                throw IOException("The backup folder is still loading. Try again shortly.")
-            }
             if (c.extras.getString(DocumentsContract.EXTRA_ERROR) != null) {
                 throw IOException("Couldn't read the backup folder. Try again.")
             }
@@ -180,12 +181,17 @@ object BackupStore {
                 val name = c.getString(1)
                 if (id != null && name != null) out.add(id to name)
             }
+            if (c.extras.getBoolean(DocumentsContract.EXTRA_LOADING) &&
+                (knownFile == null || out.none { it.second == knownFile })
+            ) {
+                throw IOException("The backup folder is still loading. Try again shortly.")
+            }
         }
         return out
     }
 
     private fun find(context: Context, tree: Uri, name: String): Uri? =
-        children(context, tree).firstOrNull { it.second == name }
+        children(context, tree, knownFile = name).firstOrNull { it.second == name }
             ?.let { DocumentsContract.buildDocumentUriUsingTree(tree, it.first) }
 
     fun list(context: Context, pending: Boolean = false): List<String> =
@@ -248,7 +254,10 @@ object BackupStore {
         // A leftover temp means a previous write died. It replaces today's file only
         // when it is complete (parses) and today's file is missing or partial (a
         // death mid-copy in install); otherwise it is junk.
-        find(context, tree, tmpName)?.let { leftover ->
+        // A refresh may omit the temp. Only proceed then if today's destination
+        // is visible. The new temp still gets its own URI from createDocument.
+        children(context, tree, knownFile = name).firstOrNull { it.second == tmpName }?.let {
+            val leftover = DocumentsContract.buildDocumentUriUsingTree(tree, it.first)
             val dest = find(context, tree, name)
             if (!parses(context, leftover) || (dest != null && parses(context, dest))) {
                 deleteOrThrow(context, leftover, tmpName)
