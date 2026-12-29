@@ -338,6 +338,17 @@ class LateAlarmTest {
         assertEquals(listOf(7L), secondAlarms(context).map { it.doseId })
     }
 
+    @Test fun aSnoozeKeepsItsSecondAlarmAfterAnotherSyncHasStoredTheRing() {
+        deliver(goesOff(7, 5_000))
+        tap(7, R.id.alarm_snooze)
+        val fired = FiredAlarmEvents.read(context).single().getValue("firedAt") as Long
+        assertTrue(FiredAlarmEvents.ack(context, 7L, fired))
+        assertFalse(FiredAlarmEvents.hasFired(context, 7L))
+
+        channel("cancelSecondAlarm", "doseId" to 7L) // the older sync saw no fired time
+        assertEquals(listOf(7L), secondAlarms(context).map { it.doseId })
+    }
+
     @Test fun onlyTheNextTwoDaysHaveSecondAlarms() {
         // Android allows 500 alarms per app: with one for each dose of the 8 days, 32 doses a day would be too many.
         val day = 24 * 60 * 60_000L

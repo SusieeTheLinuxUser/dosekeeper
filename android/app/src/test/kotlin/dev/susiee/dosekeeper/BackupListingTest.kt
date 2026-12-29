@@ -6,10 +6,13 @@ import android.database.Cursor
 import android.database.MatrixCursor
 import android.net.Uri
 import android.os.Bundle
+import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
+import java.io.File
 import java.io.IOException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -24,10 +27,32 @@ import org.robolectric.annotation.Config
 class BackupListingTest {
     class Storage : ContentProvider() {
         var listing: Cursor? = null
+        var refreshing: (() -> Cursor)? = null
+        lateinit var today: File
+        lateinit var temp: File
+        var deleted = false
 
         override fun onCreate() = true
         override fun query(u: Uri, p: Array<String>?, s: String?, a: Array<String>?, o: String?) =
-            if (u.lastPathSegment == "children") listing else null
+            if (u.lastPathSegment == "children") refreshing?.invoke() ?: listing else null
+
+        override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor =
+            if (mode == "r") ParcelFileDescriptor.open(today, ParcelFileDescriptor.MODE_READ_ONLY)
+            else ParcelFileDescriptor.open(temp, ParcelFileDescriptor.MODE_WRITE_ONLY)
+
+        override fun call(method: String, arg: String?, extras: Bundle?): Bundle? {
+            val reply = Bundle()
+            when (method) {
+                "android:createDocument" -> reply.putParcelable("uri", Uri.parse("content://storage/document/tmp"))
+                "android:deleteDocument" -> deleted = today.delete()
+                "android:renameDocument" -> {
+                    check(temp.renameTo(today))
+                    reply.putParcelable("uri", Uri.parse("content://storage/document/1"))
+                }
+                else -> return null
+            }
+            return reply
+        }
         override fun getType(uri: Uri): String? = null
         override fun insert(uri: Uri, values: ContentValues?): Uri? = null
         override fun delete(uri: Uri, s: String?, a: Array<String>?) = 0
@@ -72,5 +97,31 @@ class BackupListingTest {
         val name = "dosekeeper-backup-2026-12-19.json"
         storage.listing = MatrixCursor(columns).apply { addRow(arrayOf("1", name)) }
         assertEquals(listOf(name), BackupStore.list(context, pending = true))
+    }
+
+    @Test fun anApprovedFolderCanReplaceTodaysFileWhileRefreshing() {
+        BackupStore.confirmPendingFolder(context)
+        refreshingFolder()
+        BackupStore.write(context, name, "new")
+        assertTrue(storage.deleted)
+        assertEquals("new", storage.today.readText())
+    }
+
+    @Test fun aBackupOfferedByThePickerIsStillReadableDuringARefresh() {
+        refreshingFolder()
+        assertEquals("old", BackupStore.read(context, name, pending = true))
+    }
+
+    private val name = "dosekeeper-backup-2026-12-19.json"
+
+    private fun refreshingFolder() {
+        storage.today = File.createTempFile("today", ".json", context.cacheDir).apply { writeText("old") }
+        storage.temp = File.createTempFile("staged", ".json", context.cacheDir)
+        storage.refreshing = {
+            MatrixCursor(columns).apply {
+                addRow(arrayOf("1", name))
+                extras = Bundle().apply { putBoolean(DocumentsContract.EXTRA_LOADING, true) }
+            }
+        }
     }
 }

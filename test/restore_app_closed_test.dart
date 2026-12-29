@@ -28,6 +28,8 @@ bool _closeOnDoseInsert = false;
 int? _takeOnFailure;
 int? _updatedOnFailure;
 Future<void> Function()? _afterMedicineRead;
+Future<void> Function()? _beforeMedicineRead;
+Future<void> Function(int id)? _beforeCancel;
 
 Future<Object?> _android(Future<Object?> Function() carryOut, {bool database = false}) async {
   void checkOpen() {
@@ -63,6 +65,7 @@ Future<Object?> _channel(MethodCall call) => _android(() async {
           }
           return true;
         case 'cancelDose':
+          await _beforeCancel?.call(id!);
           _alarms.remove(id);
           return true;
         case 'readPendingActions':
@@ -240,6 +243,11 @@ void main() {
                 _closeAt = _calls;
               }
               try {
+                if (method == 'query' && '$arguments'.contains('FROM medications WHERE deleted = 0')) {
+                  final edit = _beforeMedicineRead;
+                  _beforeMedicineRead = null;
+                  await edit?.call();
+                }
                 final result = await _sqlite.invokeMethod<Object?>(method, arguments);
                 if (method == 'query' && '$arguments'.contains('FROM medications WHERE deleted = 0')) {
                   final replace = _afterMedicineRead;
@@ -335,6 +343,46 @@ void main() {
     expect(_alarms[restored]?.at, _at(9));
     expect((await _db.dose(restored))?.status, DoseStatus.pending);
   });
+
+  for (final duringCancel in [false, true]) {
+    test('an older refresh keeps a dose moved ${duringCancel ? "during" : "before"} cancellation',
+        () async {
+      // The refresh starts just before 09:00. An edit changes 09:00 to 08:00,
+      // then a second refresh sees the now overdue dose and moves it in place.
+      final med = (await _db.medications()).single.copyWith(timesOfDay: [540]);
+      await _db.upsertMedication(med);
+      await (await _db.database).delete('doses');
+      final id = (await _db.ensureDose(med.id!, _at(9)))!;
+      _alarms = {id: (dose: 'Old 9:0', at: _at(9))};
+      final other = await databaseFactoryFfiNoIsolate.openDatabase((await _db.database).path,
+          options: OpenDatabaseOptions(singleInstance: false));
+      var moved = false;
+      Future<void> move() async {
+        expect(await other.update('doses', {'scheduled_at': _at(8).millisecondsSinceEpoch},
+            where: 'id = ?', whereArgs: [id]), 1);
+        _alarms[id] = (dose: 'Old 8:0', at: _at(9, 0, 11));
+        moved = true;
+      }
+
+      _beforeMedicineRead = () async {
+        await other.update('medications', {'times_of_day': '480'});
+        if (!duringCancel) await move();
+      };
+      _beforeCancel = (cancelled) async {
+        if (duringCancel && cancelled == id && !moved) await move();
+      };
+      try {
+        await DoseScheduler().sync(now: _at(8, 59, 59));
+      } finally {
+        _beforeMedicineRead = null;
+        _beforeCancel = null;
+        await other.close();
+      }
+      expect(moved, isTrue);
+      expect((await _db.dose(id))?.scheduledAt, _at(8));
+      expect(_alarms[id]?.dose, 'Old 8:0');
+    });
+  }
 
   test('a failed save on a full disk cannot undo the other engine’s Taken', () async {
     final conn = await _db.database;
