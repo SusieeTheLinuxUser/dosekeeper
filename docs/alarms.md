@@ -112,6 +112,8 @@ that are listed.
   from `_ringAgain` to `alarm_retries` in SQLite so the next background run can try again.
   Only retry pending doses still on the schedule and within the arming window. Clear the retry
   after a successful arm. If saving fails, keep the in-memory retry and report the failure.
+  Android checks for a live snooze before replacing an alarm. Another sync may have already
+  retried the dose and the user may have snoozed it since the first sync read the queue.
   Don't solve this by storing the ring times before arming: that drops the guard for a dose that
   rings during that very sync. A restore doesn't use it: `_ringAgain` is lost if the app closes, so
   its late doses come back as "has not rung yet" (see [data.md](data.md)).

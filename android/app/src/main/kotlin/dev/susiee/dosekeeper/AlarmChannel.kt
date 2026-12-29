@@ -28,10 +28,16 @@ object AlarmChannel {
                 // retained credential copy must still stop the re-arm. Unless the dose must ring
                 // again (its answer was taken back): that record is then of its earlier ring,
                 // and "done" would leave it silent while the app says its alarm is on.
-                val fired = call.argument<Boolean>("ringAgain") != true &&
-                    FiredAlarmEvents.hasFired(context, doseId)
+                val keepAlarm = if (call.argument<Boolean>("ringAgain") == true) {
+                    // Another sync may have armed this retry and the user snoozed
+                    // it since then. Check here, just before replacing the alarm.
+                    runCatching { AlarmScheduler.snoozedUntil(context, doseId) }
+                        .getOrDefault(0L) > System.currentTimeMillis()
+                } else {
+                    FiredAlarmEvents.hasFired(context, doseId) && ringStart <= System.currentTimeMillis()
+                }
                 result.success(
-                    fired && ringStart <= System.currentTimeMillis() ||
+                    keepAlarm ||
                         AlarmScheduler.schedule(
                             context = context,
                             doseId = doseId,
