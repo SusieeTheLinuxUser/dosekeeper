@@ -52,8 +52,10 @@ that are listed.
     A restore between reads can leave old doses to cancel, but never new doses compared with
     old medicines. That would cancel the new alarms too.
   - A move keeps the dose id. Check the original time before cancelling and in the delete itself.
-    If the dose moved during cancellation, arm its new time from the updated schedule, even if
-    the cancellation stopped a ring.
+    If a time was edited away while this sync ran, save a retry before cancelling. A second
+    sync can move the same dose during cancellation, and Android may close the first sync
+    right there. The retry follows the id if it moved and is ignored if it was deleted or
+    answered. If saving the retry fails, keep the old alarm and show the warning.
   - Answered doses, and doses already missed, are never deleted. They are history. The one exception:
     unanswered doses that came due during the current pause (see [screens.md](screens.md)).
 - **After arming, sync looks once more** and cancels the alarm of a dose that was answered,

@@ -7,7 +7,8 @@ history.
 ## Database
 
 SQLite, `dosekeeper.db`, version 5. The main tables are `medications`, `doses` and `prn_logs`.
-The first restore adds `restore_cancellations`. The first refused re-ring adds `alarm_retries`.
+The first restore adds `restore_cancellations`. A refused re-ring or a schedule edited during
+cleanup can create `alarm_retries`.
 Both queues use local dose ids and stay out of backups. The app and the background sync are
 two Dart programs that share **one** connection.
 

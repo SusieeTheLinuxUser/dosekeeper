@@ -409,6 +409,34 @@ void main() {
     });
   }
 
+  test('a failed retry save leaves the alarm alone during a concurrent edit', () async {
+    final conn = await _db.database;
+    final med = (await _db.medications()).single;
+    final id = (await _db.dosesBetween(_at(9), _at(10))).single.id!;
+    final alarm = _alarms[id];
+    expect(alarm, isNotNull);
+    await conn.execute('CREATE TABLE IF NOT EXISTS alarm_retries (id INTEGER PRIMARY KEY)');
+    await conn.execute('CREATE TRIGGER no_retry BEFORE INSERT ON alarm_retries '
+        "BEGIN SELECT RAISE(ABORT, 'disk full'); END");
+    final other = await databaseFactoryFfiNoIsolate.openDatabase(conn.path,
+        options: OpenDatabaseOptions(singleInstance: false));
+    _beforeMedicineRead = () async {
+      await other.update('medications', {'times_of_day': '480,510'},
+          where: 'id = ?', whereArgs: [med.id]);
+    };
+    final scheduler = DoseScheduler();
+    try {
+      await scheduler.sync(now: _clock);
+      expect(scheduler.uncancelledOrphans, greaterThan(0));
+      expect(_alarms[id], alarm);
+      expect((await _db.dose(id))?.status, DoseStatus.pending);
+    } finally {
+      _beforeMedicineRead = null;
+      await other.close();
+      await conn.execute('DROP TRIGGER no_retry');
+    }
+  });
+
   test('a failed save on a full disk cannot undo the other engine’s Taken', () async {
     final conn = await _db.database;
     final doses = await _db.dosesBetween(_at(8), _at(10));

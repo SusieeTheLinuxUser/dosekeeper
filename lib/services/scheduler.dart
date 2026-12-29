@@ -92,6 +92,7 @@ class DoseScheduler {
     final cancelledSlots = <int, DateTime>{};
     await step('reconciling orphans',
         () => _reconcileOrphanedDoses(start, recordFailure,
+            initialMeds: {for (final med in meds) med.id: med},
             cancelledSlots: cancelledSlots,
             unsaved: unsaved,
             injectedNow: now,
@@ -99,7 +100,7 @@ class DoseScheduler {
     uncancelledOrphans = failedCancellations;
     // A concurrent edit may have moved a dose while its old alarm was being
     // cancelled. Its new time belongs to the edited schedule.
-    if (cancelledSlots.isNotEmpty) {
+    if (cancelledSlots.isNotEmpty || failedCancellations > 0) {
       await step('refreshing edited schedules', () async {
         meds = await _db.medications(activeOnly: true);
       });
@@ -149,7 +150,8 @@ class DoseScheduler {
   /// past ones only go when they came due during the pause (its first sync failed, say):
   /// one that was due before stays, as history, and just loses its alarm.
   Future<void> _reconcileOrphanedDoses(DateTime now, void Function() recordFailure,
-      {required Map<int, DateTime> cancelledSlots,
+      {required Map<int?, Medication> initialMeds,
+      required Map<int, DateTime> cancelledSlots,
       required Set<int> unsaved,
       DateTime? injectedNow,
       DateTime? classifyAt}) async {
@@ -270,6 +272,21 @@ class DoseScheduler {
       final med = allMeds[dose.medicationId];
       if (dose.id == null || unsaved.contains(dose.medicationId)) continue;
       if (med == null || !med.coversSlot(dose.scheduledAt)) {
+        // A schedule edited since materialisation can still move this very id
+        // while Android cancels it. If the app dies there, the next sync needs
+        // to arm the moved dose even if its old alarm had already fired.
+        if (med != null &&
+            med.active &&
+            !med.asNeeded &&
+            (initialMeds[dose.medicationId]?.coversSlot(dose.scheduledAt) ?? false)) {
+          try {
+            await _db.rememberAlarmRetry(dose.id!, beforeCancelling: dose.scheduledAt);
+          } catch (e) {
+            debugPrint('Keeping alarm ${dose.id} because its retry could not be saved: $e');
+            recordFailure();
+            continue;
+          }
+        }
         // A move keeps the id and any snooze. Leave its alarm alone.
         final current = await _db.dose(dose.id!);
         if (current == null ||
@@ -614,7 +631,7 @@ class DoseScheduler {
     // Each background run starts with a new scheduler. Only retry ids that
     // still appear in the pending, scheduled doses below.
     final retries = <int>{};
-    await step('reading refused alarms', () async {
+    await step('reading alarm retries', () async {
       retries.addAll(await _db.alarmRetries());
     });
     // Late too: pending doses that came due within the missed grace and never rang

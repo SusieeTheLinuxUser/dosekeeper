@@ -117,7 +117,8 @@ Break one of these and a dose can stay silent, or ring after it was taken.
 - Deleting a medicine: write the delete first, then cancel its alarms. The other way round, a failed
   write silences a medicine that is still there.
 - A dose that must ring again (Undo, resume) needs `ringAgain`, or Android says "armed" and stays
-  silent. Keep refused re-rings in `alarm_retries`. Each background run gets a new scheduler.
+  silent. Keep refused re-rings in `alarm_retries`. When the schedule changes during a sync,
+  save the retry before cancelling a dose that can still move. Each run gets a new scheduler.
 
 **Missed and snoozed**
 - The 2 hours are in two places that must match: `Dose.missedAfter` and `LATE_RING_WINDOW_MS`.

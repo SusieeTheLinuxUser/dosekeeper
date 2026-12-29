@@ -415,15 +415,19 @@ class DoseDatabase {
     return rows.isNotEmpty;
   }
 
-  /// Only a refused re-ring needs this table. Keep the original fired_at for
-  /// history. Dose ids survive moves (even INSERT OR REPLACE), never a restore.
-  Future<void> rememberAlarmRetry(int id) async {
+  /// Dose ids survive moves (even INSERT OR REPLACE), never a restore. Before
+  /// cancellation, only queue the original slot. An earlier move kept its alarm.
+  Future<void> rememberAlarmRetry(int id, {DateTime? beforeCancelling}) async {
     final batch = (await database).batch();
     batch.execute('CREATE TABLE IF NOT EXISTS alarm_retries (id INTEGER PRIMARY KEY)');
     batch.execute('''DELETE FROM alarm_retries WHERE NOT EXISTS
         (SELECT 1 FROM doses WHERE doses.id = alarm_retries.id AND status = 'pending')''');
-    batch.execute('''INSERT OR IGNORE INTO alarm_retries
-        SELECT id FROM doses WHERE id = ? AND status = 'pending' ''', [id]);
+    batch.execute(
+      'INSERT OR IGNORE INTO alarm_retries '
+      "SELECT id FROM doses WHERE id = ? AND status = 'pending' "
+      '${beforeCancelling == null ? '' : 'AND scheduled_at = ?'}',
+      [id, if (beforeCancelling != null) beforeCancelling.millisecondsSinceEpoch],
+    );
     await batch.apply(noResult: true);
   }
 
@@ -432,7 +436,9 @@ class DoseDatabase {
     final table = await db.rawQuery(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='alarm_retries'");
     if (table.isEmpty) return {};
-    return {for (final row in await db.query('alarm_retries')) row['id'] as int};
+    final rows = await db.rawQuery('''SELECT r.id FROM alarm_retries r
+        JOIN doses d ON d.id = r.id WHERE d.status = 'pending' ''');
+    return {for (final row in rows) row['id'] as int};
   }
 
   Future<void> forgetAlarmRetry(int id) async {
