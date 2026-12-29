@@ -25,6 +25,7 @@ int? _closeAt;
 Future<void>? Function(int call)? _meanwhile;
 int? _replacedAt; // the call that replaced the data
 bool _closeOnDoseInsert = false;
+int? _takeOnFailure;
 
 Future<Object?> _android(Future<Object?> Function() carryOut, {bool database = false}) async {
   void checkOpen() {
@@ -233,10 +234,27 @@ void main() {
               if ('$arguments'.contains('INSERT OR IGNORE INTO restore_cancellations')) {
                 _replacedAt = _calls;
               }
-              if (_closeOnDoseInsert && '$arguments'.contains('INSERT OR IGNORE INTO doses')) {
+              if (_closeOnDoseInsert && '$arguments'.contains('INTO doses')) {
                 _closeAt = _calls;
               }
-              return _sqlite.invokeMethod<Object?>(method, arguments);
+              try {
+                return await _sqlite.invokeMethod<Object?>(method, arguments);
+              } catch (_) {
+                // The other engine has its own queue. Its Taken reaches the shared connection
+                // right after the failed call, before this engine can send anything else.
+                final id = _takeOnFailure;
+                if (id != null) {
+                  _takeOnFailure = null;
+                  final changed = await _sqlite.invokeMethod<int>('update', {
+                    'id': (arguments as Map)['id'],
+                    'sql': "UPDATE doses SET status = 'taken', actioned_at = ? "
+                        "WHERE id = ? AND status = 'pending'",
+                    'arguments': [_clock.millisecondsSinceEpoch, id],
+                  });
+                  expect(changed, 1);
+                }
+                rethrow;
+              }
             }));
     await databaseFactory
         .setDatabasesPath((await Directory.systemTemp.createTemp('dosekeeper_restore_closed')).path);
@@ -244,6 +262,27 @@ void main() {
         .setMockMethodCallHandler(const MethodChannel('dev.susiee.dosekeeper/alarms'), _channel);
   });
   setUp(_setUpPhone);
+
+  test('a failed save on a full disk cannot undo the other engine’s Taken', () async {
+    final conn = await _db.database;
+    final doses = await _db.dosesBetween(_at(8), _at(10));
+    final limit = (await conn.rawQuery('PRAGMA max_page_count')).single.values.single;
+    final pages = (await conn.rawQuery('PRAGMA page_count')).single.values.single;
+    await conn.rawQuery('PRAGMA max_page_count = $pages');
+    _takeOnFailure = doses.first.id!;
+    try {
+      await expectLater(
+          _db.saveDoseChanges(doses.last.medicationId, [for (var i = 0; i < 1000; i++) _at(12, i)],
+              [doses.last], const Duration(hours: 2)),
+          throwsA(isA<DatabaseException>().having((e) => e.getResultCode(), 'code', 13)));
+    } finally {
+      _takeOnFailure = null;
+      await conn.rawQuery('PRAGMA max_page_count = $limit');
+    }
+    expect((await _db.dose(doses.first.id!))!.status, DoseStatus.taken);
+    expect((await _db.dose(doses.last.id!))!.scheduledAt, _at(9));
+    expect(await _db.dosesBetween(_at(12), _at(36)), isEmpty);
+  });
 
   for (final answered in [false, true]) {
     test('closing after the flight insert leaves one snoozed dose (earlier Taken: $answered)',

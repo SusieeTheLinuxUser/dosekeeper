@@ -18,9 +18,9 @@ class DoseDatabase {
     final path = p.join(await getDatabasesPath(), 'dosekeeper.db');
     final options = OpenDatabaseOptions(
       // The app and the background sync share one connection, and it outlives them both. A
-      // transaction still open on it can be a failed restore or dose replacement whose app
-      // closed before it could undo it. Undo it now, or all that is saved from here on would
-      // be lost with it. Android finishes any batch still running first.
+      // transaction still open on it can be a failed restore whose app closed before it
+      // could undo it. Undo it now, or all that is saved from here on would be lost with it.
+      // Android finishes any batch still running first.
       rollbackActiveTransactionOnOpen: true,
       onConfigure: (db) => db.execute('PRAGMA foreign_keys = ON'),
       // Not sqflite's version, onCreate and onUpgrade: those are one transaction of many calls
@@ -199,36 +199,43 @@ class DoseDatabase {
   /// from the next sync, which can then create a second dose beside a snoozed one.
   Future<void> saveDoseChanges(int medicationId, Iterable<DateTime> times,
       List<Dose> open, Duration? jump) async {
-    final rows = [for (final at in times) "($medicationId, ${at.millisecondsSinceEpoch}, 'pending')"];
-    if (rows.isEmpty && open.isEmpty) return;
+    // One row per destination. A move keeps its id even if the same slot was requested twice.
+    final slots = <int, Dose?>{
+      for (final at in times) at.millisecondsSinceEpoch: null,
+      for (final d in open) d.scheduledAt.subtract(jump!).millisecondsSinceEpoch: d,
+    };
+    if (slots.isEmpty) return;
+    final rows = [
+      for (final MapEntry(key: at, value: dose) in slots.entries)
+        dose == null
+            ? '(NULL, NULL, $at)'
+            : '(${dose.id!}, ${dose.scheduledAt.millisecondsSinceEpoch}, $at)',
+    ];
     final db = await database;
-    final batch = db.batch()..execute('BEGIN IMMEDIATE');
-    if (rows.isNotEmpty) {
-      batch.rawInsert(
-          'INSERT OR IGNORE INTO doses (medication_id, scheduled_at, status) VALUES ${rows.join(', ')}');
-    }
-    for (final dose in open) {
-      // Today and the background sync can read the same old time. Move it only once,
-      // keeping the id and fired time, and leave answered rows and occupied slots alone.
-      batch.rawUpdate(
-          'UPDATE OR IGNORE doses SET scheduled_at = ? '
-          "WHERE id = ? AND status = 'pending' AND scheduled_at = ?",
-          [
-            dose.scheduledAt.subtract(jump!).millisecondsSinceEpoch,
-            dose.id,
-            dose.scheduledAt.millisecondsSinceEpoch,
-          ]);
-    }
-    batch.execute('COMMIT');
-    // As in replaceAll, queue the rollback before any other write can get in.
-    // A successful commit or SQLite itself on a full disk may have ended it already.
-    final saved = batch.apply(noResult: true);
-    final undone = db.execute('ROLLBACK').catchError((_) {});
-    try {
-      await saved;
-    } finally {
-      await undone;
-    }
+    // One statement: on a full phone a separate ROLLBACK can undo a Taken from the
+    // other engine on this same connection. Read answers and fired times here too.
+    // REPLACE must only replace the moving dose itself. Start at free slots, then
+    // follow the slots those moves free up, in order. A blocked chain never starts.
+    await db.execute('''
+      INSERT OR REPLACE INTO doses (id, medication_id, scheduled_at, status, actioned_at, fired_at)
+      WITH RECURSIVE
+        plan(id, old_at, new_at) AS (VALUES ${rows.join(', ')}),
+        valid AS (
+          SELECT p.*, d.actioned_at, d.fired_at
+          FROM plan p LEFT JOIN doses d ON d.id = p.id
+          WHERE p.id IS NULL OR
+            (d.medication_id = $medicationId AND d.status = 'pending' AND d.scheduled_at = p.old_at)
+        ),
+        ready AS (
+          SELECT v.*, 0 AS depth FROM valid v
+          WHERE NOT EXISTS (SELECT 1 FROM doses
+                            WHERE medication_id = $medicationId AND scheduled_at = v.new_at)
+          UNION ALL
+          SELECT v.*, r.depth + 1 FROM valid v JOIN ready r ON v.new_at = r.old_at
+          WHERE v.id IS NOT NULL
+        )
+      SELECT id, $medicationId, new_at, 'pending', actioned_at, fired_at FROM ready ORDER BY depth
+    ''');
   }
 
   Future<List<Dose>> dosesBetween(DateTime from, DateTime to) async {

@@ -420,6 +420,38 @@ void main() {
       expect(armed.values.where((at) => at < ms(DateTime(2026, 11, 10, 20))), [snooze]);
     });
 
+    test('a chain moves into a free slot, but stops at a dose answered meanwhile', () async {
+      final med = await addMed();
+      DateTime at(int hour) => DateTime(2026, 11, 10, hour);
+      for (final hour in [9, 10, 11, 13, 14, 15]) {
+        await db.ensureDose(med, at(hour));
+      }
+      final old = await db.allDoses();
+      final existing = await db.ensureDose(med, at(18));
+      await db.setDoseFiredAt(old[1].id!, at(10));
+      await answer([old[3]]);
+
+      // Start at the occupied end. 11 -> 10 needs 10 -> 9 and 9 -> 8 first.
+      // 15 -> 14 cannot displace 14, which is blocked by the Taken at 13.
+      await db.saveDoseChanges(med, [at(16), at(16), at(18)], old.reversed.toList(),
+          const Duration(hours: 1));
+      final saved = await db.allDoses();
+      expect(saved.map((d) => d.scheduledAt), [8, 9, 10, 13, 14, 15, 16, 18].map(at));
+      expect(saved.take(6).map((d) => d.id), old.map((d) => d.id));
+      expect(saved.last.id, existing);
+      expect(saved[1].firedAt, at(10));
+      expect(saved[3].status, DoseStatus.taken);
+      expect(saved[3].actionedAt, at(13));
+    });
+
+    test('a replacement cannot insert a dose for a missing medicine', () async {
+      await expectLater(
+          db.saveDoseChanges(-1, [DateTime(2026, 11, 10)], [], null),
+          throwsA(isA<DatabaseException>()
+              .having((e) => e.toString(), 'cause', contains('FOREIGN KEY'))));
+      expect(await db.allDoses(), isEmpty);
+    });
+
     test('a second sync that read the same old time cannot move the dose twice', () async {
       final med = await addMed(timesOfDay: [480, 840]);
       await scheduler.sync(now: DateTime(2026, 11, 10, 5));
@@ -456,10 +488,9 @@ void main() {
           }
           final before = await db.allDoses();
           final conn = await db.database;
-          // The insert succeeds. Only the move fails, with SQLite either leaving
-          // the transaction open or undoing it itself.
+          // Fail only the row that keeps its id as it moves.
           final how = snoozed ? 'ROLLBACK' : 'ABORT';
-          await conn.execute('CREATE TRIGGER no_move BEFORE UPDATE OF scheduled_at ON doses '
+          await conn.execute('CREATE TRIGGER no_move BEFORE INSERT ON doses WHEN NEW.id = $id '
               "BEGIN SELECT RAISE($how, 'move failed'); END");
           addTearDown(() => conn.execute('DROP TRIGGER IF EXISTS no_move'));
           final now = DateTime(2026, 11, 10, 9, 5);
