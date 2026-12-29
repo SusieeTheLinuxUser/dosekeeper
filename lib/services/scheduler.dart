@@ -104,7 +104,7 @@ class DoseScheduler {
         meds = await _db.medications(activeOnly: true);
       });
     }
-    await _armAlarms(meds, start, cancelledSlots);
+    await _armAlarms(meds, start, cancelledSlots, step);
     if (firstError != null) Error.throwWithStackTrace(firstError!, firstStack!);
     await _applyFiredAlarmEvents();
     await _updateOutstandingNotification(start);
@@ -608,9 +608,15 @@ class DoseScheduler {
     ].where((at) => slots.contains(at) && !answered(at)).toList();
   }
 
-  Future<void> _armAlarms(
-      List<Medication> meds, DateTime now, Map<int, DateTime> cancelledSlots) async {
+  Future<void> _armAlarms(List<Medication> meds, DateTime now, Map<int, DateTime> cancelledSlots,
+      Future<void> Function(String, Future<void> Function()) step) async {
     final byId = {for (final m in meds) m.id: m};
+    // Each background run starts with a new scheduler. Only retry ids that
+    // still appear in the pending, scheduled doses below.
+    final retries = <int>{};
+    await step('reading refused alarms', () async {
+      retries.addAll(await _db.alarmRetries());
+    });
     // Late too: pending doses that came due within the missed grace and never rang
     // (fired_at unset) -- e.g. a time-zone jump east cancels the old alarm as an
     // orphan and re-creates the slot already in the past, or a med added minutes
@@ -630,9 +636,9 @@ class DoseScheduler {
       // a ring or snooze. Like Undo, this pending dose needs its alarm back.
       final cancelledAt = cancelledSlots[dose.id];
       if (cancelledAt != null && cancelledAt != dose.scheduledAt) _ringAgain.add(dose.id!);
-      if (dose.scheduledAt.isBefore(now) && dose.firedAt != null && !_ringAgain.contains(dose.id)) {
-        continue;
-      }
+      final retry = retries.contains(dose.id);
+      final ringAgain = retry || _ringAgain.contains(dose.id);
+      if (dose.scheduledAt.isBefore(now) && dose.firedAt != null && !ringAgain) continue;
       // One channel-level failure must not abort the loop: every later dose would
       // stay unarmed, and the fired-event and notification steps after this loop
       // would never run. Count it like a refusal and keep going, the way the
@@ -644,19 +650,27 @@ class DoseScheduler {
               ? now.add(const Duration(seconds: 10))
               : dose.scheduledAt,
           ringStart: dose.scheduledAt,
-          ringAgain: _ringAgain.contains(dose.id),
+          ringAgain: ringAgain,
           medName: med.name,
           dosage: med.dosage,
         );
         if (ok) {
           armed.add(dose.id!);
-          _ringAgain.remove(dose.id); // once; a refused one stays for the Retry
-        } else {
-          failed++;
+          _ringAgain.remove(dose.id);
+          if (retry) await step('clearing an alarm retry', () => _db.forgetAlarmRetry(dose.id!));
+          continue;
         }
       } on PlatformException catch (e) {
         debugPrint('Arming dose ${dose.id} failed: $e');
-        failed++;
+      }
+      failed++;
+      if (ringAgain && !retry) {
+        // Transfer the retry to SQLite so another engine can finish it once.
+        // If storage fails, keep the in-memory retry and still arm the rest.
+        await step('saving a refused alarm', () async {
+          await _db.rememberAlarmRetry(dose.id!);
+          _ringAgain.remove(dose.id);
+        });
       }
     }
     unarmedAlarms = failed;
@@ -855,7 +869,7 @@ class DoseScheduler {
   }
 
   /// Late doses the next sync re-rings even though they already rang ([undoMark],
-  /// [setPaused], or moved during cancellation), kept until an arm succeeds.
+  /// [setPaused], or moved during cancellation), kept until armed or queued on disk.
   /// An id past its grace is just ignored.
   final _ringAgain = <int>{};
 

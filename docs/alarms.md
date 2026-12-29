@@ -105,8 +105,11 @@ that are listed.
     Taken. Cleanup leaves its alarms alone because the one set at restart can be its only ring.
   - `scheduleDose` answers "armed" without arming when the dose has a fired record that isn't
     stored yet and its time (`ringStart`) has passed, or a dose ringing during a sync would ring twice.
-- **`ringAgain`** is the way past that guard. It is for a dose that must ring again: after Undo,
-  "Not taken yet" or a resume. The id stays in `_ringAgain` until an arm worked.
+- **`ringAgain`** is the way past that guard. A dose may need to ring again after Undo,
+  "Not taken yet", a resume or a move during cancellation. If Android refuses, transfer its id
+  from `_ringAgain` to `alarm_retries` in SQLite so the next background run can try again.
+  Only retry pending doses still on the schedule and within the arming window. Clear the retry
+  after a successful arm. If saving fails, keep the in-memory retry and report the failure.
   Don't solve this by storing the ring times before arming: that drops the guard for a dose that
   rings during that very sync. A restore doesn't use it: `_ringAgain` is lost if the app closes, so
   its late doses come back as "has not rung yet" (see [data.md](data.md)).

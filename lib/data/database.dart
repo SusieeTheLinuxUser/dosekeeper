@@ -415,6 +415,30 @@ class DoseDatabase {
     return rows.isNotEmpty;
   }
 
+  /// Only a refused re-ring needs this table. Keep the original fired_at for
+  /// history. Dose ids survive moves (even INSERT OR REPLACE), never a restore.
+  Future<void> rememberAlarmRetry(int id) async {
+    final batch = (await database).batch();
+    batch.execute('CREATE TABLE IF NOT EXISTS alarm_retries (id INTEGER PRIMARY KEY)');
+    batch.execute('''DELETE FROM alarm_retries WHERE NOT EXISTS
+        (SELECT 1 FROM doses WHERE doses.id = alarm_retries.id AND status = 'pending')''');
+    batch.execute('''INSERT OR IGNORE INTO alarm_retries
+        SELECT id FROM doses WHERE id = ? AND status = 'pending' ''', [id]);
+    await batch.apply(noResult: true);
+  }
+
+  Future<Set<int>> alarmRetries() async {
+    final db = await database;
+    final table = await db.rawQuery(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='alarm_retries'");
+    if (table.isEmpty) return {};
+    return {for (final row in await db.query('alarm_retries')) row['id'] as int};
+  }
+
+  Future<void> forgetAlarmRetry(int id) async {
+    await (await database).delete('alarm_retries', where: 'id = ?', whereArgs: [id]);
+  }
+
   /// Only a restore creates this queue. A crash or failed cancel leaves the
   /// old ids available for the next sync, even though their doses are gone.
   Future<List<int>> _leftByRestore() async {
