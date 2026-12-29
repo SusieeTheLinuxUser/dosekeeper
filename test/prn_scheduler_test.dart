@@ -293,13 +293,14 @@ void main() {
     ));
     final pendingId =
         (await db.ensureDose(medId, monday.add(const Duration(hours: 1))))!;
-    expect(await db.deleteDoseIfPending(pendingId), 1);
+    expect(await db.deleteDoseIfPending(pendingId, monday), 0);
+    expect(await db.deleteDoseIfPending(pendingId, monday.add(const Duration(hours: 1))), 1);
     expect(await db.dose(pendingId), isNull);
 
     final takenId =
         (await db.ensureDose(medId, monday.add(const Duration(hours: 2))))!;
     await db.setDoseStatus(takenId, DoseStatus.taken);
-    expect(await db.deleteDoseIfPending(takenId), 0,
+    expect(await db.deleteDoseIfPending(takenId, monday.add(const Duration(hours: 2))), 0,
         reason: 'a dose actioned after selection must survive the atomic delete');
     expect((await db.dose(takenId))!.status, DoseStatus.taken);
   });

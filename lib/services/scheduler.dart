@@ -83,17 +83,28 @@ class DoseScheduler {
     }
     await step('cancelling pre-restore alarms', () => _cancelReplacedAlarms(recordFailure));
     await step('applying alarm-screen answers', applyPendingAlarmActions);
-    final meds = await _db.medications(activeOnly: true);
+    var meds = await _db.medications(activeOnly: true);
 
     // Medications whose new doses couldn't be saved after a flight, say. Their old ones stay and
     // still ring, and the next sync needs them to see how far the clock jumped.
     final unsaved = <int>{};
     await step('materialising doses', () => _materialiseDoses(meds, start, unsaved, step));
+    final cancelledSlots = <int, DateTime>{};
     await step('reconciling orphans',
         () => _reconcileOrphanedDoses(start, recordFailure,
-            unsaved: unsaved, injectedNow: now, classifyAt: classifyAt));
+            cancelledSlots: cancelledSlots,
+            unsaved: unsaved,
+            injectedNow: now,
+            classifyAt: classifyAt));
     uncancelledOrphans = failedCancellations;
-    await _armAlarms(meds, start);
+    // A concurrent edit may have moved a dose while its old alarm was being
+    // cancelled. Its new time belongs to the edited schedule.
+    if (cancelledSlots.isNotEmpty) {
+      await step('refreshing edited schedules', () async {
+        meds = await _db.medications(activeOnly: true);
+      });
+    }
+    await _armAlarms(meds, start, cancelledSlots);
     if (firstError != null) Error.throwWithStackTrace(firstError!, firstStack!);
     await _applyFiredAlarmEvents();
     await _updateOutstandingNotification(start);
@@ -138,7 +149,10 @@ class DoseScheduler {
   /// past ones only go when they came due during the pause (its first sync failed, say):
   /// one that was due before stays, as history, and just loses its alarm.
   Future<void> _reconcileOrphanedDoses(DateTime now, void Function() recordFailure,
-      {required Set<int> unsaved, DateTime? injectedNow, DateTime? classifyAt}) async {
+      {required Map<int, DateTime> cancelledSlots,
+      required Set<int> unsaved,
+      DateTime? injectedNow,
+      DateTime? classifyAt}) async {
     // Read the doses first. A restore gives every medicine and dose a fresh id.
     // With an older medicine list, every restored alarm would look like an orphan.
     final rows = await _db.pendingDoseRowsBetween(now, now.add(horizon));
@@ -252,11 +266,17 @@ class DoseScheduler {
     // rest of sync: every later sync would hit it again before _armAlarms, and no
     // other medication would get an alarm. Its row stays, so the next sync
     // retries; until then it may ring (the safe side).
-    final orphanIds = <int>[];
     for (final dose in pending) {
       final med = allMeds[dose.medicationId];
       if (dose.id == null || unsaved.contains(dose.medicationId)) continue;
       if (med == null || !med.coversSlot(dose.scheduledAt)) {
+        // A move keeps the id and any snooze. Leave its alarm alone.
+        final current = await _db.dose(dose.id!);
+        if (current == null ||
+            current.status != DoseStatus.pending ||
+            current.scheduledAt != dose.scheduledAt) {
+          continue;
+        }
         try {
           await AlarmBridge.cancelDose(dose.id!);
         } on PlatformException catch (e) {
@@ -264,17 +284,15 @@ class DoseScheduler {
           recordFailure();
           continue;
         }
-        orphanIds.add(dose.id!);
+        cancelledSlots[dose.id!] = dose.scheduledAt;
       }
     }
     // Only now drain answers: one that committed before its cancel (after the drain
     // at the top of sync()) is applied here, so the dose is no longer pending and
     // the pending-only delete below leaves its history alone.
     await applyPendingAlarmActions();
-    for (final id in orphanIds) {
-      // Atomic on status = pending: a dose that became taken/skipped in the drain
-      // above is NOT deleted -- its answer is history.
-      await _db.deleteDoseIfPending(id);
+    for (final slot in cancelledSlots.entries) {
+      await _db.deleteDoseIfPending(slot.key, slot.value);
     }
   }
 
@@ -590,7 +608,8 @@ class DoseScheduler {
     ].where((at) => slots.contains(at) && !answered(at)).toList();
   }
 
-  Future<void> _armAlarms(List<Medication> meds, DateTime now) async {
+  Future<void> _armAlarms(
+      List<Medication> meds, DateTime now, Map<int, DateTime> cancelledSlots) async {
     final byId = {for (final m in meds) m.id: m};
     // Late too: pending doses that came due within the missed grace and never rang
     // (fired_at unset) -- e.g. a time-zone jump east cancels the old alarm as an
@@ -598,8 +617,7 @@ class DoseScheduler {
     // after its time. They ring 10 s from now; ringStart keeps the 2 h grace counting
     // from the dose. A dose that fired but isn't stored yet is caught natively
     // (FiredAlarmEvents.hasFired in AlarmChannel).
-    final late = (await _db.upcomingPendingDoses(now.subtract(Dose.missedAfter), now))
-        .where((d) => d.firedAt == null || _ringAgain.contains(d.id));
+    final late = await _db.upcomingPendingDoses(now.subtract(Dose.missedAfter), now);
     final upcoming = await _db.upcomingPendingDoses(now, now.add(horizon));
     final armed = <int>{};
     var failed = 0;
@@ -608,6 +626,13 @@ class DoseScheduler {
       // An orphan whose cancel failed keeps its row for the next sync; it is
       // not part of the schedule, so it must not be armed again.
       if (med == null || dose.id == null || !med.coversSlot(dose.scheduledAt)) continue;
+      // The move won the race with deletion, but cancellation may have stopped
+      // a ring or snooze. Like Undo, this pending dose needs its alarm back.
+      final cancelledAt = cancelledSlots[dose.id];
+      if (cancelledAt != null && cancelledAt != dose.scheduledAt) _ringAgain.add(dose.id!);
+      if (dose.scheduledAt.isBefore(now) && dose.firedAt != null && !_ringAgain.contains(dose.id)) {
+        continue;
+      }
       // One channel-level failure must not abort the loop: every later dose would
       // stay unarmed, and the fired-event and notification steps after this loop
       // would never run. Count it like a refusal and keep going, the way the
@@ -830,7 +855,8 @@ class DoseScheduler {
   }
 
   /// Late doses the next sync re-rings even though they already rang ([undoMark],
-  /// [setPaused]), kept until an arm succeeds. An id past its grace is just ignored.
+  /// [setPaused], or moved during cancellation), kept until an arm succeeds.
+  /// An id past its grace is just ignored.
   final _ringAgain = <int>{};
 
   /// Logs one dose of an as-needed medication at [at] (the exact time). Returns

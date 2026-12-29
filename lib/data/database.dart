@@ -292,18 +292,14 @@ class DoseDatabase {
     await db.delete('doses', where: 'id = ?', whereArgs: [id]);
   }
 
-  /// Deletes a dose row ONLY while it is still pending, atomically: if the dose was
-  /// actioned (taken/skipped) after the caller selected it -- a concurrent sync can
-  /// apply an alarm-screen answer between the selection and this delete -- the
-  /// delete is a no-op and the actioned history survives. A separate re-read before
-  /// deleting would still leave that race; the status predicate in the same
-  /// statement closes it.
-  Future<int> deleteDoseIfPending(int id) async {
+  /// A sync can answer a dose or move it without changing its id. Check both
+  /// in the delete itself, even if the caller just read the row.
+  Future<int> deleteDoseIfPending(int id, DateTime scheduledAt) async {
     final db = await database;
     return db.delete(
       'doses',
-      where: 'id = ? AND status = ?',
-      whereArgs: [id, DoseStatus.pending.name],
+      where: 'id = ? AND status = ? AND scheduled_at = ?',
+      whereArgs: [id, DoseStatus.pending.name, scheduledAt.millisecondsSinceEpoch],
     );
   }
 
