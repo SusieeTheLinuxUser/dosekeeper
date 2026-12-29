@@ -28,23 +28,26 @@ object AlarmChannel {
                 // retained credential copy must still stop the re-arm. Unless the dose must ring
                 // again (its answer was taken back): that record is then of its earlier ring,
                 // and "done" would leave it silent while the app says its alarm is on.
-                val keepAlarm = if (call.argument<Boolean>("ringAgain") == true) {
-                    // Another sync may have armed this retry and the user snoozed
-                    // it since then. Check here, just before replacing the alarm.
+                val ringAgain = call.argument<Boolean>("ringAgain") == true
+                val keepAlarm = !ringAgain && FiredAlarmEvents.hasFired(context, doseId) &&
+                    ringStart <= System.currentTimeMillis()
+                // Another sync may have retried this dose and the user snoozed it.
+                // Keep its deadline, but arm it again: cancellation can remove the
+                // alarms and be interrupted before it clears the saved deadline.
+                val snoozeEnd = if (ringAgain) {
                     runCatching { AlarmScheduler.snoozedUntil(context, doseId) }
-                        .getOrDefault(0L) > System.currentTimeMillis()
-                } else {
-                    FiredAlarmEvents.hasFired(context, doseId) && ringStart <= System.currentTimeMillis()
-                }
+                        .getOrNull()?.takeIf { it > System.currentTimeMillis() }
+                } else null
                 result.success(
                     keepAlarm ||
                         AlarmScheduler.schedule(
                             context = context,
                             doseId = doseId,
-                            triggerAtMillis = triggerAt,
+                            triggerAtMillis = snoozeEnd ?: triggerAt,
                             medName = call.argument<String>("medName") ?: "Medication",
                             dosage = call.argument<String>("dosage") ?: "",
                             ringStart = ringStart,
+                            snoozedUntil = snoozeEnd ?: 0L,
                         ),
                 )
             }
