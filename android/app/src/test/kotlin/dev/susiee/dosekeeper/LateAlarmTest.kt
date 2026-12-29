@@ -211,6 +211,21 @@ class LateAlarmTest {
         assertTrue(alarm(7).triggerAtTime >= now + 5 * 60_000) // the shortest snooze
     }
 
+    @Test fun aRetryAlreadyReadByAnotherSyncCannotReplaceANewSnooze() {
+        deliver(goesOff(7, 5_000))
+        tap(7, R.id.alarm_snooze)
+        val deadline = alarm(7).triggerAtTime
+        assertTrue(deadline >= now + 5 * 60_000)
+
+        channel(
+            "scheduleDose", "doseId" to 7L, "triggerAt" to now + 10_000, "ringStart" to now - 60_000,
+            "ringAgain" to true, "medName" to "Med", "dosage" to "",
+        )
+
+        assertEquals(deadline, alarm(7).triggerAtTime)
+        assertEquals(deadline, AlarmScheduler.snoozedUntil(context, 7L))
+    }
+
     @Test fun aSnoozeTakesTheSpareAway() {
         val first = goesOff(7, -5_500) // in 5.5 seconds
         AlarmScheduler.rearmAll(context) // a restart message in its last seconds sets a spare

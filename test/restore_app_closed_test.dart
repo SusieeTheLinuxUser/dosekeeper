@@ -346,9 +346,10 @@ void main() {
     expect((await _db.dose(restored))?.status, DoseStatus.pending);
   });
 
-  for (final (duringCancel, refused) in [(false, false), (true, false), (true, true)]) {
-    test('an older refresh keeps a dose moved ${duringCancel ? "during" : "before"} cancellation'
-        '${refused ? " after Android refused a re-ring and the app closed" : ""}', () async {
+  for (final timing in ['before cancellation', 'during cancellation', 'on refusal', 'on close']) {
+    test('an older refresh keeps a dose moved $timing', () async {
+      final refused = timing == 'on refusal';
+      final closed = timing == 'on close';
       // The refresh starts just before 09:00. An edit changes 09:00 to 08:00,
       // then a second refresh sees the now overdue dose and moves it in place.
       final med = (await _db.medications()).single.copyWith(timesOfDay: [540]);
@@ -362,7 +363,7 @@ void main() {
       Future<void> move() async {
         expect(await other.update('doses', {
           'scheduled_at': _at(8).millisecondsSinceEpoch,
-          if (refused) 'fired_at': _at(9).millisecondsSinceEpoch,
+          if (refused || closed) 'fired_at': _at(9).millisecondsSinceEpoch,
         }, where: 'id = ?', whereArgs: [id]), 1);
         _alarms[id] = (dose: 'Old 8:0', at: _at(9, 0, 11));
         moved = true;
@@ -370,20 +371,25 @@ void main() {
 
       _beforeMedicineRead = () async {
         await other.update('medications', {'times_of_day': '480'});
-        if (!duringCancel) await move();
+        if (timing == 'before cancellation') await move();
       };
       _beforeCancel = (cancelled) async {
-        if (duringCancel && cancelled == id && !moved) await move();
+        if (cancelled != id || moved) return;
+        await move();
+        if (closed) _closeAt = _calls; // Android cancels it, then Dart stops.
       };
       try {
         if (refused) _refuseAlarm = id;
         final scheduler = DoseScheduler();
-        await scheduler.sync(now: _at(8, 59, 59));
-        if (refused) {
-          expect(scheduler.unarmedAlarms, 1);
-          expect(_alarms[id], isNull);
+        final sync = scheduler.sync(now: _at(8, 59, 59));
+        if (closed) {
+          await expectLater(sync, throwsA(predicate((e) => '$e'.contains('the app is closed'))));
+        } else {
+          await sync;
+          if (refused) expect(scheduler.unarmedAlarms, 1);
         }
       } finally {
+        _closeAt = null;
         _refuseAlarm = null;
         _beforeMedicineRead = null;
         _beforeCancel = null;
@@ -391,7 +397,8 @@ void main() {
       }
       expect(moved, isTrue);
       expect((await _db.dose(id))?.scheduledAt, _at(8));
-      if (refused) {
+      if (refused || closed) {
+        expect(_alarms[id], isNull);
         await DoseScheduler().sync(now: _at(9, 1));
         expect((await _db.dose(id))?.firedAt, _at(9));
         expect(_alarms[id]?.at, _at(9, 1, 10));
