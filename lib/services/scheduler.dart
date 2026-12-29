@@ -139,6 +139,10 @@ class DoseScheduler {
   /// one that was due before stays, as history, and just loses its alarm.
   Future<void> _reconcileOrphanedDoses(DateTime now, void Function() recordFailure,
       {required Set<int> unsaved, DateTime? injectedNow, DateTime? classifyAt}) async {
+    // Read the doses first. A restore gives every medicine and dose a fresh id.
+    // With an older medicine list, every restored alarm would look like an orphan.
+    final rows = await _db.pendingDoseRowsBetween(now, now.add(horizon));
+    final overdue = await _db.pendingDosesBefore(now);
     final allMeds = {for (final m in await _db.medications()) m.id: m};
     // Classify with a clock read taken AFTER the medication snapshot above: a dose
     // that crosses its 2 h grace boundary during this sync (e.g. the app stalled
@@ -173,7 +177,6 @@ class DoseScheduler {
     // ids, whose alarms this loop would then cancel -- a restored due dose left
     // without an alarm. Derive both the parsed doses and the unreadable rows' ids
     // from the same result.
-    final rows = await _db.pendingDoseRowsBetween(now, now.add(horizon));
     final unreadableIds = <int>[];
     for (final row in rows) {
       final dose = Dose.fromRow(row);
@@ -217,7 +220,7 @@ class DoseScheduler {
     // Overdue pending rows of as-needed meds: inside the 2 h grace they are not
     // history yet, so reconcile them away; past it, the row is a real missed dose
     // and must survive -- cancel only a recent snooze alarm, never delete.
-    for (final d in await _db.pendingDosesBefore(now)) {
+    for (final d in overdue) {
       if (d.id == null) continue;
       final med = allMeds[d.medicationId];
       if (med != null && !med.active && !med.asNeeded) {

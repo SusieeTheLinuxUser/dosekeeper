@@ -48,8 +48,9 @@ that are listed.
     and must not be armed again.
   - The answers are read once more after the cancels, and `deleteDoseIfPending` deletes only
     what is still pending. An answer given in that moment survives.
-  - Read the pending rows once (`pendingDoseRowsBetween`) and use that one result. With two
-    reads, a restore in between gets its new alarms cancelled.
+  - Read upcoming pending rows once (`pendingDoseRowsBetween`), then overdue rows, then medicines.
+    A restore between reads can leave old doses to cancel, but never new doses compared with
+    old medicines. That would cancel the new alarms too.
   - Answered doses, and doses already missed, are never deleted. They are history. The one exception:
     unanswered doses that came due during the current pause (see [screens.md](screens.md)).
 - **After arming, sync looks once more** and cancels the alarm of a dose that was answered,

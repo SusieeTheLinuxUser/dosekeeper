@@ -98,7 +98,10 @@ Future<Object?> _run(_Program program, String dir,
           null
         ));
       }, onError: (Object e) {
-        if (operations.any((o) => '$o'.contains('BEGIN'))) _leftOpen = true;
+        // BEGIN in a trigger body does not open a transaction.
+        if (operations.any((o) => o['sql'].toString().trimLeft().startsWith('BEGIN'))) {
+          _leftOpen = true;
+        }
         answer.send((null, '$e'));
       });
       if (!goesOn) {

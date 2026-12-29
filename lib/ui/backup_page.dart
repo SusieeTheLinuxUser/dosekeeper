@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
+import 'package:sqflite/sqflite.dart' show DatabaseException;
 
 import '../models/medication.dart';
 import '../services/backup_bridge.dart';
@@ -141,7 +142,9 @@ class _BackupPageState extends State<BackupPage> {
             // that backup lands in this folder, the old folder's file for today keeps
             // the pre-restore data, and a failed restore leaves this folder unconfirmed
             // so no automatic backup can overwrite the file being restored.
-            confirmed = await _restore(backup, fromPickedFolder: true);
+            final result = await _restore(backup, fromPickedFolder: true);
+            if (result == null) return; // Failed. Discard the pick without asking again.
+            confirmed = result;
             if (confirmed) return;
           }
           // Candidates ran out after unreadable files and the user never answered
@@ -274,8 +277,9 @@ class _BackupPageState extends State<BackupPage> {
       });
 
   /// Confirms, then replaces everything. Always confirmed: a restore overwrites every
-  /// medication and all history currently on the phone. True once restored.
-  Future<bool> _restore(Backup backup, {bool fromPickedFolder = false}) async {
+  /// medication and all history currently on the phone. True once restored,
+  /// false on Cancel, null if the replacement failed and the pick must stop.
+  Future<bool?> _restore(Backup backup, {bool fromPickedFolder = false}) async {
     final taken = backup.doses.where((d) => d.status == DoseStatus.taken).length;
     if (!mounted) return false;
     final confirmed = await showDialog<bool>(
@@ -307,6 +311,11 @@ class _BackupPageState extends State<BackupPage> {
     setState(() => _restoring = true);
     try {
       await widget.scheduler.restore(backup, fromPickedFolder: fromPickedFolder);
+    } on DatabaseException catch (e) {
+      if (e.getResultCode() != 13) rethrow; // SQLITE_FULL
+      _toast('Storage is full. Restore stopped. Your data and alarms were kept. '
+          'Free up space and try again.');
+      return null;
     } finally {
       if (mounted) setState(() => _restoring = false);
     }

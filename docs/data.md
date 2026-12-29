@@ -10,9 +10,8 @@ SQLite, `dosekeeper.db`, version 5. Tables: `medications`, `doses`, `prn_logs`, 
 `restore_cancellations` (made by the first restore: what it still has to do). The app and the
 background sync are two Dart programs that share **one** connection.
 
-- **Keep `rollbackActiveTransactionOnOpen: true`.** The connection outlives both programs. If the app
-  closes right after a restore failed, before its `ROLLBACK`, everything saved later would look fine
-  and be lost when the process ends. This undoes it at the next open.
+- **Keep `rollbackActiveTransactionOnOpen: true`.** The connection outlives both programs. Older
+  restore code could leave a transaction open after a failure. Undo it before any more writes.
   - It is safe only because no transaction takes more than one call. When upgrades still did, it
     once cancelled one halfway.
 - **No sqflite transactions, nor its `version`, `onCreate` or `onUpgrade`.** Each of those is many
@@ -23,9 +22,10 @@ background sync are two Dart programs that share **one** connection.
   - For all-or-nothing dose changes, keep `saveDoseChanges` in one SQL statement. A failed batch
     can leave a transaction open. The other program can save Taken before the queued `ROLLBACK`
     arrives and undoes it. The two programs have separate queues.
-  - Restore still needs several statements. Keep `BEGIN` and `COMMIT` in the batch and queue
-    `ROLLBACK` immediately, without waiting for the batch first. Creating and upgrading save each
-    step on its own and can run again, with the version last.
+  - Restore prepares temporary tables in one batch. Its last statement runs a temporary trigger
+    that changes all live tables together. Even on a full disk the next caller sees the old data
+    or a complete restore. Temporary cleanup can safely fail or be interrupted. The next restore
+    discards leftovers first. Creating and upgrading save each step separately, with the version last.
   - `database_app_closed_test.dart` closes the app at every call. New work of this kind belongs there.
 - **Every upgrade step must work on a file that already has its change** (`addColumn` checks,
   `IF NOT EXISTS`). An older build that opens the file lowers its version but keeps the columns.

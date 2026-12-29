@@ -18,7 +18,7 @@ class DoseDatabase {
     final path = p.join(await getDatabasesPath(), 'dosekeeper.db');
     final options = OpenDatabaseOptions(
       // The app and the background sync share one connection, and it outlives them both. A
-      // transaction still open on it can be a failed restore whose app closed before it
+      // transaction still open on it can be an older build's failed restore that closed before it
       // could undo it. Undo it now, or all that is saved from here on would be lost with it.
       // Android finishes any batch still running first.
       rollbackActiveTransactionOnOpen: true,
@@ -545,11 +545,8 @@ class DoseDatabase {
   /// can collide with a native alarm or an undrained alarm-screen outcome still
   /// keyed by an old dose id.
   ///
-  /// One call to Android, for the same reason as in [_open]: an app closed halfway
-  /// would leave the transaction open.
-  ///
-  /// So whatever must still happen after it is saved in that same call: the old alarms to
-  /// cancel, and with [fromPickedFolder] the folder to switch to.
+  /// One call to Android saves everything, including the old alarms to cancel and
+  /// with [fromPickedFolder] the folder to switch to. Only temporary cleanup follows.
   Future<void> replaceAll(
     List<Medication> meds,
     List<Dose> doses,
@@ -557,78 +554,80 @@ class DoseDatabase {
     bool fromPickedFolder = false,
   }) async {
     final db = await database;
-    // A batch can't read back the id SQLite gives a medication, so go on counting here.
-    final last = await db.rawQuery("SELECT seq FROM sqlite_sequence WHERE name = 'medications'");
-    var id = last.isEmpty ? 0 : last.first['seq'] as int;
-    final batch = db.batch();
-    // Before BEGIN: on a full phone this fails without ending the transaction. Empty, it's harmless.
-    batch.execute(
-        'CREATE TABLE IF NOT EXISTS restore_cancellations (id INTEGER PRIMARY KEY)');
-    batch.execute('BEGIN IMMEDIATE');
-    // Save raw ids (including unreadable rows and snoozes) in the same
-    // transaction. Never cancel a single alarm if the restore rolls back.
-    batch.execute('INSERT OR IGNORE INTO restore_cancellations '
-        "SELECT id FROM doses WHERE status = 'pending'");
-    if (fromPickedFolder) {
-      batch.execute('INSERT OR IGNORE INTO restore_cancellations VALUES ($_pickedFolder)');
+    // The background sync uses the same connection but its own queue. If an explicit
+    // transaction fails, it can read half a restore or save a Taken before our ROLLBACK.
+    // Stage only in temporary tables. The last statement fires a trigger, so SQLite
+    // commits or undoes ALL live changes before it can run anyone else's next call.
+    void dropStaging(Batch batch) {
+      // Dropping the request table also removes its trigger.
+      for (final table in ['restore_request', 'restore_meds', 'restore_doses', 'restore_logs']) {
+        batch.execute('DROP TABLE IF EXISTS temp.$table');
+      }
     }
-    batch.delete('prn_logs');
-    batch.delete('doses');
-    batch.delete('medications');
+
+    final batch = db.batch();
+    dropStaging(batch); // Android may have closed the app before the last cleanup.
+    batch.execute('CREATE TABLE IF NOT EXISTS restore_cancellations (id INTEGER PRIMARY KEY)');
+    const medFields = 'name, dosage, times_of_day, days_of_week, active, notes, deleted, '
+        'as_needed, min_gap_minutes, max_per_24h, active_changed_at';
+    const doseFields = 'scheduled_at, status, actioned_at, fired_at';
+    batch.execute('CREATE TEMP TABLE restore_meds (id, $medFields)');
+    batch.execute('CREATE TEMP TABLE restore_doses (medication_id, $doseFields)');
+    batch.execute('CREATE TEMP TABLE restore_logs (medication_id, taken_at)');
+    batch.execute('CREATE TEMP TABLE restore_request (base INTEGER)');
+
+    // Number medicines from one in staging. Read the actual high-water mark only
+    // when swapping, so even a medicine added meanwhile cannot have its id reused.
     final newIds = <int?, int>{};
-    for (final m in meds) {
-      newIds[m.id] = ++id;
-      batch.insert(
-        'medications',
-        Medication(
-          id: id,
-          name: m.name,
-          dosage: m.dosage,
-          timesOfDay: m.timesOfDay,
-          daysOfWeek: m.daysOfWeek,
-          active: m.active,
-          notes: m.notes,
-          deleted: m.deleted,
-          asNeeded: m.asNeeded,
-          minGapMinutes: m.minGapMinutes,
-          maxDosesPer24h: m.maxDosesPer24h,
-          activeChangedAt: m.activeChangedAt,
-        ).toRow(),
-      );
+    for (final (index, med) in meds.indexed) {
+      newIds[med.id] = index + 1;
+      batch.insert('restore_meds', med.copyWith(id: index + 1).toRow());
     }
     for (final d in doses) {
-      final medId = newIds[d.medicationId];
-      if (medId == null) continue;
-      batch.insert(
-        'doses',
-        Dose(
-          medicationId: medId,
-          scheduledAt: d.scheduledAt,
-          status: d.status,
-          actionedAt: d.actionedAt,
-          firedAt: d.firedAt,
-        ).toRow(),
-        conflictAlgorithm: ConflictAlgorithm.ignore,
-      );
+      final id = newIds[d.medicationId];
+      if (id == null) continue;
+      batch.insert('restore_doses', d.toRow()
+        ..remove('id')
+        ..['medication_id'] = id);
     }
     for (final log in prnLogs) {
-      final medId = newIds[log.medicationId];
-      if (medId == null) continue;
-      batch.insert(
-        'prn_logs',
-        PrnLog(medicationId: medId, takenAt: log.takenAt).toRow(),
-      );
+      final id = newIds[log.medicationId];
+      if (id == null) continue;
+      batch.insert('restore_logs', log.toRow()
+        ..remove('id')
+        ..['medication_id'] = id);
     }
-    batch.execute('COMMIT');
-    final restored = batch.apply(noResult: true);
-    // If a statement failed, the batch stopped there, with the transaction still open. Queued
-    // right behind it, so that nothing the app saves can get in between and be undone too.
-    // After a COMMIT there is nothing to undo, and this fails.
-    final undone = db.execute('ROLLBACK').catchError((_) {});
+
+    // Remember raw pending ids (including unreadable rows and snoozes) and the
+    // folder switch together with the replacement. Nothing is cancelled on failure.
+    batch.execute('''
+      CREATE TEMP TRIGGER apply_restore AFTER INSERT ON temp.restore_request BEGIN
+        INSERT OR IGNORE INTO restore_cancellations SELECT id FROM doses WHERE status = 'pending';
+        ${fromPickedFolder ? 'INSERT OR IGNORE INTO restore_cancellations VALUES ($_pickedFolder);' : ''}
+        DELETE FROM prn_logs;
+        DELETE FROM doses;
+        DELETE FROM medications;
+        INSERT INTO medications (id, $medFields)
+          SELECT NEW.base + id, $medFields FROM restore_meds;
+        INSERT OR IGNORE INTO doses (medication_id, $doseFields)
+          SELECT NEW.base + medication_id, $doseFields FROM restore_doses ORDER BY rowid;
+        INSERT INTO prn_logs (medication_id, taken_at)
+          SELECT NEW.base + medication_id, taken_at FROM restore_logs;
+      END
+    ''');
+    batch.execute('INSERT INTO temp.restore_request '
+        "SELECT coalesce(max(seq), 0) FROM main.sqlite_sequence WHERE name = 'medications'");
     try {
-      await restored;
+      await batch.apply(noResult: true);
     } finally {
-      await undone;
+      // A cleanup error must neither hide a failed swap nor report a committed one as failed.
+      try {
+        final cleanup = db.batch();
+        dropStaging(cleanup);
+        await cleanup.apply(noResult: true);
+      } catch (_) {
+        // Temporary tables also disappear when the connection closes.
+      }
     }
   }
 
