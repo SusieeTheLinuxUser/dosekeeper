@@ -216,14 +216,47 @@ class LateAlarmTest {
         tap(7, R.id.alarm_snooze)
         val deadline = alarm(7).triggerAtTime
         assertTrue(deadline >= now + 5 * 60_000)
+        retryAndCheckSnooze(deadline)
+    }
 
+    @Test fun undoAfterInterruptedCancellationRestoresTheMissingSnoozeAlarm() {
+        deliver(goesOff(7, 5_000))
+        tap(7, R.id.alarm_snooze)
+        val deadline = alarm(7).triggerAtTime
+
+        // Taken on Today got through disarm's cancellations, but the app
+        // closed before forget() removed the snooze from the restart registry.
+        val manager = context.getSystemService(AlarmManager::class.java)
+        allAlarms(context).filter { it.doseId == 7L }.forEach {
+            val operation = it.operation!!
+            manager.cancel(operation)
+            operation.cancel()
+        }
+        assertTrue(allAlarms(context).none { it.doseId == 7L })
+        assertEquals(deadline, AlarmScheduler.snoozedUntil(context, 7L))
+
+        retryAndCheckSnooze(deadline)
+    }
+
+    private fun retryAndCheckSnooze(deadline: Long) {
         channel(
             "scheduleDose", "doseId" to 7L, "triggerAt" to now + 10_000, "ringStart" to now - 60_000,
             "ringAgain" to true, "medName" to "Med", "dosage" to "",
         )
 
-        assertEquals(deadline, alarm(7).triggerAtTime)
+        assertEquals(listOf(deadline), ringAlarms(context).filter { it.doseId == 7L }.map { it.triggerAtTime })
         assertEquals(deadline, AlarmScheduler.snoozedUntil(context, 7L))
+        val snooze = sent(7)
+        assertEquals(deadline, snooze.getLongExtra(AlarmScheduler.EXTRA_SNOOZED_UNTIL, 0L))
+        val second = sentAgain(7)
+        val at = DeviceStorage.prefs(context, BootReceiver.PREFS).getLong("pending_action_at_7", 0)
+        channel("ackPendingAction", "doseId" to 7L, "at" to at)
+        val before = players.size
+        deliver(snooze)
+        assertTrue(AlarmService.isRinging(7))
+        deliver(second)
+        assertEquals(before + 1, players.size)
+        assertTrue(players.last().isPlaying)
     }
 
     @Test fun aSnoozeTakesTheSpareAway() {
