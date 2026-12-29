@@ -30,6 +30,7 @@ int? _updatedOnFailure;
 Future<void> Function()? _afterMedicineRead;
 Future<void> Function()? _beforeMedicineRead;
 Future<void> Function(int id)? _beforeCancel;
+int? _refuseAlarm;
 
 Future<Object?> _android(Future<Object?> Function() carryOut, {bool database = false}) async {
   void checkOpen() {
@@ -59,6 +60,7 @@ Future<Object?> _channel(MethodCall call) => _android(() async {
       DateTime time(String key) => DateTime.fromMillisecondsSinceEpoch(args[key] as int);
       switch (call.method) {
         case 'scheduleDose':
+          if (id == _refuseAlarm) return false;
           final due = time('ringStart');
           if (args['ringAgain'] == true || !_fired.containsKey(id) || due.isAfter(_clock)) {
             _alarms[id!] = (dose: '${args['medName']} ${due.hour}:${due.minute}', at: time('triggerAt'));
@@ -344,9 +346,9 @@ void main() {
     expect((await _db.dose(restored))?.status, DoseStatus.pending);
   });
 
-  for (final duringCancel in [false, true]) {
-    test('an older refresh keeps a dose moved ${duringCancel ? "during" : "before"} cancellation',
-        () async {
+  for (final (duringCancel, refused) in [(false, false), (true, false), (true, true)]) {
+    test('an older refresh keeps a dose moved ${duringCancel ? "during" : "before"} cancellation'
+        '${refused ? " after Android refused a re-ring and the app closed" : ""}', () async {
       // The refresh starts just before 09:00. An edit changes 09:00 to 08:00,
       // then a second refresh sees the now overdue dose and moves it in place.
       final med = (await _db.medications()).single.copyWith(timesOfDay: [540]);
@@ -358,8 +360,10 @@ void main() {
           options: OpenDatabaseOptions(singleInstance: false));
       var moved = false;
       Future<void> move() async {
-        expect(await other.update('doses', {'scheduled_at': _at(8).millisecondsSinceEpoch},
-            where: 'id = ?', whereArgs: [id]), 1);
+        expect(await other.update('doses', {
+          'scheduled_at': _at(8).millisecondsSinceEpoch,
+          if (refused) 'fired_at': _at(9).millisecondsSinceEpoch,
+        }, where: 'id = ?', whereArgs: [id]), 1);
         _alarms[id] = (dose: 'Old 8:0', at: _at(9, 0, 11));
         moved = true;
       }
@@ -372,14 +376,28 @@ void main() {
         if (duringCancel && cancelled == id && !moved) await move();
       };
       try {
-        await DoseScheduler().sync(now: _at(8, 59, 59));
+        if (refused) _refuseAlarm = id;
+        final scheduler = DoseScheduler();
+        await scheduler.sync(now: _at(8, 59, 59));
+        if (refused) {
+          expect(scheduler.unarmedAlarms, 1);
+          expect(_alarms[id], isNull);
+        }
       } finally {
+        _refuseAlarm = null;
         _beforeMedicineRead = null;
         _beforeCancel = null;
         await other.close();
       }
       expect(moved, isTrue);
       expect((await _db.dose(id))?.scheduledAt, _at(8));
+      if (refused) {
+        await DoseScheduler().sync(now: _at(9, 1));
+        expect((await _db.dose(id))?.firedAt, _at(9));
+        expect(_alarms[id]?.at, _at(9, 1, 10));
+        await DoseScheduler().sync(now: _at(9, 2));
+        expect(_alarms[id]?.at, _at(9, 1, 10), reason: 'retry only once');
+      }
       expect(_alarms[id]?.dose, 'Old 8:0');
     });
   }
