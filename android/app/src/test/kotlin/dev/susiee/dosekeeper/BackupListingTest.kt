@@ -134,6 +134,22 @@ class BackupListingTest {
         assertEquals(0L, storage.temp.length())
     }
 
+    @Test fun firstBackupOfTheDayCanFinishWhenTheFolderRefreshes() {
+        BackupStore.confirmPendingFolder(context)
+        refreshingFolder()
+        assertTrue(storage.today.delete()) // only yesterday's backup exists
+        var loading = true
+        storage.refreshing = {
+            MatrixCursor(columns).apply {
+                addRow(arrayOf("yesterday", "dosekeeper-backup-2026-12-18.json"))
+                extras = Bundle().apply { putBoolean(DocumentsContract.EXTRA_LOADING, loading) }
+                loading = false
+            }
+        }
+        BackupStore.write(context, name, "new")
+        assertEquals("new", storage.today.readText())
+    }
+
     private val name = "dosekeeper-backup-2026-12-19.json"
 
     private fun refreshingFolder(includeToday: Boolean = true) {

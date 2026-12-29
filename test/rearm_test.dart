@@ -877,25 +877,29 @@ void main() {
     expect(armed[id], ms(now.add(const Duration(seconds: 10))));
   });
 
-  test('a fresh background sync retries a refused Undo alarm only once', () async {
-    final at = DateTime(2026, 11, 9, 9);
-    final id = (await db.ensureDose(await addMed(), at))!;
-    await db.setDoseFiredAt(id, at);
-    await scheduler.markSkipped(id);
-    expect(await scheduler.undoMark(id, DoseStatus.skipped), isTrue);
-    refuseSchedule = true;
-    await scheduler.sync(now: at.add(const Duration(minutes: 3)));
-    refuseSchedule = false;
-    expect(armed[id], isNull);
+  for (final attempts in [1, 2]) {
+    test('a background sync rings only once after $attempts refused Undo attempts', () async {
+      final at = DateTime(2026, 11, 9, 9);
+      final id = (await db.ensureDose(await addMed(), at))!;
+      await db.setDoseFiredAt(id, at);
+      refuseSchedule = true;
+      for (var minute = 1; minute <= attempts; minute++) {
+        await scheduler.markSkipped(id);
+        expect(await scheduler.undoMark(id, DoseStatus.skipped), isTrue);
+        await scheduler.sync(now: at.add(Duration(minutes: minute)));
+        expect(armed[id], isNull);
+      }
+      refuseSchedule = false;
 
-    final retry = at.add(const Duration(minutes: 4));
-    await DoseScheduler().sync(now: retry);
-    expect(armed[id], ms(retry.add(const Duration(seconds: 10))));
-    expect((await db.dose(id))?.firedAt, at);
-    armed.remove(id); // Android delivered the retry
-    await scheduler.sync(now: retry.add(const Duration(minutes: 1)));
-    expect(armed[id], isNull, reason: 'the original scheduler must not re-ring it too');
-  });
+      final retry = at.add(const Duration(minutes: 4));
+      await DoseScheduler().sync(now: retry);
+      expect(armed[id], ms(retry.add(const Duration(seconds: 10))));
+      expect((await db.dose(id))?.firedAt, at);
+      armed.remove(id); // Android delivered the retry
+      await scheduler.sync(now: retry.add(const Duration(minutes: 1)));
+      expect(armed[id], isNull, reason: 'the original scheduler must not re-ring it too');
+    });
+  }
 
   test('a dose answered after a refused re-ring stays silent on retry', () async {
     final at = DateTime(2026, 11, 9, 9);
