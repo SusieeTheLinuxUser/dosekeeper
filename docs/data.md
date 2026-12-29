@@ -81,8 +81,9 @@ One bad row must not stop the list, the sync or the backup. But it must not vani
   error or a list that is still loading stops the pick. Treating it as empty could overwrite
   today's file before the user gets that choice. During a refresh, files the provider already
   lists can still be read or replaced in an approved folder, and the picker can still read
-  a backup it already offered. If a partial list omits today's file, writing waits for a retry.
-  A missing listing or provider error stops all these operations.
+  a backup it already offered. If a partial list omits today's file, the backup thread tries
+  again every half second, up to ten times. This lets the first backup of the day start after
+  a refresh. A missing listing or provider error stops all these operations immediately.
 
 ### The file
 

@@ -160,6 +160,19 @@ object BackupStore {
         tree: Uri,
         knownFile: String? = null,
     ): List<Pair<String, String>> {
+        // The first backup of the day has no cached entry. Give the provider
+        // time to finish on the I/O thread, closing each cursor before waiting.
+        // The picker still requires a complete listing on its first attempt.
+        val retries = if (knownFile == null) 0 else 10
+        for (attempt in 0..retries) {
+            if (attempt > 0) Thread.sleep(500)
+            childrenOnce(context, tree, knownFile)?.let { return it }
+        }
+        throw IOException("The backup folder is still loading. Try again shortly.")
+    }
+
+    /** Null only while loading. An error must stop the operation immediately. */
+    private fun childrenOnce(context: Context, tree: Uri, knownFile: String?): List<Pair<String, String>>? {
         val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(
             tree,
             DocumentsContract.getTreeDocumentId(tree),
@@ -184,7 +197,7 @@ object BackupStore {
             if (c.extras.getBoolean(DocumentsContract.EXTRA_LOADING) &&
                 (knownFile == null || out.none { it.second == knownFile })
             ) {
-                throw IOException("The backup folder is still loading. Try again shortly.")
+                return null
             }
         }
         return out
