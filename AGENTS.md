@@ -211,9 +211,10 @@ flutter build apk --debug        # also makes android/gradlew, which isn't in gi
 - `dev` is the default branch. Branch off `origin/dev` as `<kind>/<short-description>`; every PR goes
   into `dev`. `master` is prod: a release is a PR from `dev` into it. Direct pushes to both are blocked,
   for the owner too.
-- CI (`build-and-test`) must pass. Also wait for OpenBot's "## Change review" on the latest commit.
+- CI (`build-and-test`) must pass. Also wait for OpenBot's "## Change review" to say OK TO MERGE
+  for the latest commit ("on hold" is not a review).
   Comment `@openbotgit` after each later push. Fix real findings first.
-- Wait for CodeRabbit too while it has reviews left. When it is out (limit reached, rate limited, crashed),
+- Wait for CodeRabbit too while it has reviews left. When it is out (limit reached, rate limited, crashed, or it skipped the PR),
   OpenBot's review is enough: don't wait for CodeRabbit to come back.
 - Merge with a merge commit, delete the branch, and check CI on `dev`.
 - Never tag `v*.*.*` for a test build: that publishes a stable release. Read `docs/releases.md` first.
