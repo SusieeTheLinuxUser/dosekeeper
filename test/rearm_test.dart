@@ -668,6 +668,39 @@ void main() {
       });
     }
 
+    for (final status in [DoseStatus.taken, DoseStatus.skipped]) {
+      test('08:00 stays quiet after flying east over 09:30 ($status)', () async {
+        await addMed(timesOfDay: [480, 570]);
+        final eight = DateTime(2026, 11, 10, 8);
+        await scheduler.sync(now: eight);
+        final first = (await dosesAt(eight)).single;
+        await answer([first], status);
+
+        // 08:45 becomes 09:45. The answer now reads 09:00, nearer to 09:30.
+        await fly(const Duration(hours: 1));
+        final repeats = <DateTime>[];
+        for (final minute in [45, 50, 55]) {
+          final now = DateTime(2026, 11, 10, 9, minute);
+          await scheduler.sync(now: now);
+          expect((await db.dose(first.id!))?.status, status);
+          expect(armed.containsKey(first.id), isFalse);
+          if ((await dosesAt(eight)).isNotEmpty ||
+              armed.keys.any((id) => ringStarts[id] == ms(eight))) {
+            repeats.add(now);
+          }
+          // Skip must still allow the jumped-over dose. Taken is within 2 h of it.
+          final next = await dosesAt(DateTime(2026, 11, 10, 9, 30));
+          if (status == DoseStatus.skipped) {
+            expect(armed[next.single.id], ms(now.add(const Duration(seconds: 10))));
+          } else {
+            expect(next, isEmpty);
+          }
+        }
+        expect(repeats, isEmpty, reason: '08:00 was already answered');
+      }, skip: 'The nearest slot is 09:30. Later syncs lose the flight evidence '
+          'needed to distinguish 08:00 from a new time added in an edit.');
+    }
+
     // How far, the hour of the landing, and how many doses ring, are missed, stay quiet because they were
     // answered, or because one close to them was. One test each: all in one took up to 30 s on GitHub.
     for (final (hours, hour, counts) in [
