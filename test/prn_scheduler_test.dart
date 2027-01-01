@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:dosekeeper/data/database.dart';
 import 'package:dosekeeper/models/medication.dart';
+import 'package:dosekeeper/services/backup_format.dart';
 import 'package:dosekeeper/services/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -309,6 +310,7 @@ void main() {
     const med = Medication(name: 'Test med', timesOfDay: [], daysOfWeek: {}, asNeeded: true);
     final id = await db.upsertMedication(med);
     final other = await db.upsertMedication(med);
+    Future<List<DateTime>> times() async => (await db.prnUsage(med.copyWith(id: id), monday)).times;
     final at = monday.subtract(const Duration(hours: 1));
     final taken = (await db.ensureDose(id, monday.subtract(const Duration(days: 2))))!;
     final skipped = (await db.ensureDose(id, monday.subtract(const Duration(hours: 5))))!;
@@ -318,13 +320,35 @@ void main() {
     await db.setDoseStatus((await db.ensureDose(other, monday))!, DoseStatus.taken, at: at);
     await db.insertPrnLog(other, at);
     final log = await db.insertPrnLog(id, at);
-    expect(await db.takenTimesForMedication(id), [at, at]); // separate doses, same millisecond
+    expect(await times(), [at, at]); // separate doses, same millisecond
     await db.deletePrnLog(log);
-    expect(await db.takenTimesForMedication(id), [at]);
+    expect(await times(), [at]);
     await db.revertDoseToPending(taken, from: DoseStatus.taken);
-    expect(await db.takenTimesForMedication(id), isEmpty);
+    expect(await times(), isEmpty);
     await db.setDoseStatus(skipped, DoseStatus.taken, at: monday);
-    expect(await db.takenTimesForMedication(id), [monday]);
+    expect(await times(), [monday]);
+  });
+
+  test('an imported Taken without a mark time needs a full day beyond both windows', () async {
+    final backup = Backup.decode('''
+      {
+        "app": "dosekeeper", "format": 1, "exportedAt": "2026-11-02T10:00:00+01:00",
+        "medications": [{"id": 1, "name": "Test med", "times": ["08:00"], "days": [1]}],
+        "doses": [{"medicationId": 1, "scheduledAt": "2026-10-26T08:00:00+01:00", "status": "taken"}]
+      }
+    ''');
+    await db.replaceAll(backup.medications, backup.doses, backup.prnLogs);
+    final dose = (await db.allDoses()).single;
+    expect(dose.actionedAt, isNull);
+    final med = (await db.medications()).single.copyWith(asNeeded: true, timesOfDay: [], daysOfWeek: {});
+    for (final (gap, hours) in [(null, 48), (240, 48), (72 * 60, 96)]) {
+      final current = med.copyWith(minGapMinutes: gap);
+      final boundary = dose.scheduledAt.add(Duration(hours: hours));
+      await expectLater(db.prnUsage(current, boundary), throwsFormatException);
+      final usage = await db.prnUsage(current, boundary.add(const Duration(milliseconds: 1)));
+      expect(usage.hasUntimedDose, isTrue);
+      expect(usage.times, isEmpty);
+    }
   });
 
   test('logAsNeeded stores the exact time and undoPrnLog removes it', () async {

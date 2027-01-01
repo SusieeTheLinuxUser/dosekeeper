@@ -317,6 +317,9 @@ class PrnLog {
   }
 }
 
+/// Only known times enter the limits. An old imported Taken can have no mark time.
+typedef PrnUsage = ({List<DateTime> times, bool hasUntimedDose});
+
 /// Pure checks for an as-needed medication's optional safety limits, kept out of
 /// the UI and the database so they can be unit-tested on their own.
 ///
@@ -361,8 +364,10 @@ class PrnLimits {
   }
 
   /// "last taken 3h ago · 2 in last 24h", or "never taken".
-  static String usageSummary(List<DateTime> takenAts, DateTime now) {
-    if (takenAts.isEmpty) return 'never taken';
+  static String usageSummary(List<DateTime> takenAts, DateTime now, {bool hasUntimedDose = false}) {
+    if (takenAts.isEmpty) {
+      return hasUntimedDose ? 'taken before · time unknown · 0 in last 24h' : 'never taken';
+    }
     final last = takenAts.reduce((a, b) => a.isAfter(b) ? a : b);
     final elapsed = now.difference(last);
     final windowStart = now.subtract(const Duration(hours: 24));
@@ -373,7 +378,8 @@ class PrnLimits {
     final lastText = elapsed.isNegative
         ? '${DateFormat('HH:mm').format(last)} (clock moved back?)'
         : '${formatDuration(elapsed)} ago';
-    return 'last taken $lastText · $inWindow in last 24h';
+    final label = hasUntimedDose ? 'last known dose' : 'last taken';
+    return '$label $lastText · $inWindow in last 24h';
   }
 
   /// Compact "3h" / "45m" / "1h 30m", matching how the Today screen talks about gaps.

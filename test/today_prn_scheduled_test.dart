@@ -13,8 +13,8 @@ void main() {
     final now = DateTime.now();
     final id = await prnRun(tester, () => prnDb.upsertMedication(med));
     final first = await prnRun(tester, () async {
-      // The slot is outside 24 h. The time it was marked Taken is inside.
-      final dose = (await prnDb.ensureDose(id, now.subtract(const Duration(hours: 30))))!;
+      // Even an old slot counts when the actual mark time is recent.
+      final dose = (await prnDb.ensureDose(id, now.subtract(const Duration(hours: 72))))!;
       await prnDb.setDoseStatus(dose, DoseStatus.taken, at: now.subtract(const Duration(hours: 1)));
       await prnDb.upsertMedication(med.copyWith(
         id: id, asNeeded: true, timesOfDay: [], daysOfWeek: {}, minGapMinutes: 240, maxDosesPer24h: 2,

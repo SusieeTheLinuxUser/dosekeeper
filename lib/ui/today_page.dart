@@ -32,7 +32,7 @@ class TodayPageState extends State<TodayPage> {
   List<({Dose dose, Medication med})> _items = [];
   // Active as-needed medications with all their Taken times, for the
   // "As needed" section: the "Took one" buttons and their usage subtitles.
-  List<({Medication med, List<DateTime> takenAts})> _prn = [];
+  List<({Medication med, PrnUsage usage})> _prn = [];
   // Shown too: a pause someone forgot about means no alarms and nothing else to notice.
   List<Medication> _paused = [];
   // Medications with a "Took one" tap still in flight. A second tap in that
@@ -171,12 +171,12 @@ class TodayPageState extends State<TodayPage> {
     final meds = {for (final m in await _db.medications()) m.id: m};
     // Include scheduled doses marked Taken before the switch. The section shows when
     // each was last taken and how many were taken in the last 24h.
-    final prn = <({Medication med, List<DateTime> takenAts})>[];
+    final prn = <({Medication med, PrnUsage usage})>[];
     String? logError;
     for (final m in meds.values) {
       if (!m.active || !m.asNeeded || m.id == null) continue;
       try {
-        prn.add((med: m, takenAts: await _db.takenTimesForMedication(m.id!)));
+        prn.add((med: m, usage: await _db.prnUsage(m, now)));
       } on FormatException catch (e) {
         // Keep scheduled doses visible, but never offer "Took one" with incomplete history.
         logError = '${e.message} Affected medications are hidden from Today.';
@@ -330,12 +330,12 @@ class TodayPageState extends State<TodayPage> {
       // see every stored dose -- so if the reads fail, do NOT fall back to the
       // stale data: say so and log nothing (fail closed).
       final Medication? currentMed;
-      final List<DateTime> takenAts;
+      final PrnUsage? usage;
       try {
         // An alarm-screen answer may still be waiting after a failed sync.
         await widget.scheduler.applyPendingAlarmActions(requireAcknowledgement: false);
         currentMed = await _db.medication(medId);
-        takenAts = await _db.takenTimesForMedication(medId);
+        usage = currentMed == null ? null : await _db.prnUsage(currentMed, now);
       } catch (e, st) {
         debugPrint('Reading the as-needed medication/logs failed: $e\n$st');
         if (mounted) {
@@ -350,6 +350,7 @@ class TodayPageState extends State<TodayPage> {
       // deactivated, deleted): only an active, non-deleted as-needed med may be
       // logged. Refresh the stale tile instead of inserting a log.
       if (currentMed == null ||
+          usage == null ||
           !currentMed.asNeeded ||
           !currentMed.active ||
           currentMed.deleted) {
@@ -361,7 +362,7 @@ class TodayPageState extends State<TodayPage> {
         }
         return;
       }
-      final warning = PrnLimits.warningFor(currentMed, takenAts, now);
+      final warning = PrnLimits.warningFor(currentMed, usage.times, now);
       if (warning != null) {
         final logAnyway = await showDialog<bool>(
           context: context,
@@ -676,7 +677,7 @@ class TodayPageState extends State<TodayPage> {
             for (final item in _prn)
               _PrnTile(
                 med: item.med,
-                takenAts: item.takenAts,
+                usage: item.usage,
                 now: now,
                 busy: item.med.id != null && _prnBusy.contains(item.med.id!),
                 onTookOne: () => _takePrn(item.med),
@@ -693,14 +694,14 @@ class TodayPageState extends State<TodayPage> {
 class _PrnTile extends StatelessWidget {
   const _PrnTile({
     required this.med,
-    required this.takenAts,
+    required this.usage,
     required this.now,
     required this.busy,
     required this.onTookOne,
   });
 
   final Medication med;
-  final List<DateTime> takenAts;
+  final PrnUsage usage;
   final DateTime now;
   final bool busy;
   final VoidCallback onTookOne;
@@ -712,7 +713,11 @@ class _PrnTile extends StatelessWidget {
       child: ListTile(
         leading: const Icon(Icons.medication_liquid, size: 30, semanticLabel: 'As needed'),
         title: Text(med.dosage.isEmpty ? med.name : '${med.name}  ·  ${med.dosage}'),
-        subtitle: Text(PrnLimits.usageSummary(takenAts, now)),
+        subtitle: Text(PrnLimits.usageSummary(
+          usage.times,
+          now,
+          hasUntimedDose: usage.hasUntimedDose,
+        )),
         // Disabled while a log for this medication is in flight, so a fast
         // second tap can't run its limit check against the stale log list.
         trailing: FilledButton(

@@ -136,6 +136,7 @@ that are listed.
     - doses spread evenly over day and night, one of them near midnight (00:00, 08:00 and 16:00), and a long flight
 
     An open dose isn't moved then either, so it can ring twice.
+  - With 08:00 and 09:30 doses, a jump from 08:45 to 09:45 can ring 08:00 again after Taken or Skip.
   - After a flight, a dose already taken can be listed as missed at the new zone's clock time.
   - A time added in an edit can be skipped for that day, if it has already passed and the same edit moved a dose
     already taken: 08:00 and 08:30 are taken, and at 08:50 the 08:30 becomes 09:00 and 07:30 is added. That looks

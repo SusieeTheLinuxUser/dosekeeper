@@ -506,26 +506,38 @@ class DoseDatabase {
     await db.delete('prn_logs', where: 'id = ?', whereArgs: [id]);
   }
 
-  /// One time per dose for both the usage line and the limit check. A medicine can
+  /// The same history for both the usage line and the limit check. A medicine can
   /// switch back and forth. Never copy a scheduled answer into the log: History
   /// can still change it, and two distinct doses can share a timestamp.
-  Future<List<DateTime>> takenTimesForMedication(int medicationId) async {
+  Future<PrnUsage> prnUsage(Medication med, DateTime now) async {
     final db = await database;
     final rows = await db.rawQuery('''
-      SELECT taken_at, 0 AS scheduled FROM prn_logs WHERE medication_id = ?
+      SELECT taken_at, NULL AS scheduled_at FROM prn_logs WHERE medication_id = ?
       UNION ALL
-      SELECT actioned_at, 1 FROM doses WHERE medication_id = ? AND status = ?
-    ''', [medicationId, medicationId, DoseStatus.taken.name]);
-    return rows.map((row) {
+      SELECT actioned_at, scheduled_at FROM doses WHERE medication_id = ? AND status = ?
+    ''', [med.id!, med.id!, DoseStatus.taken.name]);
+    // A backup can omit the mark time. Allow a day for travel and early or late
+    // answers beyond both limits. Never pass the scheduled time off as a mark.
+    const day = Duration(days: 1);
+    final gap = Duration(minutes: med.minGapMinutes ?? 0);
+    final cutoff = now.subtract((gap > day ? gap : day) + day).millisecondsSinceEpoch;
+    final times = <DateTime>[];
+    var hasUntimedDose = false;
+    for (final row in rows) {
       final at = row['taken_at'];
+      final slot = row['scheduled_at'];
+      if (at == null && slot is int && slot >= -8640000000000000 && slot < cutoff) {
+        hasUntimedDose = true;
+        continue;
+      }
       if (at is! int || at < -8640000000000000 || at > 8640000000000000) {
-        // Never substitute the scheduled time or silently undercount a warning.
-        throw FormatException(row['scheduled'] == 1
+        throw FormatException(slot != null
             ? 'A dose marked Taken has no readable answer time.'
             : 'A damaged as-needed log could not be read.');
       }
-      return DateTime.fromMillisecondsSinceEpoch(at);
-    }).toList();
+      times.add(DateTime.fromMillisecondsSinceEpoch(at));
+    }
+    return (times: times, hasUntimedDose: hasUntimedDose);
   }
 
   /// All logs of one as-needed medication, newest first. [since] limits the query
