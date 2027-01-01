@@ -29,6 +29,17 @@ class AlarmBridge {
       }) ??
       false;
 
+  static Future<List<int>> snoozedDoseIds() async =>
+      await _channel.invokeListMethod<int>('snoozedDoseIds') ?? const [];
+
+  /// Update only the text of a snooze that is still armed, never schedule a ring.
+  static Future<void> refreshSnooze(int doseId, String medName, String dosage) =>
+      _channel.invokeMethod('refreshSnooze', {
+        'doseId': doseId,
+        'medName': medName,
+        'dosage': dosage,
+      });
+
   static Future<void> cancelDose(int doseId) =>
       _channel.invokeMethod('cancelDose', {'doseId': doseId});
 

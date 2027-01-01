@@ -366,7 +366,10 @@ the flag wins some seconds after a restart, and can make any dose on any day sil
 
 ## Snooze
 
-- Snooze is native. Dart never re-arms one: the dose just stays pending.
+- Snooze is native. The dose stays pending. Sync asks Android which snoozes are still ahead,
+  including any past the original dose's 2 hours. For a pending dose, `refreshSnooze` updates
+  the name and dosage on existing alarms (second and spare too) and the restart record.
+  It never sets an alarm. Only a retry can restore a missing snooze during sync (see `ringAgain`).
 - `ringStart` / `triggerAt` stays the dose's own time. `snoozedUntil` is the end of the snooze,
   and `armedAt` is when the alarm is set to go off.
 - The 2 hours count from the dose, or from the end of the snooze if that is later. Five snoozes

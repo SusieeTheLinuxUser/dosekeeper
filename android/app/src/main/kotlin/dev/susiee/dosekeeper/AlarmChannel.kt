@@ -52,6 +52,16 @@ object AlarmChannel {
                 )
             }
 
+            "snoozedDoseIds" -> result.success(AlarmScheduler.snoozedDoseIds(context))
+
+            "refreshSnooze" -> {
+                AlarmScheduler.refreshSnooze(
+                    context, call.argument<Number>("doseId")!!.toLong(),
+                    call.argument<String>("medName")!!, call.argument<String>("dosage")!!,
+                )
+                result.success(true)
+            }
+
             "cancelDose" -> {
                 if (AlarmScheduler.cancel(context, call.argument<Number>("doseId")!!.toLong())) {
                     result.success(true)

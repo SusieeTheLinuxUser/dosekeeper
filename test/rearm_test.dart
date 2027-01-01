@@ -22,6 +22,8 @@ void main() {
   var cancelled = <int>[];
   var secondCancelled = <int>[]; // only the second alarm of these
   var scheduleCalls = 0;
+  var snoozedIds = <int>[];
+  final snoozeLabels = <int, (String, String)>{};
   var pendingActions = <Map<String, dynamic>>[];
   int? failAckId;
   var statusAtAck = <int, DoseStatus?>{}; // what the database held when acked
@@ -67,6 +69,11 @@ void main() {
             }
             armed[args['doseId'] as int] = (args['triggerAt'] as num).toInt();
             ringStarts[args['doseId'] as int] = (args['ringStart'] as num).toInt();
+            return true;
+          case 'snoozedDoseIds':
+            return snoozedIds;
+          case 'refreshSnooze':
+            snoozeLabels[args['doseId'] as int] = (args['medName'] as String, args['dosage'] as String);
             return true;
           case 'cancelDose':
             if (failCancel || failCancelOnce-- == 1) {
@@ -122,6 +129,8 @@ void main() {
     cancelled = [];
     secondCancelled = [];
     scheduleCalls = 0;
+    snoozedIds = [];
+    snoozeLabels.clear();
     pendingActions = [];
     failAckId = null;
     statusAtAck = {};
@@ -228,6 +237,29 @@ void main() {
     expect(cancelled, isNot(contains(id)));
     expect((await db.dose(id))?.status, DoseStatus.pending,
         reason: 'still pending, not deleted');
+  });
+
+  test('an edit refreshes only pending snoozes, without scheduling or cancelling them', () async {
+    final med = await addMed(timesOfDay: [360, 420, 480, 540]);
+    final now = DateTime(2026, 11, 9, 9, 5);
+    final ids = <int>[];
+    for (final hour in [6, 7, 8, 9]) {
+      final at = DateTime(2026, 11, 9, hour);
+      final id = (await db.ensureDose(med, at))!;
+      await db.setDoseFiredAt(id, at);
+      ids.add(id);
+    }
+    final [long, answered, silent, recent] = ids;
+    await db.setDoseStatus(answered, DoseStatus.taken, at: now);
+    snoozedIds = [long, answered, recent]; // stale native id, and a snooze past the 2 h window
+    await db.upsertMedication((await db.medication(med))!.copyWith(name: 'Edited', dosage: '2'));
+
+    await scheduler.sync(now: now);
+
+    expect(snoozeLabels, {long: ('Edited', '2'), recent: ('Edited', '2')});
+    expect(snoozeLabels, isNot(contains(silent)));
+    expect(armed.keys.where(ids.contains), isEmpty);
+    expect([...cancelled, ...secondCancelled].where(ids.contains), isEmpty);
   });
 
   test('a dose that came due unrung within the grace rings 10 s from now', () async {
