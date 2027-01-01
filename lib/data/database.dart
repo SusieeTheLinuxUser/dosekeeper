@@ -506,6 +506,28 @@ class DoseDatabase {
     await db.delete('prn_logs', where: 'id = ?', whereArgs: [id]);
   }
 
+  /// One time per dose for both the usage line and the limit check. A medicine can
+  /// switch back and forth. Never copy a scheduled answer into the log: History
+  /// can still change it, and two distinct doses can share a timestamp.
+  Future<List<DateTime>> takenTimesForMedication(int medicationId) async {
+    final db = await database;
+    final rows = await db.rawQuery('''
+      SELECT taken_at, 0 AS scheduled FROM prn_logs WHERE medication_id = ?
+      UNION ALL
+      SELECT actioned_at, 1 FROM doses WHERE medication_id = ? AND status = ?
+    ''', [medicationId, medicationId, DoseStatus.taken.name]);
+    return rows.map((row) {
+      final at = row['taken_at'];
+      if (at is! int || at < -8640000000000000 || at > 8640000000000000) {
+        // Never substitute the scheduled time or silently undercount a warning.
+        throw FormatException(row['scheduled'] == 1
+            ? 'A dose marked Taken has no readable answer time.'
+            : 'A damaged as-needed log could not be read.');
+      }
+      return DateTime.fromMillisecondsSinceEpoch(at);
+    }).toList();
+  }
+
   /// All logs of one as-needed medication, newest first. [since] limits the query
   /// to a window (e.g. the last 24h) without loading older history.
   Future<List<PrnLog>> prnLogsForMedication(int medicationId,

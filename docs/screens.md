@@ -82,8 +82,10 @@ Just after midnight, a dose from before it that is still inside its 2 hours can 
   exact time.
 - The limits (minimum gap, maximum in 24 hours) are the user's own. They **warn and never block**,
   and they are not medical advice. `PrnLimits` does the maths.
-- "Took one" reads the medicine and its logs again before the check. If that fails, nothing is
-  logged. The button is off while a log is being saved, or a fast second tap skips the warning.
+- The usage line and limits count both as-needed logs and scheduled doses of the same medicine
+  marked Taken, at the time of the mark. History corrections count immediately. No rows are copied.
+- "Took one" stores waiting alarm answers and reads the medicine and its dose history again.
+  If that fails, nothing is logged. The button is off while a log is being saved, or a fast second tap skips the warning.
 - The time logged is when the user confirmed, not when the dialog opened.
 - When a scheduled medicine becomes as-needed, its coming doses go, and so do unanswered ones still
   inside their 2 hours. Doses already missed stay as history.

@@ -305,6 +305,28 @@ void main() {
     expect((await db.dose(takenId))!.status, DoseStatus.taken);
   });
 
+  test('usage follows corrections and counts each dose of this medicine once', () async {
+    const med = Medication(name: 'Test med', timesOfDay: [], daysOfWeek: {}, asNeeded: true);
+    final id = await db.upsertMedication(med);
+    final other = await db.upsertMedication(med);
+    final at = monday.subtract(const Duration(hours: 1));
+    final taken = (await db.ensureDose(id, monday.subtract(const Duration(days: 2))))!;
+    final skipped = (await db.ensureDose(id, monday.subtract(const Duration(hours: 5))))!;
+    await db.ensureDose(id, monday.subtract(const Duration(hours: 4))); // missed
+    await db.setDoseStatus(taken, DoseStatus.taken, at: at);
+    await db.setDoseStatus(skipped, DoseStatus.skipped, at: at);
+    await db.setDoseStatus((await db.ensureDose(other, monday))!, DoseStatus.taken, at: at);
+    await db.insertPrnLog(other, at);
+    final log = await db.insertPrnLog(id, at);
+    expect(await db.takenTimesForMedication(id), [at, at]); // separate doses, same millisecond
+    await db.deletePrnLog(log);
+    expect(await db.takenTimesForMedication(id), [at]);
+    await db.revertDoseToPending(taken, from: DoseStatus.taken);
+    expect(await db.takenTimesForMedication(id), isEmpty);
+    await db.setDoseStatus(skipped, DoseStatus.taken, at: monday);
+    expect(await db.takenTimesForMedication(id), [monday]);
+  });
+
   test('logAsNeeded stores the exact time and undoPrnLog removes it', () async {
     final prnId = await db.upsertMedication(const Medication(
       name: 'Pain relief',
@@ -321,7 +343,7 @@ void main() {
     expect(logs.single.takenAt, at,
         reason: 'the exact time must be stored, not rounded to a slot');
 
-    // The 24h-window query used by the limits sees it.
+    // The windowed log query sees it too.
     final inWindow = await db.prnLogsForMedication(
         prnId, since: at.subtract(const Duration(hours: 24)));
     expect(inWindow, hasLength(1));

@@ -11,7 +11,7 @@ import 'package:dosekeeper/services/scheduler.dart';
 import 'package:dosekeeper/ui/today_page.dart';
 
 /// When BOTH the alarm refresh fails (sync() rethrows after arming) AND an
-/// as-needed log row is damaged (prnLogsForMedication throws), the Today warning
+/// as-needed log row is damaged (takenTimesForMedication throws), the Today warning
 /// must show both: one says the list may lack alarm-screen answers, the other
 /// that an as-needed medication is hidden. Before, `_loadError = logError ??
 /// syncError` showed only the first non-null one and hid the other.
@@ -62,7 +62,7 @@ void main() {
         daysOfWeek: {},
         asNeeded: true,
       ));
-      // A damaged as-needed log row: taken_at holds text, so PrnLog.fromRow throws.
+      // A damaged as-needed log row: taken_at holds text, so the usage read throws.
       await conn.rawInsert('INSERT INTO prn_logs (medication_id, taken_at) VALUES (?, ?)',
           [prnId, 'not-a-number']);
     });

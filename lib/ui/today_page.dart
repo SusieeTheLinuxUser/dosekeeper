@@ -30,9 +30,9 @@ class TodayPageState extends State<TodayPage> {
   final _db = DoseDatabase.instance;
   // Today's doses, and last evening's that can still be due: build() keeps the two apart.
   List<({Dose dose, Medication med})> _items = [];
-  // Active as-needed medications with their logs (newest first), for the
+  // Active as-needed medications with all their Taken times, for the
   // "As needed" section: the "Took one" buttons and their usage subtitles.
-  List<({Medication med, List<PrnLog> logs})> _prn = [];
+  List<({Medication med, List<DateTime> takenAts})> _prn = [];
   // Shown too: a pause someone forgot about means no alarms and nothing else to notice.
   List<Medication> _paused = [];
   // Medications with a "Took one" tap still in flight. A second tap in that
@@ -169,14 +169,14 @@ class TodayPageState extends State<TodayPage> {
     // the backup was running (both sections would render it in the same frame).
     // medications() already excludes deleted meds; activeOnly adds active = 1.
     final meds = {for (final m in await _db.medications()) m.id: m};
-    // As-needed medications are loaded with their logs: the section shows when
+    // Include scheduled doses marked Taken before the switch. The section shows when
     // each was last taken and how many were taken in the last 24h.
-    final prn = <({Medication med, List<PrnLog> logs})>[];
+    final prn = <({Medication med, List<DateTime> takenAts})>[];
     String? logError;
     for (final m in meds.values) {
       if (!m.active || !m.asNeeded || m.id == null) continue;
       try {
-        prn.add((med: m, logs: await _db.prnLogsForMedication(m.id!)));
+        prn.add((med: m, takenAts: await _db.takenTimesForMedication(m.id!)));
       } on FormatException catch (e) {
         // Keep scheduled doses visible, but never offer "Took one" with incomplete history.
         logError = '${e.message} Affected medications are hidden from Today.';
@@ -314,7 +314,7 @@ class TodayPageState extends State<TodayPage> {
   /// would be exceeded, a warning dialog asks first -- it never blocks: "Log
   /// anyway" logs, Cancel doesn't. The limits are the user's own settings, not
   /// medical advice. A successful log gets a snackbar with Undo for a few seconds.
-  Future<void> _takePrn(Medication med, List<PrnLog> logs) async {
+  Future<void> _takePrn(Medication med) async {
     final medId = med.id;
     if (medId == null || !_prnBusy.add(medId)) return; // a log for this med is in flight
     // Rebuild so the button disables while the log is in flight.
@@ -323,17 +323,19 @@ class TodayPageState extends State<TodayPage> {
     DateTime? at;
     try {
       final now = DateTime.now();
-      // Re-read the medication AND its stored logs rather than trusting the
+      // Re-read the medication AND its dose history rather than trusting the
       // tile's snapshot: a dose logged in this session counts too (even if the
       // reload after it hasn't finished), and the limits may have been edited
       // since the page loaded. The limit check must use the current settings and
       // see every stored dose -- so if the reads fail, do NOT fall back to the
       // stale data: say so and log nothing (fail closed).
       final Medication? currentMed;
-      final List<PrnLog> stored;
+      final List<DateTime> takenAts;
       try {
+        // An alarm-screen answer may still be waiting after a failed sync.
+        await widget.scheduler.applyPendingAlarmActions(requireAcknowledgement: false);
         currentMed = await _db.medication(medId);
-        stored = await _db.prnLogsForMedication(medId);
+        takenAts = await _db.takenTimesForMedication(medId);
       } catch (e, st) {
         debugPrint('Reading the as-needed medication/logs failed: $e\n$st');
         if (mounted) {
@@ -359,7 +361,6 @@ class TodayPageState extends State<TodayPage> {
         }
         return;
       }
-      final takenAts = [for (final l in stored) l.takenAt];
       final warning = PrnLimits.warningFor(currentMed, takenAts, now);
       if (warning != null) {
         final logAnyway = await showDialog<bool>(
@@ -675,10 +676,10 @@ class TodayPageState extends State<TodayPage> {
             for (final item in _prn)
               _PrnTile(
                 med: item.med,
-                logs: item.logs,
+                takenAts: item.takenAts,
                 now: now,
                 busy: item.med.id != null && _prnBusy.contains(item.med.id!),
-                onTookOne: () => _takePrn(item.med, item.logs),
+                onTookOne: () => _takePrn(item.med),
               ),
           ],
         ],
@@ -692,14 +693,14 @@ class TodayPageState extends State<TodayPage> {
 class _PrnTile extends StatelessWidget {
   const _PrnTile({
     required this.med,
-    required this.logs,
+    required this.takenAts,
     required this.now,
     required this.busy,
     required this.onTookOne,
   });
 
   final Medication med;
-  final List<PrnLog> logs;
+  final List<DateTime> takenAts;
   final DateTime now;
   final bool busy;
   final VoidCallback onTookOne;
@@ -711,10 +712,7 @@ class _PrnTile extends StatelessWidget {
       child: ListTile(
         leading: const Icon(Icons.medication_liquid, size: 30, semanticLabel: 'As needed'),
         title: Text(med.dosage.isEmpty ? med.name : '${med.name}  ·  ${med.dosage}'),
-        subtitle: Text(PrnLimits.usageSummary(
-          [for (final l in logs) l.takenAt],
-          now,
-        )),
+        subtitle: Text(PrnLimits.usageSummary(takenAts, now)),
         // Disabled while a log for this medication is in flight, so a fast
         // second tap can't run its limit check against the stale log list.
         trailing: FilledButton(
