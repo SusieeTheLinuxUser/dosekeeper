@@ -157,7 +157,10 @@ object AlarmScheduler {
 
         // Preserve the original ring start even if a flight moved the dose in SQLite.
         // Never set, cancel or replace an alarm, even if only its reboot record survives.
-        val intent = fireIntent(context, doseId, medName, dosage, start, end, armedAt)
+        val intent = fireIntent(
+            context, doseId, medName, dosage, start, end,
+            maxOf(armedAt, AlarmActivity.answeredAt(context, doseId)),
+        )
         val lookup = PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
         var updated = false
         for (fire in listOf(FIRE, FIRE_SPARE, FIRE_AGAIN)) {

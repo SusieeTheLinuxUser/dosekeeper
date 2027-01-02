@@ -310,6 +310,24 @@ class AlarmRegistryTest {
         assertEquals(edited, AlarmService.dueFrom(ringAlarms(context).single().intent))
     }
 
+    @Test fun editingASnoozeAfterUndoKeepsTheLaterAnswerTimeOnlyOnTheIntent() {
+        val now = System.currentTimeMillis()
+        val deadline = now + 60_000
+        val answeredAt = now + 3_600_000 // the clock was ahead when the dose was answered
+        DeviceStorage.prefs(context, "dosekeeper_answered_doses").edit().putLong("7", answeredAt).commit()
+        AlarmScheduler.schedule(context, 7, deadline, "Old", "1", now - 60_000, deadline)
+
+        AlarmScheduler.refreshSnooze(context, 7, "Edited", "2")
+
+        val alarm = ringAlarms(context).single()
+        assertEquals("Edited", AlarmService.dueFrom(alarm.intent).name)
+        assertEquals(answeredAt, alarm.intent.getLongExtra("armedAt", 0L))
+        assertFalse(AlarmScheduler.answeredOnItsWay(context, alarm.intent))
+        assertEquals(deadline, alarm.triggerAtTime)
+        assertEquals(deadline, entry(7).getLong("armedAt"))
+        assertEquals(deadline, entry(7).getLong("snoozedUntil"))
+    }
+
     @Test fun aLabelUpdateCannotArmAnAlarmOrChangeAnOrdinaryOrEndedRing() {
         val now = System.currentTimeMillis()
         val at = now + 60_000
