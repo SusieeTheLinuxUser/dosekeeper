@@ -65,15 +65,11 @@ object AlarmScheduler {
         // go off, the second one finds a dose that already rings, or was answered.
         val spare = already != null && already < System.currentTimeMillis() + LAST_SECONDS_MS
 
-        val fireIntent = Intent(context, AlarmReceiver::class.java).apply {
-            putExtra(EXTRA_DOSE_ID, doseId)
-            putExtra(EXTRA_MED_NAME, medName)
-            putExtra(EXTRA_DOSAGE, dosage)
-            putExtra(EXTRA_TRIGGER_AT, ringStart)
-            putExtra(EXTRA_SNOOZED_UNTIL, snoozedUntil)
-            // An answer can look newer than this alarm although it was undone: the clock was set back since.
-            putExtra(EXTRA_ARMED_AT, maxOf(ringAt, AlarmActivity.answeredAt(context, doseId)))
-        }
+        // A clock set back since an answer must not silence an Undo.
+        val fireIntent = fireIntent(
+            context, doseId, medName, dosage, ringStart, snoozedUntil,
+            maxOf(ringAt, AlarmActivity.answeredAt(context, doseId)),
+        )
         fun operation(fire: String) = PendingIntent.getBroadcast(
             context,
             doseId.toInt(),
@@ -124,6 +120,58 @@ object AlarmScheduler {
         }
         remember(context, doseId, ringAt, ringStart, medName, dosage, snoozedUntil) // rearmAll re-arms from it
         return true
+    }
+
+    private fun fireIntent(
+        context: Context, doseId: Long, medName: String, dosage: String,
+        ringStart: Long, snoozedUntil: Long, armedAt: Long,
+    ) = Intent(context, AlarmReceiver::class.java).apply {
+        putExtra(EXTRA_DOSE_ID, doseId)
+        putExtra(EXTRA_MED_NAME, medName)
+        putExtra(EXTRA_DOSAGE, dosage)
+        putExtra(EXTRA_TRIGGER_AT, ringStart)
+        putExtra(EXTRA_SNOOZED_UNTIL, snoozedUntil)
+        putExtra(EXTRA_ARMED_AT, armedAt)
+    }
+
+    internal fun snoozedDoseIds(context: Context): List<Long> {
+        val now = System.currentTimeMillis()
+        return registry(context).all.mapNotNull { (key, value) ->
+            val entry = runCatching { JSONObject(value as String) }.getOrNull()
+            if (entry != null && entry.optLong("snoozedUntil") > now) key.toLongOrNull() else null
+        }
+    }
+
+    /** Only the label changes. Even setting the same alarm again can delay it in its last seconds. */
+    internal fun refreshSnooze(context: Context, doseId: Long, medName: String, dosage: String) {
+        // Taken, another snooze or the alarm itself can have got here since Dart asked for ids.
+        val saved = registry(context).getString(doseId.toString(), null) ?: return
+        val entry = JSONObject(saved)
+        val now = System.currentTimeMillis()
+        val end = entry.optLong("snoozedUntil")
+        if (end <= now) return
+        if (entry.optString("medName") == medName && entry.optString("dosage") == dosage) return
+        val start = entry.getLong("triggerAt")
+        val armedAt = entry.getLong("armedAt")
+        if (armedAt <= now || suppressSnooze(context, doseId, start, end, now)) return
+
+        // Preserve the original ring start even if a flight moved the dose in SQLite.
+        // Never set, cancel or replace an alarm, even if only its reboot record survives.
+        val intent = fireIntent(
+            context, doseId, medName, dosage, start, end,
+            maxOf(armedAt, AlarmActivity.answeredAt(context, doseId)),
+        )
+        val lookup = PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+        var updated = false
+        for (fire in listOf(FIRE, FIRE_SPARE, FIRE_AGAIN)) {
+            if (broadcast(context, doseId, fire, lookup) == null) continue
+            PendingIntent.getBroadcast(
+                context, doseId.toInt(), Intent(intent).setAction(fire),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            updated = true
+        }
+        if (updated) remember(context, doseId, armedAt, start, medName, dosage, end)
     }
 
     /**

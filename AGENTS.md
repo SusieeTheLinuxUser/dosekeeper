@@ -111,6 +111,7 @@ Break one of these and a dose can stay silent, or ring after it was taken.
   `DoseScheduler.silence`, which tells the widget too. A new native way must also call
   `NextDoseWidget.refresh`.
 - **Never cancel after a Snooze:** that removes the alarm it has just set, and nothing sets it again.
+  An edit updates only the label on existing snooze alarms and their restart record (`refreshSnooze`).
 - An answer never overwrites a newer one.
 - On Today, only a successful update of the original pending id earns a confirmation, Undo or
   alarm cancellation. A sync can replace the row while the button is still on screen.
@@ -161,7 +162,8 @@ Break one of these and a dose can stay silent, or ring after it was taken.
 - Last evening's doses never stand under today's date: the tap would mark tonight's dose.
 - Menus and rows belong to one dose (`onTap` of the item, keys on the rows). Lists move while they are
   open.
-- As-needed limits warn and never block. If the logs can't be read, nothing is logged.
+- As-needed limits warn and never block. Count scheduled Taken answers by their mark time too.
+  If either history can't be read, nothing is logged.
 - The CSV export is not a backup. Never make it restorable.
 - Everything `sync()` calls natively must be in `AlarmChannel`, not in `MainActivity`.
 - `pubspec.lock` is not in git. Adding it would break the owner's next `git pull`, because of their own

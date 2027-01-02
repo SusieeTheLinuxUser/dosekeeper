@@ -284,6 +284,84 @@ class AlarmRegistryTest {
         assertEquals(emptyList<Long>(), armed())
     }
 
+    @Test fun anEditInTheLastSecondsUpdatesTheSpareAndTheRestartRecordToo() {
+        val now = System.currentTimeMillis()
+        val at = now + 5_500
+        val start = now - 60_000
+        AlarmScheduler.schedule(context, 6, at, "Old", "1", start, at)
+        AlarmScheduler.rearmAll(context, now)
+        val before = allAlarms(context).toList()
+        assertEquals(listOf(at, at), armed())
+
+        AlarmScheduler.refreshSnooze(context, 6, "Edited", "")
+
+        val edited = AlarmService.Due(6, "Edited", "", start, at)
+        assertEquals(before.size, allAlarms(context).size)
+        for (alarm in before) {
+            assertTrue(allAlarms(context).any { it === alarm })
+            assertEquals(edited, AlarmService.dueFrom(alarm.intent))
+        }
+        assertEquals("Edited", entry(6).getString("medName"))
+        assertEquals("", entry(6).getString("dosage"))
+        assertEquals(at, entry(6).getLong("armedAt"))
+        reboot()
+        AlarmScheduler.rearmAll(context, now)
+        assertEquals(listOf(at), armed())
+        assertEquals(edited, AlarmService.dueFrom(ringAlarms(context).single().intent))
+    }
+
+    @Test fun editingASnoozeAfterUndoKeepsTheLaterAnswerTimeOnlyOnTheIntent() {
+        val now = System.currentTimeMillis()
+        val deadline = now + 60_000
+        val answeredAt = now + 3_600_000 // the clock was ahead when the dose was answered
+        DeviceStorage.prefs(context, "dosekeeper_answered_doses").edit().putLong("7", answeredAt).commit()
+        AlarmScheduler.schedule(context, 7, deadline, "Old", "1", now - 60_000, deadline)
+
+        AlarmScheduler.refreshSnooze(context, 7, "Edited", "2")
+
+        val alarm = ringAlarms(context).single()
+        assertEquals("Edited", AlarmService.dueFrom(alarm.intent).name)
+        assertEquals(answeredAt, alarm.intent.getLongExtra("armedAt", 0L))
+        assertFalse(AlarmScheduler.answeredOnItsWay(context, alarm.intent))
+        assertEquals(deadline, alarm.triggerAtTime)
+        assertEquals(deadline, entry(7).getLong("armedAt"))
+        assertEquals(deadline, entry(7).getLong("snoozedUntil"))
+    }
+
+    @Test fun aLabelUpdateCannotArmAnAlarmOrChangeAnOrdinaryOrEndedRing() {
+        val now = System.currentTimeMillis()
+        val at = now + 60_000
+        AlarmScheduler.schedule(context, 1, at, "Ordinary", "")
+        AlarmScheduler.schedule(context, 2, now - 1_000, "Ended", "", now - 60_000, now - 1_000)
+        AlarmScheduler.schedule(context, 3, at, "Answered", "", now - 60_000, at)
+        AlarmScheduler.cancel(context, 3)
+        assertTrue(AlarmScheduler.snoozedDoseIds(context).isEmpty())
+        val before = armed()
+        for (id in 1L..4L) AlarmScheduler.refreshSnooze(context, id, "Edited", "2")
+        assertEquals(before, armed())
+        assertEquals("Ordinary", entry(1).getString("medName"))
+        assertEquals("Ended", entry(2).getString("medName"))
+        assertFalse(deviceRegistry().contains("3"))
+        assertFalse(deviceRegistry().contains("4"))
+        assertTrue(allAlarms(context).none { AlarmService.dueFrom(it.intent).name == "Edited" })
+    }
+
+    @Test fun aSavedDeadlineAloneDoesNotBringBackAnAlarmOnEdit() {
+        val now = System.currentTimeMillis()
+        val at = now + 60_000
+        AlarmScheduler.schedule(context, 4, at, "Old", "1", now - 60_000, at)
+        for (alarm in allAlarms(context).toList()) {
+            val operation = alarm.operation!!
+            alarms.cancel(operation)
+            operation.cancel()
+        }
+
+        AlarmScheduler.refreshSnooze(context, 4, "Edited", "2")
+
+        assertTrue(allAlarms(context).isEmpty())
+        assertEquals("Old", entry(4).getString("medName"))
+    }
+
     @Test fun aRestartInTheLastSecondsStillRings() {
         val due = System.currentTimeMillis() + 5_500
         AlarmScheduler.schedule(context, 6, due, "Med", "")

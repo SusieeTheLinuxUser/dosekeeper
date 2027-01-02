@@ -211,6 +211,38 @@ class LateAlarmTest {
         assertTrue(alarm(7).triggerAtTime >= now + 5 * 60_000) // the shortest snooze
     }
 
+    @Test fun anEditedSnoozeKeepsBothAlarmsAndShowsTheNewDose() {
+        deliver(goesOff(7, 5_000))
+        tap(7, R.id.alarm_snooze)
+        val first = alarm(7)
+        val second = secondAlarms(context).single { it.doseId == 7L }
+        val original = AlarmService.dueFrom(sent(7))
+        val at = DeviceStorage.prefs(context, BootReceiver.PREFS).getLong("pending_action_at_7", 0)
+        channel("ackPendingAction", "doseId" to 7L, "at" to at)
+        assertEquals(listOf(7L), AlarmScheduler.snoozedDoseIds(context))
+
+        channel("refreshSnooze", "doseId" to 7L, "medName" to "Edited", "dosage" to "2")
+
+        assertTrue(first === alarm(7))
+        assertTrue(second === secondAlarms(context).single { it.doseId == 7L })
+        assertEquals(original.snoozedUntil, first.triggerAtTime)
+        val edited = original.copy(name = "Edited", dosage = "2")
+        val snooze = sent(7)
+        val again = sentAgain(7)
+        for (intent in listOf(snooze, again)) {
+            assertEquals(edited, AlarmService.dueFrom(intent))
+            assertEquals(first.triggerAtTime, intent.getLongExtra("armedAt", 0L))
+        }
+        val before = players.size
+        deliver(snooze)
+        deliver(again)
+        assertEquals(before + 1, players.size)
+        val shown = shadowOf(context.getSystemService(NotificationManager::class.java))
+            .getNotification(AlarmService.NOTIFICATION_ID)
+        assertEquals("Time for Edited - 2", shown.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
+        assertEquals(listOf(edited), AlarmService.dosesFrom(shadowOf(shown.fullScreenIntent).savedIntent.extras))
+    }
+
     @Test fun aRetryAlreadyReadByAnotherSyncCannotReplaceANewSnooze() {
         deliver(goesOff(7, 5_000))
         tap(7, R.id.alarm_snooze)

@@ -105,6 +105,19 @@ class DoseScheduler {
         meds = await _db.medications(activeOnly: true);
       });
     }
+    // A snooze can outlast the 2 h arming window or still be waiting for its
+    // fired event to reach SQLite. Only Android knows which ones are live.
+    await step('reading snoozes', () async {
+      for (final id in await AlarmBridge.snoozedDoseIds()) {
+        await step('refreshing a snooze label', () async {
+          final dose = await _db.dose(id);
+          if (dose == null || dose.status != DoseStatus.pending) return;
+          final med = await _db.medication(dose.medicationId);
+          if (med == null || med.deleted || !med.active || med.asNeeded) return;
+          await AlarmBridge.refreshSnooze(id, med.name, med.dosage);
+        });
+      }
+    });
     await _armAlarms(meds, start, cancelledSlots, step);
     if (firstError != null) Error.throwWithStackTrace(firstError!, firstStack!);
     await _applyFiredAlarmEvents();

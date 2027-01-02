@@ -136,6 +136,7 @@ that are listed.
     - doses spread evenly over day and night, one of them near midnight (00:00, 08:00 and 16:00), and a long flight
 
     An open dose isn't moved then either, so it can ring twice.
+  - With 08:00 and 09:30 doses, a jump from 08:45 to 09:45 can ring 08:00 again after Taken or Skip.
   - After a flight, a dose already taken can be listed as missed at the new zone's clock time.
   - A time added in an edit can be skipped for that day, if it has already passed and the same edit moved a dose
     already taken: 08:00 and 08:30 are taken, and at 08:50 the 08:30 becomes 09:00 and 07:30 is added. That looks
@@ -366,7 +367,10 @@ the flag wins some seconds after a restart, and can make any dose on any day sil
 
 ## Snooze
 
-- Snooze is native. Dart never re-arms one: the dose just stays pending.
+- Snooze is native. The dose stays pending. Sync asks Android which snoozes are still ahead,
+  including any past the original dose's 2 hours. For a pending dose, `refreshSnooze` updates
+  the name and dosage on existing alarms (second and spare too) and the restart record.
+  It never sets an alarm. Only a retry can restore a missing snooze during sync (see `ringAgain`).
 - `ringStart` / `triggerAt` stays the dose's own time. `snoozedUntil` is the end of the snooze,
   and `armedAt` is when the alarm is set to go off.
 - The 2 hours count from the dose, or from the end of the snooze if that is later. Five snoozes
